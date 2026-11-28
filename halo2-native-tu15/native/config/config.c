@@ -31,14 +31,18 @@ static const int SENS_VAL[] = { 25, 50, 75, 100, 125, 150, 200, 250, 300, 400, 5
 /* The settings as indexes into the lists above. */
 static const char *const FPS_TXT[] = { "Auto", "60 fps", "30 fps" };
 static const char *const SYSLINK_TXT[] = { "Recomp players", "Xbox and xemu" };
-enum { V_SCALE, V_FS, V_VSYNC, V_FPS, V_SMOOTH, V_ANISO, V_AA, V_WIDE, V_HIRES, V_SYSLINK, V_COUNT };
+/* Field of view in steps of 5 (settings.c fov, h2_interp.c): 70 is the game's own */
+static const char *const FOV_TXT[] = { "60", "65", "70 (default)", "75", "80", "85", "90", "95", "100", "105", "110",
+                                       "115", "120" };
+#define FOV_N 13
+enum { V_SCALE, V_FS, V_VSYNC, V_FPS, V_SMOOTH, V_FOV, V_ANISO, V_AA, V_WIDE, V_HIRES, V_SYSLINK, V_COUNT };
 static const char *const V_LABEL[V_COUNT] = {
-    "Render scale", "Fullscreen", "VSync", "Frame rate", "Smooth motion", "Anisotropic filter", "Anti-aliasing",
-    "Widescreen (at next start)", "Hi-res textures (at next start)", "System Link (at next start)",
+    "Render scale", "Fullscreen", "VSync", "Frame rate", "Smooth motion", "Field of view", "Anisotropic filter",
+    "Anti-aliasing", "Widescreen (at next start)", "Hi-res textures (at next start)", "System Link (at next start)",
 };
-static const char *const *const V_TXT[V_COUNT] = { SCALE_TXT, OFFON, OFFON, FPS_TXT, OFFON, ANISO_TXT, AA_TXT, WIDE_TXT, OFFON,
-                                                   SYSLINK_TXT };
-static const int V_N[V_COUNT] = { 6, 2, 2, 3, 2, 5, 2, 4, 2, 2 };
+static const char *const *const V_TXT[V_COUNT] = { SCALE_TXT, OFFON, OFFON, FPS_TXT, OFFON, FOV_TXT, ANISO_TXT, AA_TXT,
+                                                   WIDE_TXT, OFFON, SYSLINK_TXT };
+static const int V_N[V_COUNT] = { 6, 2, 2, 3, 2, FOV_N, 5, 2, 4, 2, 2 };
 static int s_v[V_COUNT];
 enum { M_AIM, M_SENS, M_INV };
 static const char *const M_LABEL[UI_MOUSE_ROWS] = { "Mouse aim (off in Xbox Live)", "Sensitivity", "Invert" };
@@ -53,7 +57,7 @@ enum { B_RESET, B_SAVE, B_CANCEL, B_COUNT };
 static const char *const B_TXT[B_COUNT] = { "RESET DEFAULTS", "SAVE", "CANCEL" };
 static const char *const TABS[PAGE_COUNT] = { "VIDEO", "CONTROLS", "EXTRAS" };
 #define BASE_W 960
-#define BASE_H 640   /* one Anti-aliasing row in place of FXAA and MSAA (was 680) */
+#define BASE_H 680   /* one Anti-aliasing row in place of FXAA and MSAA (was 680, then 640); Field of view (680) */
 static float s_scale = 1.0f;
 static int s_page = PAGE_CONTROLS;
 static int s_sel_row = -1, s_sel_col = -1, s_listen;
@@ -125,6 +129,7 @@ static void load_all(int defaults)
     s_v[V_VSYNC] = on ? GetPrivateProfileIntA("display", "vsync", 1, path) != 0 : 1;
     s_v[V_FPS] = clampi(on ? (int)GetPrivateProfileIntA("display", "frame_rate", 0, path) : 0, 0, 2);
     s_v[V_SMOOTH] = on ? GetPrivateProfileIntA("display", "smooth_motion", 1, path) != 0 : 1;
+    s_v[V_FOV] = clampi(((on ? (int)GetPrivateProfileIntA("display", "fov", 70, path) : 70) - 60 + 2) / 5, 0, FOV_N - 1);
     s_v[V_ANISO] = index_of(ANISO_VAL, 5, on ? (int)GetPrivateProfileIntA("display", "anisotropy", 1, path) : 1);
     /* SMAA by default; a file from before the one setting has no "aa" key (settings.c) */
     s_v[V_AA] = on ? GetPrivateProfileIntA("display", "aa", 1, path) != 0 : 1;
@@ -155,6 +160,8 @@ static int save_all(HWND owner)
     snprintf(buf, sizeof buf, "%d", s_v[V_FPS]);
     WritePrivateProfileStringA("display", "frame_rate", buf, path);
     WritePrivateProfileStringA("display", "smooth_motion", s_v[V_SMOOTH] ? "1" : "0", path);
+    snprintf(buf, sizeof buf, "%d", 60 + 5 * s_v[V_FOV]);
+    WritePrivateProfileStringA("display", "fov", buf, path);
     snprintf(buf, sizeof buf, "%d", ANISO_VAL[s_v[V_ANISO]]);
     WritePrivateProfileStringA("display", "anisotropy", buf, path);
     WritePrivateProfileStringA("display", "aa", s_v[V_AA] ? "1" : "0", path);

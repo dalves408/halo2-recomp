@@ -1893,11 +1893,71 @@ static void blend_camera_at(uint32_t va)
     s_dbg_cam_blends++;
 }
 
+/* ---- field of view (setting: fov)
+ *
+ * The camera the main view is handed (sub_0002B9F0's eax; per player the observer's result camera, 0x48BA34 for
+ * the first) is position, forward, up, then at +0x28 the vertical field of view: 0.7592 with the game's own
+ * setting, which the fov setting calls 70 (its default, 0x5320AC = 70 degrees). The game tilts that camera up from the aim by a fixed amount for the view (about 5 degrees at
+ * 0.7592), so the aim lands below the middle, and the aim and the reticle come from that camera: widening the view
+ * here moves the reticle with it, and aim and reticle stay together (checked 2026-11-28 on Ivory Tower). The vertical
+ * field of view becomes 2 atan(tan(v/2) k), k = tan(F/2) / tan(35 deg), so zoom levels keep their ratios.
+ * Only while the camera is at a local player's eyes: cutscenes and other cameras keep the game's framing. The
+ * game's values are kept, so a frame where the game leaves the camera as it was is not changed twice.
+ * (A centred crosshair is not this: turning the camera turns the aim with it, 2026-11-28.) */
+int g_h2_fov = 70;                       /* settings.c */
+
+#define VIEW_FLOATS 11                   /* position, forward, up, +0x24, +0x28 (vertical field of view) */
+static float s_view_orig[VIEW_FLOATS], s_view_last[VIEW_FLOATS];
+static int s_view_have;
+
+static void view_adjust(uint32_t camera, uint32_t camera2)
+{
+    float *c, k;
+    int fov = g_h2_fov, same2;
+#ifdef RECOMP_DEBUG_TOOLS
+    {   /* debug builds: dataiew.txt "<fov>" overrides the setting, read once a second */
+        static DWORD next; static int dfov = -1;
+        DWORD now = GetTickCount();
+        if (now >= next) {
+            FILE *fp = fopen("data\\view.txt", "rb");
+            next = now + 1000; dfov = -1;
+            if (fp) { if (fscanf(fp, "%d", &dfov) != 1) dfov = -1; fclose(fp); }
+        }
+        if (dfov > 0) fov = dfov;
+    }
+#endif
+    if (camera < 0x10000u || camera >= GUEST_HIGH_END)
+        return;
+    c = guest_floats(camera);
+    same2 = camera2 && camera2 != camera && camera2 >= 0x10000u && camera2 < GUEST_HIGH_END &&
+            !memcmp(guest_floats(camera2), c, VIEW_FLOATS * 4);
+    if (s_view_have && !memcmp(c, s_view_last, sizeof s_view_last)) {
+        memcpy(c, s_view_orig, sizeof s_view_orig);   /* the game left it as we wrote it: start from its own */
+        if (same2)
+            memcpy(guest_floats(camera2), c, VIEW_FLOATS * 4);
+    }
+    s_view_have = 0;
+    if (fov <= 0 || fov == 70)
+        return;
+    if (!(c[10] > 0.05f && c[10] < 3.0f) || !camera_at_a_body(c))
+        return;
+    if (fov < 60) fov = 60;
+    if (fov > 120) fov = 120;
+    memcpy(s_view_orig, c, sizeof s_view_orig);
+    k = tanf((float)fov * 0.5f * 0.017453293f) / tanf(35.0f * 0.017453293f);
+    c[10] = 2.0f * atanf(tanf(c[10] * 0.5f) * k);
+    memcpy(s_view_last, c, sizeof s_view_last);
+    s_view_have = 1;
+    if (same2)
+        memcpy(guest_floats(camera2), c, VIEW_FLOATS * 4);
+}
+
 /* Entry of the main view's renderer sub_0002B9F0 (patch 13): it copies its camera from eax into
  * the render camera and builds the view matrices from there, and a second matrix from its second
  * argument (eax when that is 0). Blending the source makes every copy agree. */
 void h2_interp_view_render(uint32_t camera, uint32_t camera2)
 {
+    view_adjust(camera, camera2);   /* field of view (settings) */
     phase_probe('V');
     if (s_on <= 0 || s_probe > 0 || s_trackonly || camera < 0x10000u || camera >= GUEST_HIGH_END)
         return;
