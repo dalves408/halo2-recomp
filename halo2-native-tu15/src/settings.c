@@ -283,6 +283,8 @@ void halo2_cutscene_view(float amount)
         fprintf(stderr, "[SETTINGS] cutscene %s\n", on ? "letterbox: 4:3 view zoomed to the width" : "over: widescreen view");
 }
 
+int g_h2_in_live;   /* in Xbox Live (h2_mouse.c): the field of view is the game's own there (h2_interp.c) */
+
 void halo2_widescreen_live(int live)
 {
     static int cur = -1;
@@ -290,6 +292,9 @@ void halo2_widescreen_live(int live)
     if (live == cur)
         return;
     cur = live;
+    g_h2_in_live = live;
+    if (g_h2_fov != 70)
+        fprintf(stderr, "[SETTINGS] field of view: %s\n", live ? "70 in Xbox Live" : "back to the setting");
     if (s_wide_fov_full <= 1.0f)
         return;                               /* playing at 4:3: nothing to change */
     s_ws_live = live;

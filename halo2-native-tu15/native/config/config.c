@@ -37,7 +37,7 @@ static const char *const FOV_TXT[] = { "60", "65", "70 (default)", "75", "80", "
 #define FOV_N 13
 enum { V_SCALE, V_FS, V_VSYNC, V_FPS, V_SMOOTH, V_FOV, V_CROSS, V_ANISO, V_AA, V_WIDE, V_HIRES, V_SYSLINK, V_COUNT };
 static const char *const V_LABEL[V_COUNT] = {
-    "Render scale", "Fullscreen", "VSync", "Frame rate", "Smooth motion", "Field of view", "Centered crosshair",
+    "Render scale", "Fullscreen", "VSync", "Frame rate", "Smooth motion", "Field of view (70 in Xbox Live)", "Centered crosshair",
     "Anisotropic filter",
     "Anti-aliasing", "Widescreen (at next start)", "Hi-res textures (at next start)", "System Link (at next start)",
 };

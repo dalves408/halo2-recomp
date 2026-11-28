@@ -1906,10 +1906,12 @@ static void blend_camera_at(uint32_t va)
  *     s = tan(F/2) / tan(35 deg), so zoom levels keep their ratios; the reticle moves to where the aim now lands.
  *   - center_crosshair: k is 0 (h2_view_camera_finish), so the view looks along the aim and the reticle is drawn
  *     in the middle (checked 2026-11-28 on Ivory Tower, also at fov 90).
+ *   In Xbox Live the field of view is the game's own (g_h2_in_live); the centred crosshair is allowed there.
  * The fov change applies only while the camera is at a local player's eyes: cutscenes and other cameras keep the
  * game's framing. The game's values are kept, so a frame where the game leaves the camera as it was is not
  * changed twice. */
 int g_h2_fov = 70;                       /* settings.c */
+extern int g_h2_in_live;                 /* settings.c: Xbox Live keeps the game's own field of view */
 
 int g_h2_center_crosshair;               /* settings.c */
 #ifdef RECOMP_DEBUG_TOOLS
@@ -1977,7 +1979,7 @@ static void view_adjust(uint32_t camera, uint32_t camera2)
             memcpy(guest_floats(camera2), c, VIEW_FLOATS * 4);
     }
     s_view_have = 0;
-    if (fov <= 0 || fov == 70)
+    if (fov <= 0 || fov == 70 || g_h2_in_live)
         return;
     if (!(c[10] > 0.05f && c[10] < 3.0f) || !camera_at_a_body(c))
         return;

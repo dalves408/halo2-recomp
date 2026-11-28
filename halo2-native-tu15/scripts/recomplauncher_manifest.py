@@ -60,7 +60,7 @@ def manifest():
                 'Widens the 3D view; the HUD and menus keep their shape. Takes effect at the next start.'),
         setting('fov', 'Field of view', 'display/fov',
                 [(('%d (default)' % v) if v == 70 else str(v), v) for v in range(60, 125, 5)], 70,
-                "How much the player sees around the crosshair; 70 is the game's own. Zoom keeps its ratio."),
+                "How much the player sees around the crosshair; 70 is the game's own. Zoom keeps its ratio. Always 70 in Xbox Live."),
         setting('center-crosshair', 'Centered crosshair', 'display/center_crosshair', toggle, 0,
                 'Puts the crosshair in the middle of the screen; the view turns to match, so shots still land on it.'),
         setting('mouse-aim', 'Mouse aim', 'input/mouse_aim', toggle, 0,

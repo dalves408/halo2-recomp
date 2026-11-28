@@ -525,7 +525,7 @@ static void item_text(int item, char *out, size_t n)
         break;
     }
     case IT_SMOOTH: snprintf(out, n, "%s", OFFON[s_edit.smooth_motion ? 1 : 0]); break;
-    case IT_FOV: snprintf(out, n, s_edit.fov == 70 ? "%d (default)" : "%d", s_edit.fov); break;
+    case IT_FOV: snprintf(out, n, s_edit.fov == 70 ? "%d (default)" : "%d (70 in Xbox Live)", s_edit.fov); break;
     case IT_CROSS: snprintf(out, n, "%s", OFFON[s_edit.center_crosshair ? 1 : 0]); break;
     case IT_ANISO: snprintf(out, n, "%s", ANISO_TXT[aniso_ix(s_edit.anisotropy)]); break;
     case IT_AA: snprintf(out, n, "%s", AA_TXT[s_edit.aa ? 1 : 0]); break;
