@@ -73,16 +73,18 @@ void halo2_settings_defaults(Halo2Settings *s)
     s->smooth_motion = 1;  /* on */
     s->syslink_consoles = 0;   /* recomp players */
     s->fov = 70;               /* the game's own */
+    s->center_crosshair = 0;   /* the game's own */
 }
 
 static int clamp_sens(int v) { return v < 10 ? 10 : (v > 500 ? 500 : v); }
 static int clamp_fov(int v) { return v < 60 ? 60 : (v > 120 ? 120 : v); }
 
-/* h2_interp.c: the field of view, read every frame */
-extern int g_h2_fov;
+/* h2_interp.c: the field of view and the centred crosshair, read every frame */
+extern int g_h2_fov, g_h2_center_crosshair;
 static void view_settings(const Halo2Settings *s)
 {
     g_h2_fov = clamp_fov(s->fov);
+    g_h2_center_crosshair = s->center_crosshair ? 1 : 0;
 }
 
 /* The install folder: the exe's folder, or its parent when that is build-ninja. */
@@ -158,6 +160,7 @@ int halo2_settings_load(Halo2Settings *s)
     s->smooth_motion = cfg_get("smooth_motion", 1, path) != 0;
     s->syslink_consoles = (int)GetPrivateProfileIntA("network", "syslink_consoles", 0, path) != 0;
     s->fov = clamp_fov(cfg_get("fov", 70, path));
+    s->center_crosshair = cfg_get("center_crosshair", 0, path) != 0;
     return 1;
 }
 
@@ -195,6 +198,7 @@ int halo2_settings_save(const Halo2Settings *s)
     cfg_put("frame_rate", s->frame_rate >= 0 && s->frame_rate <= 2 ? s->frame_rate : 0, path);
     cfg_put("smooth_motion", s->smooth_motion ? 1 : 0, path);
     cfg_put("fov", clamp_fov(s->fov), path);
+    cfg_put("center_crosshair", s->center_crosshair ? 1 : 0, path);
     cfg_put_in("network", "syslink_consoles", s->syslink_consoles ? 1 : 0, path);
     cfg_put_in("input", "mouse_aim", s->mouse_aim ? 1 : 0, path);
     cfg_put_in("input", "mouse_sens", clamp_sens(s->mouse_sens), path);
@@ -384,11 +388,11 @@ void halo2_settings_boot(void)
     s_loaded = 1;
     fprintf(stderr,
             "[SETTINGS] display scale=%s fullscreen=%d vsync=%d aniso=%d aa=%s hires_textures=%d"
-            " frame_rate=%s smooth_motion=%d fov=%d; mouse aim=%d sens=%d%% invert=%d; system link %s\n",
+            " frame_rate=%s smooth_motion=%d fov=%d center_crosshair=%d; mouse aim=%d sens=%d%% invert=%d; system link %s\n",
             halo2_scale_name(s_cur.resolution_scale), s_cur.fullscreen, s_cur.vsync,
             s_cur.anisotropy, s_cur.aa ? "smaa" : "off", s_cur.hires_textures,
             s_cur.frame_rate == 1 ? "60" : s_cur.frame_rate == 2 ? "30" : "auto", s_cur.smooth_motion,
-            s_cur.fov, s_cur.mouse_aim, s_cur.mouse_sens, s_cur.mouse_invert,
+            s_cur.fov, s_cur.center_crosshair, s_cur.mouse_aim, s_cur.mouse_sens, s_cur.mouse_invert,
             s_cur.syslink_consoles ? "consoles" : "recomp");
 }
 
@@ -466,6 +470,7 @@ int halo2_settings_apply(const Halo2Settings *s, int save)
     if (t.frame_rate < 0 || t.frame_rate > 2) t.frame_rate = 0;
     t.smooth_motion = t.smooth_motion ? 1 : 0;
     t.fov = clamp_fov(t.fov);
+    t.center_crosshair = t.center_crosshair ? 1 : 0;
     pending_init();
     EnterCriticalSection(&s_pending_lock);
     s_cur = t;

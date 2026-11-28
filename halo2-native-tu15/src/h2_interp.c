@@ -1893,18 +1893,57 @@ static void blend_camera_at(uint32_t va)
     s_dbg_cam_blends++;
 }
 
-/* ---- field of view (setting: fov)
+/* ---- field of view and a centred crosshair (settings: fov, center_crosshair)
  *
  * The camera the main view is handed (sub_0002B9F0's eax; per player the observer's result camera, 0x48BA34 for
  * the first) is position, forward, up, then at +0x28 the vertical field of view: 0.7592 with the game's own
- * setting, which the fov setting calls 70 (its default, 0x5320AC = 70 degrees). The game tilts that camera up from the aim by a fixed amount for the view (about 5 degrees at
- * 0.7592), so the aim lands below the middle, and the aim and the reticle come from that camera: widening the view
- * here moves the reticle with it, and aim and reticle stay together (checked 2026-11-28 on Ivory Tower). The vertical
- * field of view becomes 2 atan(tan(v/2) k), k = tan(F/2) / tan(35 deg), so zoom levels keep their ratios.
- * Only while the camera is at a local player's eyes: cutscenes and other cameras keep the game's framing. The
- * game's values are kept, so a frame where the game leaves the camera as it was is not changed twice.
- * (A centred crosshair is not this: turning the camera turns the aim with it, 2026-11-28.) */
+ * setting, which the fov setting calls 70 (its default, 0x5320AC = 70 degrees).
+ * The director builds that camera (sub_00173E30, director 0x4F64A4 + player * 0x358, its camera at +0xB8) and
+ * sub_00174BF0 finishes it: it turns the view up from the player's aim by atan(tan(v/2) k), k = 0.165 from the
+ * director (+0x128, into the camera's +0x44), about 5 degrees, so the aim lands below the middle. The HUD draws the
+ * reticle from that same turn. Aim, reticle and shots stay together whatever the view does:
+ *   - fov: at the render (view_adjust), the vertical field of view becomes 2 atan(tan(v/2) s),
+ *     s = tan(F/2) / tan(35 deg), so zoom levels keep their ratios; the reticle moves to where the aim now lands.
+ *   - center_crosshair: k is 0 (h2_view_camera_finish), so the view looks along the aim and the reticle is drawn
+ *     in the middle (checked 2026-11-28 on Ivory Tower, also at fov 90).
+ * The fov change applies only while the camera is at a local player's eyes: cutscenes and other cameras keep the
+ * game's framing. The game's values are kept, so a frame where the game leaves the camera as it was is not
+ * changed twice. */
 int g_h2_fov = 70;                       /* settings.c */
+
+int g_h2_center_crosshair;               /* settings.c */
+#ifdef RECOMP_DEBUG_TOOLS
+static int s_dbg_centre = -1;            /* data/view.txt, read in view_adjust */
+#endif
+
+/* Entry of sub_00174BF0 (patch 14), which finishes a director camera (esi): from its horizontal field of view
+ * (+0x38) it works out the vertical one v (+0x4C) and turns the forward vector by atan(tan(v/2) k) for k at +0x40
+ * and +0x44, copied each frame from the director (+0x124, +0x128; 0 and 0.165 in play). That turn is the view's
+ * tilt above the aim. With a centred crosshair both are 0, so the camera looks where the player aims. */
+void h2_view_camera_finish(uint32_t camera)
+{
+    int centre = g_h2_center_crosshair;
+    float *c;
+    if (camera < 0x10000u || camera >= GUEST_HIGH_END)
+        return;
+    c = guest_floats(camera);
+#ifdef RECOMP_DEBUG_TOOLS
+    if (s_dbg_centre >= 0) centre = s_dbg_centre;
+    {
+        static DWORD next;
+        DWORD now = GetTickCount();
+        if (now >= next) {
+            next = now + 1000;
+            fprintf(stderr, "[VIEW] camera %08X k %.5f %.5f F %.5f fwd %.4f %.4f %.4f\n", camera, c[0x40 / 4],
+                    c[0x44 / 4], c[0x38 / 4], c[0x20 / 4], c[0x24 / 4], c[0x28 / 4]);
+        }
+    }
+#endif
+    if (!centre || !camera_at_a_body(c))   /* position first: cutscene and other cameras keep their framing */
+        return;
+    c[0x40 / 4] = 0.0f;
+    c[0x44 / 4] = 0.0f;
+}
 
 #define VIEW_FLOATS 11                   /* position, forward, up, +0x24, +0x28 (vertical field of view) */
 static float s_view_orig[VIEW_FLOATS], s_view_last[VIEW_FLOATS];
@@ -1915,13 +1954,14 @@ static void view_adjust(uint32_t camera, uint32_t camera2)
     float *c, k;
     int fov = g_h2_fov, same2;
 #ifdef RECOMP_DEBUG_TOOLS
-    {   /* debug builds: dataiew.txt "<fov>" overrides the setting, read once a second */
+    {   /* debug builds: data/view.txt "<fov> [centred 0/1]" overrides the settings, read once a second */
         static DWORD next; static int dfov = -1;
         DWORD now = GetTickCount();
         if (now >= next) {
             FILE *fp = fopen("data\\view.txt", "rb");
             next = now + 1000; dfov = -1;
-            if (fp) { if (fscanf(fp, "%d", &dfov) != 1) dfov = -1; fclose(fp); }
+            if (fp) { s_dbg_centre = 0; if (fscanf(fp, "%d %d", &dfov, &s_dbg_centre) < 1) dfov = -1; fclose(fp); }
+            if (dfov <= 0) s_dbg_centre = -1;
         }
         if (dfov > 0) fov = dfov;
     }

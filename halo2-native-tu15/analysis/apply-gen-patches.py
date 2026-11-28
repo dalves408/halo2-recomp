@@ -186,6 +186,14 @@ patch(p13, "loc_0002B9F0: ;\n", "loc_0002B9F0: ;\n    h2_interp_view_render(eax,
 patch(p13, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_interp_view_render(uint32_t camera, uint32_t camera2);\n",
       "void h2_interp_view_render(uint32_t camera, uint32_t camera2);")
 
+# 14. Centred crosshair (src/h2_interp.c): sub_00174BF0 finishes a director camera (esi) and turns it up from
+#     the aim by atan(tan(v/2) k), k at +0x40/+0x44. The hook at its entry can set k to 0.
+p14 = find("void sub_00174BF0(void)\n")
+patch(p14, "loc_00174BF0: ;\n", "loc_00174BF0: ;\n    h2_view_camera_finish(esi);   /* centred crosshair (hand hook) */\n",
+      "h2_view_camera_finish(esi);")
+patch(p14, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_view_camera_finish(uint32_t camera);\n",
+      "void h2_view_camera_finish(uint32_t camera);")
+
 # 12. Camera interpolation, the copies: every render pass copies a view (0x1D dwords) into the
 #     render camera 0x4C65C0 with rep movsd, then builds its view matrix (0x4C6634) from it. The
 #     hook after each copy moves the camera to the frame's blended position (src/h2_interp.c); the

@@ -20,6 +20,8 @@ typedef struct Halo2Settings {
     int syslink_consoles; /* System Link with 0: recomp players (the shared key, default), 1: Xbox consoles and xemu
                            * (the key from the verified console identity's BIOS); offered only with that identity; at start */
     int fov;              /* field of view, degrees across at 4:3: 70 the game's own (default), 60-120 (h2_interp.c); live */
+    int center_crosshair; /* 0/1: the view looks where the player aims, so the crosshair is in the middle (h2_interp.c);
+                           * default off (the game's own, about 5 degrees below the middle); live */
 } Halo2Settings;
 
 /* The frame rate the game targets now (main.c): 60 or 30. With the Auto

@@ -61,6 +61,8 @@ def manifest():
         setting('fov', 'Field of view', 'display/fov',
                 [(('%d (default)' % v) if v == 70 else str(v), v) for v in range(60, 125, 5)], 70,
                 "How much the player sees around the crosshair; 70 is the game's own. Zoom keeps its ratio."),
+        setting('center-crosshair', 'Centered crosshair', 'display/center_crosshair', toggle, 0,
+                'Puts the crosshair in the middle of the screen; the view turns to match, so shots still land on it.'),
         setting('mouse-aim', 'Mouse aim', 'input/mouse_aim', toggle, 0,
                 'The mouse turns the player. Off in Xbox Live (controller only there).'),
         setting('mouse-sens', 'Mouse sensitivity', 'input/mouse_sens',
