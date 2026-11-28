@@ -2755,7 +2755,12 @@ static void fill_xbatch(Nv2aXBatch *xb, const Nv2aRenderState *rs)
     xb->rc = s_gpu.rc_seen && !no_rc ? &s_gpu.rc : NULL;
     for (st = 0; st < 4; st++) {
         const Texture *t = &s_gpu.texs[st];
+        unsigned ctl0 = (0x1B0C + (unsigned)st * 0x40 - NV_TEX_FIRST) / 4;
         if (!t->valid)
+            continue;
+        /* SET_TEXTURE_CONTROL0 bit 30, ENABLE: a stage the title switched off has no texture and reads 0, as
+         * on the NV2A and in xemu (which binds nothing there), even with its address still set (2026-11-28). */
+        if (s_tex_set[ctl0] && !(s_tex_reg[ctl0] & (1u << 30)))
             continue;
         copy_texture(t, &xb->tex[st]);
         xb->tex_valid[st] = 1;

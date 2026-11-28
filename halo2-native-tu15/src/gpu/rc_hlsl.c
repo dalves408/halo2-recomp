@@ -442,6 +442,12 @@ size_t gpu_rc_hlsl(const GpuRcKey *k, char *out, size_t cap)
     } else {
         put(&b, "  { float4 o = saturate(R[12]);\n");
     }
+    /* Debug (data\psdebug.txt, d3d11_backend.c): a bump-env shader shows one input alone, opaque --
+     * 1-4 texture 0-3's colour, 5-8 its alpha as grey. */
+    if (k->debug_show >= 1 && k->debug_show <= 4)
+        put(&b, "  o = float4(T[%u].rgb, 1.0);\n", k->debug_show - 1);
+    else if (k->debug_show >= 5 && k->debug_show <= 8)
+        put(&b, "  o = float4(T[%u].aaa, 1.0);\n", k->debug_show - 5);
     /* alpha_test_pass, on the final alpha as 0..255 */
     put(&b,
         "  if (alpha.z > 0.5) { int v = (int)(o.a * 255.0 + 0.5), r = (int)alpha.y; int f = (int)alpha.x;\n"

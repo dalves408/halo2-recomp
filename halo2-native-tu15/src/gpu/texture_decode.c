@@ -65,6 +65,8 @@ static const char s_decode_hlsl[] =
 "    a = v >> 8; r = g = b = v & 255u;\n"
 "  } else if (format == 0x19u || format == 0x1Fu) {\n"
 "    a = v; r = g = b = 255u;\n"
+"  } else if (format == 0x28u || format == 0x17u) {\n"
+"    r = b = v & 255u; g = a = v >> 8;\n"
 "  } else if (format == 0x3Fu) {\n"
 "    a = v >> 24; b = (v >> 16) & 255u; g = (v >> 8) & 255u; r = v & 255u;\n"
 "  } else if (format == 0x40u) {\n"
@@ -81,7 +83,7 @@ static unsigned texel_bytes(uint32_t format)
     case 0x00: case 0x01: case 0x0B: case 0x13: case 0x19: case 0x1B: case 0x1F:
         return 1;
     case 0x02: case 0x03: case 0x04: case 0x05: case 0x10: case 0x11: case 0x1A:
-    case 0x1C: case 0x1D: case 0x20: case 0x27: case 0x28: case 0x29: case 0x30:
+    case 0x1C: case 0x1D: case 0x20: case 0x27: case 0x28: case 0x29: case 0x30: case 0x17:
         return 2;
     default:
         return 4;
@@ -242,6 +244,10 @@ int gpu_texture_decode_supported(const Nv2aTexture *t)
     case 0x10: case 0x11: case 0x12: case 0x13: case 0x19: case 0x1C: case 0x1D:
     case 0x1E: case 0x1F: case 0x3F: case 0x40: case 0x41:
     case 0x01: case 0x1A: case 0x1B: case 0x20:          /* AY8, A8Y8 (swizzled, linear) */
+    /* G8B8 (swizzled, linear): two bytes a texel, sampled as (R, G, B, A) = (lo, hi, lo, hi), xemu's swizzle.
+     * Halo 2's water bump maps (Warlock's puddles) are G8B8; with no decode they fell back to the CPU path,
+     * which has none either, and the water reflected as a white sheet (GitHub issue #4, 2026-11-28). */
+    case 0x28: case 0x17:
         break;
     case 0x0B:
         if (!t->palette)

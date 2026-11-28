@@ -7977,9 +7977,13 @@ static int xdraw_prepare_impl(const Nv2aSurface *s, const Nv2aXBatch *b)
                 uint32_t r[6];
                 int j;
                 for (j = 0; j < 4; j++)
-                    r[j] = nv2a_backend_reg(0x1B38 + st * 0x40 + j * 4);
-                r[4] = nv2a_backend_reg(0x1B48 + st * 0x40);
-                r[5] = nv2a_backend_reg(0x1B4C + st * 0x40);
+                    r[j] = nv2a_backend_reg(0x1B28 + st * 0x40 + j * 4);   /* SET_BUMP_ENV_MAT 00 01 10 11 */
+                /* SET_BUMP_ENV_SCALE / _OFFSET. These were read 0x10 too far on (0x1B38.. and 0x1B48/4C): the
+                 * matrix was this stage's scale and offset and the next stage's texture address and format, so
+                 * every bump-env surface sampled its texture wrong -- Warlock's puddles drew as a white sheet
+                 * (GitHub issue #4, 2026-11-28). */
+                r[4] = nv2a_backend_reg(0x1B38 + st * 0x40);
+                r[5] = nv2a_backend_reg(0x1B3C + st * 0x40);
                 memcpy(c.bumpmat[st], r, 16);
                 memcpy(&c.bumplum[st][0], &r[4], 4);
                 memcpy(&c.bumplum[st][1], &r[5], 4);
@@ -7990,8 +7994,35 @@ static int xdraw_prepare_impl(const Nv2aSurface *s, const Nv2aXBatch *b)
                 memcpy(c.eyevec, e, sizeof e);
             }
             s_st.texmode_dep++;
+#ifdef RECOMP_DEBUG_TOOLS
+            {   /* debug builds: data\psdebug.txt (a number, read once a second) makes bump-env shaders show
+                 * one input alone (rc_hlsl.c) -- to see which texture a surface's colour comes from */
+                static DWORD next;
+                static uint32_t show;
+                DWORD now = GetTickCount();
+                if (now >= next) {
+                    FILE *f = fopen("data\\psdebug.txt", "rb");
+                    next = now + 1000;
+                    show = 0;
+                    if (f) { int v = 0; if (fscanf(f, "%d", &v) == 1 && v > 0 && v < 9) show = (uint32_t)v; fclose(f); }
+                }
+                key.debug_show = show;
+            }
+#endif
         }
     }
+    if (rtlog_on())   /* render log: the draw's combiner, matching RECOMP_DEBUG_RC_DUMP's rc_<n>_<control>_<final0>_<final1> */
+        fprintf(stderr, "[RTLOG] g%u combiner control %08X final %08X %08X stages %05X dotmap %03X other %08X"
+                        " bumpmat1 %g %g %g %g\n",
+                s_gen, key.control, key.final0, key.final1, key.stage_program, key.dot_mapping, key.other_input,
+                c.bumpmat[1][0], c.bumpmat[1][1], c.bumpmat[1][2], c.bumpmat[1][3]);
+    if (rtlog_on())   /* each stage's SET_TEXTURE_CONTROL0 / FORMAT / OFFSET / FILTER as the title set them */
+        fprintf(stderr, "[RTLOG] g%u texregs ctl0 %08X %08X %08X %08X fmt %08X %08X %08X %08X"
+                        " off %08X %08X %08X %08X filt %08X %08X %08X %08X\n", s_gen,
+                nv2a_backend_reg(0x1B0C), nv2a_backend_reg(0x1B4C), nv2a_backend_reg(0x1B8C), nv2a_backend_reg(0x1BCC),
+                nv2a_backend_reg(0x1B04), nv2a_backend_reg(0x1B44), nv2a_backend_reg(0x1B84), nv2a_backend_reg(0x1BC4),
+                nv2a_backend_reg(0x1B00), nv2a_backend_reg(0x1B40), nv2a_backend_reg(0x1B80), nv2a_backend_reg(0x1BC0),
+                nv2a_backend_reg(0x1B14), nv2a_backend_reg(0x1B54), nv2a_backend_reg(0x1B94), nv2a_backend_reg(0x1BD4));
     uint64_t texture_started = g_bruteforce_perf_counters_enabled ? bruteforce_perf_clock() : 0;
     RPZ_BEGIN(rpz_tex);
     for (st = 0; st < 4; st++) {
@@ -8012,6 +8043,13 @@ static int xdraw_prepare_impl(const Nv2aSurface *s, const Nv2aXBatch *b)
             return 0;
         }
         if (!b->tex_valid[st] || !samples)
+            continue;
+        /* A cube map on a stage whose mode reads a 2D texture (2D, projective, bump-env, DOT_ST, the AR/GB
+         * reads) has nothing to sample, as in xemu, where the cube is bound to the cube target and the 2D
+         * sampler finds none: the stage reads 0. Read as a 2D texture it gave face 0 -- on Warlock the puddle
+         * shader's stage 1 is a sky cube in bump-env mode, and the water drew as a white sky reflection where
+         * the game has it dark (GitHub issue #4, 2026-11-28). */
+        if (b->tex_cube[st] && !cube_mode)
             continue;
         srv[st] = get_texture(&b->tex[st], cube, st, &tw, &th, &mip_levels);
         if (srv[st] && s_tex_wide_kind > s_draw_wide_kind)

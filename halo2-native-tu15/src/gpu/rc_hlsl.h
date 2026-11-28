@@ -23,6 +23,8 @@ typedef struct {
     /* Bit per stage: SET_TEXTURE_CONTROL0 ALPHA_KILL_ENABLE (bit 2) -- a pixel
      * whose texel from that stage has alpha 0 is discarded (as xemu does). */
     uint32_t alpha_kill;
+    /* Debug only (data\psdebug.txt): a bump-env shader outputs one input alone (rc_hlsl.c); 0 normally. */
+    uint32_t debug_show;
 } GpuRcKey;
 
 #define GPU_WINDOW_CLIP_HLSL \
