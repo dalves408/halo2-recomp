@@ -194,6 +194,15 @@ patch(p14, "loc_00174BF0: ;\n", "loc_00174BF0: ;\n    h2_view_camera_finish(esi)
 patch(p14, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_view_camera_finish(uint32_t camera);\n",
       "void h2_view_camera_finish(uint32_t camera);")
 
+# 15. [GAME] log (src/h2_diag.c): sub_00236071 is the base constructor of every menu screen (directly, or
+#     through sub_00236EEE); its first argument is the screen's id, kept at +0x70. The hook at its entry logs
+#     each screen as it opens.
+p15 = find("void sub_00236071(void)\n")
+patch(p15, "loc_00236071: ;\n", "loc_00236071: ;\n    h2_diag_screen(MEM32(esp + 4), MEM32(esp + 8));   /* [GAME] log (hand hook) */\n",
+      "h2_diag_screen(MEM32(esp + 4), MEM32(esp + 8));")
+patch(p15, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_diag_screen(uint32_t id, uint32_t arg2);\n",
+      "void h2_diag_screen(uint32_t id, uint32_t arg2);")
+
 # 12. Camera interpolation, the copies: every render pass copies a view (0x1D dwords) into the
 #     render camera 0x4C65C0 with rep movsd, then builds its view matrix (0x4C6634) from it. The
 #     hook after each copy moves the camera to the frame's blended position (src/h2_interp.c); the

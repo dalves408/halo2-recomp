@@ -110,7 +110,7 @@ static size_t s_profile_len, s_user_len;
 
 static int important(const char *s, size_t n)
 {
-    static const char *const keys[] = { "[CRASH]", "[FREEZE]", "[BUILD]", "ERROR", "[FATAL]", "[LOG]", "[VIDEO]", "[RTLOG]" };
+    static const char *const keys[] = { "[CRASH]", "[FREEZE]", "[BUILD]", "ERROR", "[FATAL]", "[LOG]", "[VIDEO]", "[RTLOG]", "[GAME]" };
     size_t i, k;
     for (i = 0; i < sizeof keys / sizeof keys[0]; i++)
         for (k = 0; k + strlen(keys[i]) <= n; k++)
@@ -454,4 +454,137 @@ void h2_diag_start_log(void)
     build_line();
 }
 
-void h2_diag_frame(void) { }
+/* [GAME] the game's own state, read once a second from the frame loop and printed only when it changes, so a
+ * report shows what the game thought was happening (issue #6: a lobby with 0 players and nothing in the log).
+ * A few guest reads a second; nothing when nothing changes. Found 2026-11-28 by comparing memory snapshots of
+ * Split Screen lobbies with 1 and 2 players (TU 1.5 addresses):
+ *   0x56B000      local players who have picked a profile (count; 0x44-byte entries follow)
+ *   0x53E0A0      the party: count, then a bitmask of occupied slots, then 16 slots of 0x13C bytes from 0x53E0A8:
+ *                 +0 the player's controller on their console, +0x18 profile name (UTF-16). A slot that leaves
+ *                 keeps its old name, so only slots in the bitmask count. The block sits inside the network
+ *                 session data sub_0006E830 sets up (pointer 0x515F44 = 0x53CF88).
+ *   0x47C610      the loaded scenario's path (mainmenu in the menus): a new one is a map loading, a match or
+ *                 mission starting; back to mainmenu is the end of one
+ *   0x541C98      the map picked in the lobby
+ *   sub_00236071  the base constructor of every menu screen; its first argument is the screen's id (patch 15
+ *                 in analysis/apply-gen-patches.py calls h2_diag_screen at its entry)
+ * The log is often posted publicly: it says "Default" or "saved profile", never the name, and never the slot's
+ * machine id (the console's MAC address). */
+#include "gen/recomp_types.h"
+
+#define GAME_LOCAL      0x56B000u
+#define GAME_SESSION    0x515F44u      /* holds 0x53CF88 once the session data is set up */
+#define GAME_PARTY      0x53E0A0u
+#define GAME_SLOT0      0x53E0A8u
+#define GAME_SLOT_SIZE  0x13Cu
+#define GAME_SLOTS      16
+#define GAME_SCENARIO   0x47C610u
+#define GAME_LOBBY_MAP  0x541C98u
+#define GAME_SCREEN_CAP 2000           /* screen lines in one run: a loop that rebuilds screens can't fill the log */
+
+static uint32_t gread32(uint32_t va) { return *(volatile uint32_t *)XBOX_PTR(va); }
+
+static void game_state(void)
+{
+    static uint32_t last_local = 0xFFFFFFFFu, last_count = 0xFFFFFFFFu, last_mask = 0xFFFFFFFFu;
+    uint32_t local = gread32(GAME_LOCAL), count, mask;
+    char line[512];
+    int n, k, first = 1;
+
+    if (gread32(GAME_SESSION) != 0x53CF88u)
+        return;                                         /* not set up yet */
+    count = gread32(GAME_PARTY);
+    mask = gread32(GAME_PARTY + 4);
+    if (local > 4 || count > GAME_SLOTS)
+        return;                                         /* not what this layout expects: say nothing */
+    if (local == last_local && count == last_count && mask == last_mask)
+        return;
+    last_local = local; last_count = count; last_mask = mask;
+    n = snprintf(line, sizeof line, "[GAME] local players with a profile %u; party %u", local, count);
+    for (k = 0; k < GAME_SLOTS && n < (int)sizeof line - 64; k++) {
+        uint32_t slot = GAME_SLOT0 + (uint32_t)k * GAME_SLOT_SIZE;
+        const uint16_t *name;
+        int is_default;
+        if (!(mask & (1u << k)))
+            continue;
+        name = (const uint16_t *)XBOX_PTR(slot + 0x18);
+        is_default = name[0] == 'D' && name[1] == 'e' && name[2] == 'f' && name[3] == 'a' && name[4] == 'u' &&
+                     name[5] == 'l' && name[6] == 't' && name[7] == 0;
+        n += snprintf(line + n, sizeof line - n, "%s slot %d: controller %u, %s", first ? ";" : ",", k + 1, (unsigned)(*(volatile uint8_t *)XBOX_PTR(slot) + 1u),
+                      name[0] == 0 ? "no profile" : is_default ? "Default" : "saved profile");
+        first = 0;
+    }
+    if (n < (int)sizeof line - 2) { line[n++] = '\n'; line[n] = 0; }
+    put(line);
+}
+
+/* A path the game keeps as a C string, if it looks like one (printable, ends within the buffer). */
+static int game_path(uint32_t va, char *out, size_t cap)
+{
+    const char *p = (const char *)XBOX_PTR(va);
+    size_t i;
+    for (i = 0; i + 1 < cap; i++) {
+        char c = p[i];
+        if (c == 0) { out[i] = 0; return i > 0; }
+        if (c < 0x20 || c > 0x7E) return 0;
+        out[i] = c;
+    }
+    return 0;
+}
+
+static void game_maps(void)
+{
+    static char last_map[128], last_lobby[128];
+    char cur[128], line[192];
+    if (game_path(GAME_SCENARIO, cur, sizeof cur) && strcmp(cur, last_map) != 0) {
+        snprintf(line, sizeof line, "[GAME] map %s\n", cur);
+        put(line);
+        memcpy(last_map, cur, sizeof cur);
+    }
+    if (game_path(GAME_LOBBY_MAP, cur, sizeof cur) && strcmp(cur, last_lobby) != 0) {
+        snprintf(line, sizeof line, "[GAME] lobby map %s\n", cur);
+        put(line);
+        memcpy(last_lobby, cur, sizeof cur);
+    }
+}
+
+/* Entry of sub_00236071 (patch 15): a menu screen is being built. Names for the ids seen on screen
+ * (2026-11-28, through Split Screen into a match and out); others print as the number. */
+static const char *screen_name(uint32_t id)
+{
+    switch (id) {
+    case 6:   return "main menu";
+    case 7:   return "confirmation (e.g. Leave Game?)";
+    case 10:  return "choose profile";
+    case 14:  return "pregame lobby";
+    case 20:  return "sign in to Xbox Live";
+    case 30:  return "split screen choose profile";
+    case 195: return "game menu (pause)";
+    default:  return NULL;
+    }
+}
+
+void h2_diag_screen(uint32_t id, uint32_t arg2)
+{
+    static LONG lines;
+    char line[128];
+    const char *name = screen_name(id);
+    LONG n = InterlockedIncrement(&lines);
+    (void)arg2;
+    if (n > GAME_SCREEN_CAP)
+        return;
+    snprintf(line, sizeof line, "[GAME] screen %u%s%s%s%s\n", (unsigned)id, name ? " (" : "", name ? name : "",
+             name ? ")" : "", n == GAME_SCREEN_CAP ? "; no more screen lines this run" : "");
+    put(line);
+}
+
+void h2_diag_frame(void)
+{
+    static DWORD next;
+    DWORD now = GetTickCount();
+    if ((LONG)(now - next) < 0)
+        return;
+    next = now + 1000;
+    game_state();
+    game_maps();
+}

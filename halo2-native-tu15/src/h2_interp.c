@@ -2242,8 +2242,11 @@ static void cutscene_letterbox_check(void)
     halo2_cutscene_view(amount);
 }
 
+void h2_diag_frame(void);   /* h2_diag.c: [GAME] state lines, checked once a second */
+
 void h2_interp_render_begin(void)
 {
+    h2_diag_frame();
     phase_probe('D');
     cutscene_letterbox_check();
     if (!interp_enabled())
