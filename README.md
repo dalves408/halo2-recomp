@@ -262,6 +262,28 @@ copies off.
   10 seconds after a match ends. Being signed in alone, System Link and the campaign stay
   at 60. `RECOMP_HALO2_LIVE_60=1` keeps 60 fps in matches too.
 
+## System Link co-op (experimental, from 1.1.3)
+
+Two PCs can play the campaign together over System Link, each with its own Master Chief.
+Bungie cut network co-op from Halo 2 before release. The game still has the mode it would
+have used, a lockstep mode in which both machines run the whole game from shared button
+presses, and this release switches it on.
+
+1. Both PCs: **System Link** in the main menu, on the same network (or Tailscale).
+2. The host creates the game. In **GAME SETUP** they pick co-op (the lobby then says
+   **Cooperative**) with a level and difficulty.
+3. The other PC joins that game, and the host chooses **START GAME**.
+
+It is experimental. Only Cairo Station has been played so far. A run can still go out of
+sync after a few minutes, and the joined PC then drops back to the menu. Checkpoints,
+deaths, level changes and the host leaving are untested.
+
+Each co-op session writes its own log, `data\logs\coop-<date>-<time>.log`, on both PCs.
+It is written only during System Link co-op. If co-op fails, open an issue with **Report a
+problem** in `config.exe` and attach the `coop-*.log` and the game log (`halo2-*.log`) from
+**both** PCs, with roughly when it happened. To turn co-op off, set `systemlink_coop=0`
+under `[network]` in `data\settings.ini`.
+
 ## Hi-res textures
 
 **For players:** the [Hi-Res Texture Pack v3](https://github.com/dalves408/halo2-recomp/releases/tag/textures-3)
@@ -362,10 +384,14 @@ Recent rendering fixes, each on by default with a switch to turn it off:
 
 ## Licenses
 
+This project is licensed under the GNU General Public License v3.0 (`LICENSE`). You may
+copy, change and share it under those terms; changed versions you share must stay under
+the GPL v3 with their source available.
+
 Halo 2 is (c) Microsoft/Bungie. This repository contains no game code or assets. The
 release programs are built from code translated from the game's executable; they contain
 no game assets, and the game files come from your own disc.
-The xboxrecomp toolkit is MIT (`xboxrecomp-toolkit/LICENSE`, with `LICENSES/` and `NOTICE`
+The xboxrecomp toolkit keeps its own MIT license (`xboxrecomp-toolkit/LICENSE`, with `LICENSES/` and `NOTICE`
 for bundled components). SDL3 is zlib (`halo2-native-tu15/third_party/SDL3-3.4.20/LICENSE.txt`).
 The GPU backend's register-combiner shader generator is adapted from MIT-licensed code
 (`src/gpu/NOTICE.txt`). SMAA is MIT (`halo2-native-tu15/src/gpu/smaa/LICENSE.txt`).

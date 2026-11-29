@@ -110,7 +110,7 @@ static size_t s_profile_len, s_user_len;
 
 static int important(const char *s, size_t n)
 {
-    static const char *const keys[] = { "[CRASH]", "[FREEZE]", "[BUILD]", "ERROR", "[FATAL]", "[LOG]", "[VIDEO]", "[RTLOG]", "[GAME]" };
+    static const char *const keys[] = { "[CRASH]", "[FREEZE]", "[BUILD]", "ERROR", "[FATAL]", "[LOG]", "[VIDEO]", "[RTLOG]", "[GAME]", "[TRACE]", "[PADTRACE]", "[NVNET]" };
     size_t i, k;
     for (i = 0; i < sizeof keys / sizeof keys[0]; i++)
         for (k = 0; k + strlen(keys[i]) <= n; k++)
@@ -484,6 +484,12 @@ void h2_diag_start_log(void)
 
 static uint32_t gread32(uint32_t va) { return *(volatile uint32_t *)XBOX_PTR(va); }
 
+#ifdef H2_ISSUE6_TRACE
+static void trace_cut(const char *why);
+#else
+#define trace_cut(why) ((void)0)
+#endif
+
 static void game_state(void)
 {
     static uint32_t last_local = 0xFFFFFFFFu, last_count = 0xFFFFFFFFu, last_mask = 0xFFFFFFFFu;
@@ -516,6 +522,7 @@ static void game_state(void)
     }
     if (n < (int)sizeof line - 2) { line[n++] = '\n'; line[n] = 0; }
     put(line);
+    trace_cut("party");
 }
 
 /* A path the game keeps as a C string, if it looks like one (printable, ends within the buffer). */
@@ -540,6 +547,7 @@ static void game_maps(void)
         snprintf(line, sizeof line, "[GAME] map %s\n", cur);
         put(line);
         memcpy(last_map, cur, sizeof cur);
+        trace_cut(strstr(cur, "mainmenu") ? "map mainmenu" : "map loaded");
     }
     if (game_path(GAME_LOBBY_MAP, cur, sizeof cur) && strcmp(cur, last_lobby) != 0) {
         snprintf(line, sizeof line, "[GAME] lobby map %s\n", cur);
@@ -576,12 +584,186 @@ void h2_diag_screen(uint32_t id, uint32_t arg2)
     snprintf(line, sizeof line, "[GAME] screen %u%s%s%s%s\n", (unsigned)id, name ? " (" : "", name ? name : "",
              name ? ")" : "", n == GAME_SCREEN_CAP ? "; no more screen lines this run" : "");
     put(line);
+#ifdef H2_ISSUE6_TRACE
+    {
+        char why[48];
+        snprintf(why, sizeof why, "screen %u", (unsigned)id);
+        trace_cut(why);
+    }
+#endif
 }
+
+#ifdef H2_ISSUE6_TRACE
+/* ---- the issue #6 trace build (H2_ISSUE6_TRACE, with /DRECOMP_CALL_PROFILE) ---------------------------------
+ * Split Screen and System Link lobbies stay at "0 player(s)" on one reporter's PC and nowhere else, with nothing
+ * in the log. This build writes, into <data>\logs\issue6-<date>-<time>\:
+ *   calls_NNN.txt  every game function called since the previous cut, in the order each was first called, with
+ *                  its count. A cut is a menu screen opening, the party or local players changing, a map loading,
+ *                  or 5 s passing in the menus. Diffing a lobby's files against a working PC's shows the step of
+ *                  the join that never runs.
+ *   snap_NNN.bin   at the same cuts: the network session data (party, 0x53CF88..), the local players (0x56B000..)
+ *                  and the lobby state near 0x541C98, as "va, length, bytes" records. The console's MAC address
+ *                  and the address the NIC gives it are zeroed wherever they appear.
+ * and [PADTRACE] lines in the log: each change of buttons a pad reports to the game.
+ * Call counting costs a few percent of the game thread; menus only after the first match (cuts stop in a match,
+ * counting goes on). */
+void xbox_ConsoleMac(uint8_t mac[6]);           /* toolkit nvnet.c */
+
+#define TR_LO    0x00010000u
+#define TR_HI    0x00500000u
+#define TR_N     (TR_HI - TR_LO)
+#define TR_ORDER 120000
+#define TR_FILES 400
+
+extern void h2_account_call_hit(uint32_t va);
+extern void (*g_usb_gamepad_report_hook)(int pad, const uint8_t *report);
+
+static uint32_t *s_tr_cnt, *s_tr_prev;
+static uint32_t s_tr_order[TR_ORDER];
+static volatile LONG s_tr_norder;
+static char s_tr_dir[MAX_PATH], s_tr_label[64] = "start";
+static int s_tr_files, s_tr_in_match;
+static DWORD s_tr_last_cut, s_tr_phase_at;
+static CRITICAL_SECTION s_tr_lock;
+
+void recomp_call_profile_hit(uint32_t va)
+{
+    uint32_t i = va - TR_LO;
+    h2_account_call_hit(va);
+    if (i < TR_N && s_tr_cnt) {
+        uint32_t c = s_tr_cnt[i]++;
+        if (c == s_tr_prev[i]) {                      /* first call in this phase */
+            LONG k = InterlockedIncrement(&s_tr_norder) - 1;
+            if (k < TR_ORDER) s_tr_order[k] = va;
+        }
+    }
+}
+
+static void tr_scrub(uint8_t *b, size_t n, const uint8_t mac[6])
+{
+    /* the console's LAN address in both of nvnet.c's schemes (router 10.x, or 169.254.x without it), both orders */
+    uint8_t ip[4] = { 10, mac[3], mac[4], (uint8_t)(2 + mac[5] % 252) }, ipr[4] = { ip[3], ip[2], ip[1], ip[0] };
+    uint8_t ll[4] = { 169, 254, (uint8_t)(1 + mac[4] % 253), (uint8_t)(1 + (mac[5] ^ mac[3]) % 253) };
+    uint8_t llr[4] = { ll[3], ll[2], ll[1], ll[0] };
+    size_t i;
+    for (i = 0; i + 6 <= n; i++)
+        if (!memcmp(b + i, mac, 6)) memset(b + i, 0, 6);
+    for (i = 0; i + 4 <= n; i++)
+        if (!memcmp(b + i, ip, 4) || !memcmp(b + i, ipr, 4) || !memcmp(b + i, ll, 4) || !memcmp(b + i, llr, 4))
+            memset(b + i, 0, 4);
+}
+
+static void tr_snap(FILE *f, uint32_t va, uint32_t len, const uint8_t mac[6])
+{
+    uint8_t *b = (uint8_t *)malloc(len);
+    if (!b) return;
+    memcpy(b, (const void *)XBOX_PTR(va), len);
+    tr_scrub(b, len, mac);
+    fwrite(&va, 4, 1, f); fwrite(&len, 4, 1, f); fwrite(b, 1, len, f);
+    free(b);
+}
+
+static void trace_cut(const char *why)
+{
+    char path[MAX_PATH];
+    FILE *f;
+    LONG n, k;
+    DWORD now = GetTickCount();
+    uint8_t mac[6];
+    if (!s_tr_cnt || s_tr_files >= TR_FILES)
+        return;
+    EnterCriticalSection(&s_tr_lock);
+    n = s_tr_norder < TR_ORDER ? s_tr_norder : TR_ORDER;
+    snprintf(path, sizeof path, "%s\\calls_%03d.txt", s_tr_dir, s_tr_files);
+    f = fopen(path, "w");
+    if (f) {
+        fprintf(f, "# phase %d: from \"%s\" (at %lu ms) to \"%s\" (at %lu ms); %ld functions%s\n", s_tr_files,
+                s_tr_label, (unsigned long)s_tr_phase_at, why, (unsigned long)now, (long)n,
+                s_tr_norder > TR_ORDER ? " (list full)" : "");
+        for (k = 0; k < n; k++) {
+            uint32_t i = s_tr_order[k] - TR_LO;
+            fprintf(f, "%08X %u\n", s_tr_order[k], s_tr_cnt[i] - s_tr_prev[i]);
+        }
+        fclose(f);
+    }
+    xbox_ConsoleMac(mac);
+    snprintf(path, sizeof path, "%s\\snap_%03d.bin", s_tr_dir, s_tr_files);
+    f = fopen(path, "wb");
+    if (f) {
+        tr_snap(f, 0x0053CF88u, 0x7500u, mac);       /* network session data: party at +0x1118 */
+        tr_snap(f, GAME_LOCAL, 0x400u, mac);          /* local players with a profile */
+        tr_snap(f, 0x00541C00u, 0x800u, mac);         /* lobby state around the picked map */
+        tr_snap(f, 0x00515F00u, 0x100u, mac);         /* the session pointer and its neighbours */
+        fclose(f);
+    }
+    memcpy(s_tr_prev, s_tr_cnt, TR_N * sizeof *s_tr_cnt);
+    s_tr_norder = 0;
+    putf("[TRACE] phase %d written (%ld functions): \"%s\" -> \"%s\"\n", s_tr_files, (long)n, s_tr_label, why);
+    s_tr_files++;
+    snprintf(s_tr_label, sizeof s_tr_label, "%s", why);
+    s_tr_phase_at = now;
+    s_tr_last_cut = now;
+    if (!strcmp(why, "map loaded")) s_tr_in_match = 1;
+    else if (!strcmp(why, "map mainmenu")) s_tr_in_match = 0;
+    LeaveCriticalSection(&s_tr_lock);
+}
+
+/* [PADTRACE]: a pad's buttons as the game receives them, on each change (digital byte pair, and the analog
+ * buttons A B X Y black white LT RT as pressed past 0x20). The OHCI thread calls it per report. */
+static void tr_pad(int pad, const uint8_t *r)
+{
+    static uint32_t last[4] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+    static volatile LONG lines;
+    uint32_t v;
+    int i;
+    if (pad < 0 || pad > 3) return;
+    v = (uint32_t)r[2] | (uint32_t)r[3] << 8;
+    for (i = 0; i < 8; i++)
+        if (r[4 + i] > 0x20) v |= 1u << (16 + i);
+    if (v == last[pad]) return;
+    last[pad] = v;
+    if (InterlockedIncrement(&lines) > 3000) return;
+    putf("[PADTRACE] %lu ms: pad %d digital %04X analog %s%s%s%s%s%s%s%s\n", (unsigned long)GetTickCount(), pad + 1,
+         v & 0xFFFF, v & 0x10000 ? "A " : "", v & 0x20000 ? "B " : "", v & 0x40000 ? "X " : "", v & 0x80000 ? "Y " : "",
+         v & 0x100000 ? "black " : "", v & 0x200000 ? "white " : "", v & 0x400000 ? "LT " : "", v & 0x800000 ? "RT" : "");
+}
+
+static void trace_init(void)
+{
+    char root[MAX_PATH], dir[MAX_PATH];
+    SYSTEMTIME st;
+    InitializeCriticalSection(&s_tr_lock);
+    halo2_install_root(root, sizeof root);
+    h2_data_path(root, "logs", dir, sizeof dir);
+    GetLocalTime(&st);
+    snprintf(s_tr_dir, sizeof s_tr_dir, "%s\\issue6-%04d%02d%02d-%02d%02d%02d", dir, st.wYear, st.wMonth, st.wDay,
+             st.wHour, st.wMinute, st.wSecond);
+    CreateDirectoryA(s_tr_dir, NULL);
+    s_tr_prev = (uint32_t *)VirtualAlloc(NULL, TR_N * sizeof(uint32_t), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (s_tr_prev)
+        s_tr_cnt = (uint32_t *)VirtualAlloc(NULL, TR_N * sizeof(uint32_t), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    g_usb_gamepad_report_hook = tr_pad;
+    {
+        LARGE_INTEGER qf;
+        QueryPerformanceFrequency(&qf);
+        putf("[TRACE] issue #6 trace build: files in logs\\%s; performance counter %lld Hz, %s\n",
+             strrchr(s_tr_dir, '\\') + 1, (long long)qf.QuadPart, s_tr_cnt ? "call counting on" : "no memory for call counts");
+    }
+    s_tr_phase_at = s_tr_last_cut = GetTickCount();
+}
+#endif
 
 void h2_diag_frame(void)
 {
     static DWORD next;
     DWORD now = GetTickCount();
+#ifdef H2_ISSUE6_TRACE
+    static int started;
+    if (!started) { started = 1; trace_init(); }
+    game_state();                                     /* every frame in this build */
+    if (!s_tr_in_match && now - s_tr_last_cut >= 5000)
+        trace_cut("5 s later");
+#endif
     if ((LONG)(now - next) < 0)
         return;
     next = now + 1000;

@@ -132,20 +132,60 @@ static void mac_text(const uint8_t *m, char out[20])
         sprintf(out, "%02X:%02X:%02X:..", m[0], m[1], m[2]);
 }
 
+/* An IPv4 address for the log. A console's own LAN address is made from its MAC address (dhcp_answer_for), so
+ * printing it would print most of the MAC: those show as 10.(console) / 169.254.(console). The router's 10.0.0.x
+ * and 169.254.0.x, broadcasts and 0.0.0.0 print in full. */
+static const char *ip_text(const uint8_t *p, char out[24])
+{
+    if (p[0] == 10 && !(p[1] == 0 && p[2] == 0) && !(p[1] == 255 && p[2] == 255 && p[3] == 255))
+        return "10.(console)";
+    if (p[0] == 169 && p[1] == 254 && p[2] != 0 && !(p[2] == 255 && p[3] == 255))
+        return "169.254.(console)";
+    snprintf(out, 24, "%u.%u.%u.%u", p[0], p[1], p[2], p[3]);
+    return out;
+}
+
 /* One line about a frame for the log: MACs, and IPv4/UDP addresses and ports. */
 static void frame_desc(const uint8_t *f, int n, char *out, size_t cap)
 {
-    char src[20], dst[20];
+    char src[20], dst[20], ia[24], ib[24];
     int k;
     mac_text(f + 6, src); mac_text(f, dst);
     k = snprintf(out, cap, "%d B %s->%s %02X%02X", n, src, dst, f[12], f[13]);
     if (n >= 34 && f[12] == 8 && f[13] == 0 && k > 0 && (size_t)k < cap) {
         const uint8_t *ip = f + 14;
         int ihl = (ip[0] & 15) * 4;
-        k += snprintf(out + k, cap - (size_t)k, " %u.%u.%u.%u->%u.%u.%u.%u p%u", ip[12], ip[13], ip[14], ip[15],
-                      ip[16], ip[17], ip[18], ip[19], ip[9]);
-        if (ip[9] == 17 && n >= 14 + ihl + 4 && k > 0 && (size_t)k < cap)
-            snprintf(out + k, cap - (size_t)k, " udp %u->%u", ip[ihl] << 8 | ip[ihl + 1], ip[ihl + 2] << 8 | ip[ihl + 3]);
+        k += snprintf(out + k, cap - (size_t)k, " %s->%s p%u", ip_text(ip + 12, ia), ip_text(ip + 16, ib), ip[9]);
+        if (ip[9] == 17 && n >= 14 + ihl + 4 && k > 0 && (size_t)k < cap) {
+            const uint8_t *u = ip + ihl;
+            k += snprintf(out + k, cap - (size_t)k, " udp %u->%u", u[0] << 8 | u[1], u[2] << 8 | u[3]);
+            /* DHCP: the message type, and the address offered or asked for */
+            if (n >= 14 + ihl + 8 + 240 && ((u[1] == 68 && u[3] == 67) || (u[1] == 67 && u[3] == 68))
+                && k > 0 && (size_t)k < cap) {
+                static const char *names[] = { "?", "discover", "offer", "request", "decline", "ack", "nak", "release", "inform" };
+                const uint8_t *bp = u + 8, *o = bp + 240;
+                int type = 0, req = 0;
+                uint8_t rq[4] = { 0 };
+                while (o + 2 <= f + n && *o != 255) {
+                    if (*o == 0) { o++; continue; }
+                    if (o[0] == 53 && o[1] >= 1) type = o[2];
+                    if (o[0] == 50 && o[1] == 4 && o + 6 <= f + n) { memcpy(rq, o + 2, 4); req = 1; }
+                    o += 2 + o[1];
+                }
+                k += snprintf(out + k, cap - (size_t)k, " dhcp %s", type >= 0 && type <= 8 ? names[type] : "?");
+                if (k > 0 && (size_t)k < cap && (bp[16] | bp[17] | bp[18] | bp[19]))
+                    k += snprintf(out + k, cap - (size_t)k, " yiaddr %s", ip_text(bp + 16, ia));
+                if (k > 0 && (size_t)k < cap && (bp[12] | bp[13] | bp[14] | bp[15]))
+                    k += snprintf(out + k, cap - (size_t)k, " ciaddr %s", ip_text(bp + 12, ia));
+                if (k > 0 && (size_t)k < cap && req)
+                    snprintf(out + k, cap - (size_t)k, " asks %s", ip_text(rq, ia));
+            }
+        }
+    } else if (n >= 42 && f[12] == 8 && f[13] == 6 && k > 0 && (size_t)k < cap) {
+        /* ARP: request or reply, who has the target, from which sender address */
+        const uint8_t *a = f + 14;
+        snprintf(out + k, cap - (size_t)k, " arp %s %s->%s%s", a[7] == 1 ? "who-has" : a[7] == 2 ? "reply" : "op?",
+                 ip_text(a + 14, ia), ip_text(a + 24, ib), !memcmp(a + 14, a + 24, 4) ? " (itself)" : "");
     }
 }
 
@@ -367,7 +407,8 @@ static int dhcp_answer_for(const uint8_t *f, int len, int peer)
             fprintf(stderr, "  [NVNET] xemu's DHCP %s answered: same subnet, no router\n", type == 1 ? "discover" : "request");
     }
     if (s_trace)
-        fprintf(stderr, "  [NVNET] DHCP %s ->%u.%u.%u.%u\n", type == 1 ? "discover" : "request", yi[0], yi[1], yi[2], yi[3]);
+        fprintf(stderr, "  [NVNET] DHCP %s answered (%s)\n", type == 1 ? "discover" : "request",
+                yi[0] == 10 ? "10.(console)" : "169.254.(console)");
     return 1;
 }
 
@@ -415,7 +456,7 @@ static void tx_kick(void)
         ring_advance(1);
         if (flags & (TX_LAST | TX_LAST1)) {
             if (s_tx_frames < (s_trace ? 200u : 16u)) {
-                char dsc[160];
+                char dsc[256];
                 frame_desc(s_txbuf, s_txlen, dsc, sizeof dsc);
                 fprintf(stderr, "  [NVNET] tx %s\n", dsc);
             }
@@ -476,6 +517,11 @@ static void rx_deliver(void)
             *(uint16_t *)(d + 4) = (uint16_t)fr->len;
             *(uint16_t *)(d + 6) = RX_BIT4 | RX_DESCVALID;
             s_rx_frames++;
+            if (s_rx_frames <= 12) {
+                char dd[256];
+                frame_desc(fr->data, fr->len, dd, sizeof dd);
+                fprintf(stderr, "  [NVNET] delivered %s\n", dd);
+            }
         } else {
             *(uint16_t *)(d + 6) = RX_BIT4 | RX_DESCVALID | 0x4000u;    /* RX_ERROR */
             s_rx_dropped++;
@@ -596,8 +642,12 @@ static void nic_write(void *dev, uint32_t off, uint64_t val, int size)
     (void)dev;
     EnterCriticalSection(&s_lock);
     s_writes++;
-    if (s_trace && s_writes < 200)
-        fprintf(stderr, "  [NVNET] w %03X = %08X (%d)\n", off, (uint32_t)val, size);
+    if (s_trace && s_writes < 200) {
+        if (off >= 0xA8 && off < 0xB0)              /* the MAC address registers: never in a log */
+            fprintf(stderr, "  [NVNET] w %03X = (MAC address, not logged) (%d)\n", off, size);
+        else
+            fprintf(stderr, "  [NVNET] w %03X = %08X (%d)\n", off, (uint32_t)val, size);
+    }
     if (size == 8) {
         nic_write32(off, (uint32_t)val);
         nic_write32(off + 4, (uint32_t)(val >> 32));
@@ -721,7 +771,7 @@ static DWORD WINAPI nic_thread(LPVOID unused)
             s_rx_link++;
             if (!ok) s_rx_filtered++;
             if (s_rx_link <= 12) {
-                char d[160];
+                char d[256];
                 frame_desc(f, n, d, sizeof d);
                 fprintf(stderr, "  [NVNET] rx %s%s\n", d, ok ? "" : " (filtered)");
             }

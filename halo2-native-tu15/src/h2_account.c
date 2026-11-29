@@ -94,7 +94,7 @@ static volatile LONG s_trace_any, s_nany;
 static int s_any_from;
 static uint32_t s_any[200000];
 static volatile DWORD s_any_last_tid;
-void recomp_call_profile_hit(uint32_t va)
+void h2_account_call_hit(uint32_t va)
 {
     if (t_trace && s_ntrace < sizeof s_trace / sizeof s_trace[0] && (!s_ntrace || s_trace[s_ntrace - 1] != va))
         s_trace[s_ntrace++] = va;
@@ -110,6 +110,9 @@ void recomp_call_profile_hit(uint32_t va)
         if (i < (LONG)(sizeof s_any / sizeof s_any[0])) s_any[i] = va;
     }
 }
+#if defined(RECOMP_CALL_PROFILE) && !defined(H2_ISSUE6_TRACE)
+void recomp_call_profile_hit(uint32_t va) { h2_account_call_hit(va); }   /* h2_diag.c has it in the issue #6 build */
+#endif
 static void trace_any_dump(void)
 {
     FILE *f = fopen("build-ninja\\screenshots\\acct_trace_anythread.txt", "w");

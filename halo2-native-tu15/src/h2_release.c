@@ -82,6 +82,10 @@ void h2_release_startup(void)
      * settings and errors stay. */
     _putenv_s("RECOMP_LOG_VERBOSE", "0");
 #endif
+#ifdef H2_ISSUE6_TRACE
+    /* The issue #6 trace build: every NIC frame and register write in the log (bounded by nvnet.c). */
+    _putenv_s("RECOMP_NET_TRACE", "1");
+#endif
     halo2_install_root(root, sizeof root);
     SetCurrentDirectoryA(root);
     h2_data_path(root, "", p, sizeof p);
@@ -94,6 +98,9 @@ void h2_release_startup(void)
     set_default("RECOMP_LAUNCH_DIR", h2_data_name());
     h2_bin_path(root, "halo2_downloader.exe", p, sizeof p);
     h2_bin_path(root, "halo2_recomp.exe", q, sizeof q);
+#ifdef H2_ISSUE6_TRACE
+    GetModuleFileNameA(NULL, q, sizeof q);          /* a relaunch of the game stays in this build */
+#endif
     snprintf(map, sizeof map, "downloader.xbe=%s;default.xbe=%s", p, q);
     set_default("RECOMP_LAUNCH_MAP", map);
 

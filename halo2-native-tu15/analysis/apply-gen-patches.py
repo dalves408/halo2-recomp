@@ -287,3 +287,412 @@ patch(p17b, "    MEM32(0x4922D0) = edx;\n    MEM32(0x4922D4) = esi;\n",
       "h2_vblank_signal();   /* wakes")
 patch(p17b, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_vblank_signal(void);\n",
       "void h2_vblank_signal(void);")
+
+# 18. Call profiling of indirect calls (debug builds with RECOMP_CALL_PROFILE, e.g. the issue #6 trace build):
+#     direct calls already report through RECOMP_ABI_CALL; this has every RECOMP_ICALL* macro (vtables, function
+#     pointers) report its target too. Compiles to nothing without RECOMP_CALL_PROFILE.
+p18 = gen / "recomp_types.h"
+s18 = p18.read_text(encoding="utf-8")
+if "RECOMP_ICALL_PROFILE(_va)" not in s18:
+    old18 = "    g_icall_count++; \\\n"
+    if s18.count(old18) < 1:
+        sys.exit("recomp_types.h: g_icall_count anchor missing, regenerate/inspect")
+    s18 = s18.replace(old18, "    g_icall_count++; RECOMP_ICALL_PROFILE(_va); \\\n")
+    hdr = ("#ifdef RECOMP_CALL_PROFILE\n#define RECOMP_ICALL_PROFILE(va) recomp_call_profile_hit(va)\n#else\n"
+           "#define RECOMP_ICALL_PROFILE(va) ((void)0)\n#endif\n")
+    anchor = "#define RECOMP_ICALL(xbox_va) do { \\\n"
+    if s18.count(anchor) != 1:
+        sys.exit("recomp_types.h: RECOMP_ICALL anchor missing, regenerate/inspect")
+    s18 = s18.replace(anchor, hdr + anchor)
+    p18.write_text(s18, encoding="utf-8"); print("recomp_types.h: patched (RECOMP_ICALL_PROFILE)")
+else:
+    print("recomp_types.h: already patched (RECOMP_ICALL_PROFILE)")
+
+# 19. Campaign co-op over System Link, debug experiment (src/h2_coop.c, off unless RECOMP_COOP_SYNC=1):
+#     the host/client switch picks the lockstep branch from the world type it reads at entry
+#     (sub_0006C590 become host: type 3; sub_0006C4D0 become client: type 2), and every new map's game
+#     options pass through sub_0013A780 (arg at esp+4), where a multiplayer start can become a campaign one.
+p19 = find("void sub_0006C4D0(void)\n")
+patch(p19, "    esi = eax;\n    eax = MEM32(esi + 8);\n    ebp = MEM32(esi);\n",
+      "    esi = eax;\n    eax = h2_coop_world_type(MEM32(esi + 8), 0);   /* co-op experiment (hand hook) */\n    ebp = MEM32(esi);\n",
+      "eax = h2_coop_world_type(MEM32(esi + 8), 0);")
+patch(p19, "    esi = eax;\n    ecx = MEM32(esi + 8);\n    _cf = 0; /* xor clears CF */\n    SET_LO8(eax, 0); /* xor self */\n",
+      "    esi = eax;\n    ecx = h2_coop_world_type(MEM32(esi + 8), 1);   /* co-op experiment (hand hook) */\n"
+      "    _cf = 0; /* xor clears CF */\n    SET_LO8(eax, 0); /* xor self */\n",
+      "ecx = h2_coop_world_type(MEM32(esi + 8), 1);")
+patch(p19, "#include <math.h>\n", "#include <math.h>\n\nuint32_t h2_coop_world_type(uint32_t type, int becoming_host);\n",
+      "uint32_t h2_coop_world_type(uint32_t type, int becoming_host);")
+p19b = find("void sub_0013A780(void)\n")
+patch(p19b, "loc_0013A780: ;\n    PUSH32(esp, esi);\n",
+      "loc_0013A780: ;\n    h2_coop_options(MEM32(esp + 4));   /* co-op experiment (hand hook) */\n    PUSH32(esp, esi);\n",
+      "h2_coop_options(MEM32(esp + 4));")
+patch(p19b, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_options(uint32_t va);\n",
+      "void h2_coop_options(uint32_t va);")
+#     sub_00191580 (main game change; options in eax) runs earlier, before the next map's cache is loaded,
+#     so the rewrite there makes the game load the campaign map instead of the lobby's.
+p19c = find("void sub_00191580(void)\n")
+patch(p19c, "loc_00191580: ;\n    PUSH32(esp, ebx);\n    ebx = eax;\n",
+      "loc_00191580: ;\n    h2_coop_options(eax);   /* co-op experiment (hand hook) */\n    PUSH32(esp, ebx);\n    ebx = eax;\n",
+      "h2_coop_options(eax);   /* co-op")
+patch(p19c, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_options(uint32_t va);\n",
+      "void h2_coop_options(uint32_t va);")
+
+# 20. Co-op experiment, part 2 (src/h2_coop.c): the System Link lobby can already switch to a co-op game
+#     (Game Setup), but sub_00194ABC's start check counts the party (esi) and the players on this machine
+#     (ebx) and wants exactly 2 local players and no remote ones; otherwise status 7, "Playing a co-op
+#     campaign requires 2 players on a single Xbox console". With RECOMP_COOP_SYNC the hook accepts 2
+#     players on any machines. sub_00069FF0 sets the simulation world type (+8); the hook after it logs it.
+p20 = find("void sub_00194ABC(void)\n")
+patch(p20, "loc_00194C04: ;\n",
+      "loc_00194C04: ;\n    if (h2_coop_allow_players(esi, ebx)) goto loc_00194CB8;   /* co-op experiment (hand hook) */\n",
+      "h2_coop_allow_players(esi, ebx)")
+patch(p20, "#include <math.h>\n", "#include <math.h>\n\nint h2_coop_allow_players(uint32_t total, uint32_t local);\n",
+      "int h2_coop_allow_players(uint32_t total, uint32_t local);")
+p20b = find("void sub_00069FF0(void)\n")
+patch(p20b, "loc_0006A037: ;\n    SET_LO8(eax, MEM8(0x51D048));\n",
+      "loc_0006A037: ;\n    h2_coop_world_set(MEM32(esi + 8));   /* co-op experiment (hand hook) */\n    SET_LO8(eax, MEM8(0x51D048));\n",
+      "h2_coop_world_set(MEM32(esi + 8));")
+patch(p20b, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_world_set(uint32_t type);\n",
+      "void h2_coop_world_set(uint32_t type);")
+#     Diagnostics for the co-op start (only print with the switch on): sub_0005AED0 sets the lobby's life-cycle
+#     state (edi, kept at session +0x4980), sub_00069B40 aborts the network simulation; both log their caller.
+p20c = find("void sub_0005AED0(void)\n")
+patch(p20c, "loc_0005AED0: ;\n",
+      "loc_0005AED0: ;\n    h2_coop_trace(\"life-cycle state\", MEM32(esi + 0x4980), edi, MEM32(esp));   /* co-op experiment (hand hook) */\n",
+      "h2_coop_trace(\"life-cycle state\"")
+patch(p20c, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\n",
+      "void h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);")
+p20d = find("void sub_00069B40(void)\n")
+patch(p20d, "loc_00069B40: ;\n    PUSH32(esp, esi);\n",
+      "loc_00069B40: ;\n    h2_coop_trace(\"simulation abort\", MEM32(MEM32(0x4DC04C) + 8), MEM8(0x4DC042), MEM32(esp));   /* co-op experiment (hand hook) */\n    PUSH32(esp, esi);\n",
+      "h2_coop_trace(\"simulation abort\"")
+patch(p20d, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\n",
+      "void h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);")
+#     The second single-console rule: sub_000728B0 (builds the game options from the session at the end of the
+#     countdown) fails a campaign start when the session has more than one machine ([session + 0x54] > 1, at
+#     0x00072AD5), and the lobby goes back to pre-game. With RECOMP_COOP_SYNC more machines pass. The co-op
+#     lobby already picks the lockstep simulation itself (session +0x4DAC = 1 -> network mode 2/3).
+p20e = find("void sub_000728B0(void)\n")
+patch(p20e, "loc_00072AD5: ;\n",
+      "loc_00072AD5: ;\n    if (h2_coop_allow_machines(edx)) goto loc_00072ADE;   /* co-op experiment (hand hook) */\n",
+      "h2_coop_allow_machines(edx)")
+patch(p20e, "#include <math.h>\n", "#include <math.h>\n\nint h2_coop_allow_machines(uint32_t machines);\n",
+      "int h2_coop_allow_machines(uint32_t machines);")
+#     More co-op diagnostics: the host drops the remote player from the party when the campaign starts. The two
+#     party writers besides the add (sub_00060F40, sub_0005D870) log their caller.
+p20f = find("void sub_00060F40(void)\n")
+patch(p20f, "loc_00060F40: ;\n    PUSH32(esp, ebp);\n    ebp = MEM32(esp + 8);\n",
+      "loc_00060F40: ;\n    h2_coop_trace(\"party writer 60F40\", MEM32(esp + 4), MEM32(esp + 8), MEM32(esp));   /* co-op experiment (hand hook) */\n"
+      "    PUSH32(esp, ebp);\n    ebp = MEM32(esp + 8);\n", "h2_coop_trace(\"party writer 60F40\"")
+patch(p20f, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\n",
+      "void h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);")
+p20g = find("void sub_0005D870(void)\n")
+patch(p20g, "loc_0005D870: ;\n    PUSH32(esp, ebp);\n    ebp = esp;\n",
+      "loc_0005D870: ;\n    h2_coop_trace(\"party writer 5D870\", MEM32(esp + 4), MEM32(esp + 8), MEM32(esp));   /* co-op experiment (hand hook) */\n"
+      "    PUSH32(esp, ebp);\n    ebp = esp;\n", "h2_coop_trace(\"party writer 5D870\"")
+#     sub_00060B60 removes a whole machine (ebx) from the session; at the co-op start the host removes the joined PC.
+#     The hook logs a rough backtrace (code addresses found on the guest stack).
+p20h = find("void sub_00060B60(void)\n")
+patch(p20h, "loc_00060B60: ;\n",
+      "loc_00060B60: ;\n    h2_coop_backtrace(\"remove machine\", ebx, esp);   /* co-op experiment (hand hook) */\n",
+      "h2_coop_backtrace(\"remove machine\"")
+patch(p20h, "void h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\n",
+      "void h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\nvoid h2_coop_backtrace(const char *what, uint32_t a, uint32_t sp);\n",
+      "void h2_coop_backtrace(const char *what, uint32_t a, uint32_t sp);")
+#     ... and at sub_00191580 (game change): who starts the game on a joined PC (multiplayer vs co-op).
+patch(p19c, "    h2_coop_options(eax);   /* co-op experiment (hand hook) */\n",
+      "    h2_coop_options(eax);   /* co-op experiment (hand hook) */\n    h2_coop_backtrace(\"game change\", MEM32(eax), esp);   /* co-op experiment (hand hook) */\n",
+      "h2_coop_backtrace(\"game change\"")
+patch(p19c, "void h2_coop_options(uint32_t va);\n", "void h2_coop_options(uint32_t va);\nvoid h2_coop_backtrace(const char *what, uint32_t a, uint32_t sp);\n",
+      "void h2_coop_backtrace(const char *what, uint32_t a, uint32_t sp);")
+patch(p19b, "    h2_coop_options(MEM32(esp + 4));   /* co-op experiment (hand hook) */\n",
+      "    h2_coop_options(MEM32(esp + 4));   /* co-op experiment (hand hook) */\n    h2_coop_backtrace(\"map load\", MEM32(MEM32(esp + 4)), esp);   /* co-op experiment (hand hook) */\n",
+      "h2_coop_backtrace(\"map load\"")
+patch(p19b, "void h2_coop_options(uint32_t va);\n", "void h2_coop_options(uint32_t va);\nvoid h2_coop_backtrace(const char *what, uint32_t a, uint32_t sp);\n",
+      "void h2_coop_backtrace(const char *what, uint32_t a, uint32_t sp);")
+#     ... and sub_000728B0 itself: its entry (backtrace) and its failure exit (ok flag [esp+0xE], simulation
+#     type [esp+0x20], level [esp+0x24]).
+patch(p20e, "loc_000728B0: ;\n    PUSH32(esp, ebp);\n    ebp = esp;\n",
+      "loc_000728B0: ;\n    h2_coop_backtrace(\"game start from session\", MEM32(edx + 0x741C), esp);   /* co-op experiment (hand hook) */\n"
+      "    PUSH32(esp, ebp);\n    ebp = esp;\n", "h2_coop_backtrace(\"game start from session\"")
+patch(p20e, "loc_00072C70: ;\n    SET_LO8(eax, MEM8(esp + 0xF));\n",
+      "loc_00072C70: ;\n    h2_coop_trace(\"game start from session failed: ok flag, simulation type\", MEM8(esp + 0xE), MEM32(esp + 0x20), MEM32(esp + 0x24));   /* co-op experiment (hand hook) */\n"
+      "    SET_LO8(eax, MEM8(esp + 0xF));\n", "game start from session failed")
+patch(p20e, "int h2_coop_allow_machines(uint32_t machines);\n",
+      "int h2_coop_allow_machines(uint32_t machines);\nvoid h2_coop_backtrace(const char *what, uint32_t a, uint32_t sp);\n"
+      "void h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\n",
+      "void h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\n")
+#     ... and the generic session send sub_00079CD0 (eax peer, [esp+0xC] message type, [esp+0x10] size): which
+#     messages the host sends around the co-op start (0x21 parameters-update ... 0x2A synchronous-gamestate).
+p20i = find("void sub_00079CD0(void)\n")
+patch(p20i, "loc_00079CD0: ;\n",
+      "loc_00079CD0: ;\n    h2_coop_send(eax, MEM32(esp + 0xC), MEM32(esp + 0x10));   /* co-op experiment (hand hook) */\n",
+      "h2_coop_send(eax, MEM32(esp + 0xC)")
+patch(p20i, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_send(uint32_t peer, uint32_t type, uint32_t size);\n",
+      "void h2_coop_send(uint32_t peer, uint32_t type, uint32_t size);")
+#     ... and the parameters-update decoder sub_00096C80 (0x21, applied by joined PCs): a wrapper logs its result.
+p20j = find("loc_00096C80: ;\n")
+s20j = p20j.read_text(encoding="utf-8")
+if "sub_00096C80_orig" not in s20j:
+    if s20j.count("void sub_00096C80(void)\n{") != 1:
+        sys.exit(p20j.name + ": sub_00096C80 definition anchor missing")
+    s20j = s20j.replace("void sub_00096C80(void)\n{", "static void sub_00096C80_orig(void);\n"
+        "void h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\n"
+        "void sub_00096C80(void)   /* co-op experiment (hand hook): log the decode result */\n"
+        "{\n    uint32_t ret = MEM32(esp);\n    sub_00096C80_orig();\n    h2_coop_trace(\"parameters-update decode\", LO8(eax), 0, ret);\n}\n"
+        "static void sub_00096C80_orig(void)\n{", 1)
+    p20j.write_text(s20j, encoding="utf-8"); print(p20j.name + ": patched (sub_00096C80_orig)")
+else:
+    print(p20j.name + ": already patched (sub_00096C80_orig)")
+#     ... and sub_0005E290 (builds the new session parameters from a received delta): the delta's base counter
+#     ([delta+0xC], -1 = full) must equal the session's (+0x4978); log base, local and the new counter ([delta+8]).
+p20k = find("void sub_0005E290(void)\n")
+patch(p20k, "loc_0005E290: ;\n",
+      "loc_0005E290: ;\n    h2_coop_trace(\"parameters delta: base, local counter\", MEM32(MEM32(esp + 8) + 0xC), MEM32(MEM32(esp + 4) + 0x4978), MEM32(MEM32(esp + 8) + 8));   /* co-op experiment (hand hook) */\n",
+      "parameters delta: base, local counter")
+patch(p20k, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\n",
+      "void h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\n")
+#     ... and where a received parameters-update (0x21) can be dropped before the apply: the dispatcher's
+#     connection state test ([eax+0x54] == 5, at 0x00099650) and the sender check sub_00060330 (al, at 0x0009A0EC).
+p20l = find("loc_00099650: ;\n")
+patch(p20l, "loc_00099650: ;\n",
+      "loc_00099650: ;\n    h2_coop_trace(\"parameters-update received: connection state\", MEM32(eax + 0x54), 5, 0);   /* co-op experiment (hand hook) */\n",
+      "parameters-update received: connection state")
+patch(p20l, "loc_0009A0EC: ;\n",
+      "loc_0009A0EC: ;\n    h2_coop_trace(\"parameters-update sender check\", LO8(eax), 1, 0);   /* co-op experiment (hand hook) */\n",
+      "parameters-update sender check")
+patch(p20l, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\n",
+      "void h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\n")
+#     ... and on the receiving side: each message type dispatched (sub_00099370, [esp+4]) and each receive-loop
+#     decode failure (sub_0009F8C0 returns al = 0; the loop in sub_0008C550 then drops the rest of the packet).
+p20m = find("loc_00099370: ;\n")
+patch(p20m, "loc_00099370: ;\n",
+      "loc_00099370: ;\n    h2_coop_recv(MEM32(esp + 4));   /* co-op experiment (hand hook) */\n",
+      "h2_coop_recv(MEM32(esp + 4));")
+patch(p20m, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_recv(uint32_t type);\n", "void h2_coop_recv(uint32_t type);")
+p20n = find("loc_0009F8C0: ;\n")
+s20n = p20n.read_text(encoding="utf-8")
+if "sub_0009F8C0_orig" not in s20n:
+    if s20n.count("void sub_0009F8C0(void)\n{") != 1:
+        sys.exit(p20n.name + ": sub_0009F8C0 definition anchor missing")
+    s20n = s20n.replace("void sub_0009F8C0(void)\n{", "static void sub_0009F8C0_orig(void);\n"
+        "void h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\n"
+        "void sub_0009F8C0(void)   /* co-op experiment (hand hook): log receive decode failures */\n"
+        "{\n    uint32_t ret = MEM32(esp), a1 = MEM32(esp + 4), a2 = MEM32(esp + 8);\n    sub_0009F8C0_orig();\n"
+        "    if (!LO8(eax)) h2_coop_trace(\"receive decode failed (args)\", a1, a2, ret);\n}\n"
+        "static void sub_0009F8C0_orig(void)\n{", 1)
+    p20n.write_text(s20n, encoding="utf-8"); print(p20n.name + ": patched (sub_0009F8C0_orig)")
+else:
+    print(p20n.name + ": already patched (sub_0009F8C0_orig)")
+#     ... with the peer's connection state ([peer+0xA8]) and channel ([peer+0xB4], -1 = the send is dropped).
+patch(p20i, "    h2_coop_send(eax, MEM32(esp + 0xC), MEM32(esp + 0x10));   /* co-op experiment (hand hook) */\n",
+      "    h2_coop_send(eax, MEM32(esp + 0xC), MEM32(esp + 0x10));   /* co-op experiment (hand hook) */\n"
+      "    h2_coop_send_peer(MEM32(esp + 0xC), MEM32(eax * 0x550u + MEM32(esp + 4) + 0xA8), MEM32(eax * 0x550u + MEM32(esp + 4) + 0xB4));\n",
+      "h2_coop_send_peer(")
+patch(p20i, "void h2_coop_send(uint32_t peer, uint32_t type, uint32_t size);\n",
+      "void h2_coop_send(uint32_t peer, uint32_t type, uint32_t size);\nvoid h2_coop_send_peer(uint32_t type, uint32_t state, uint32_t channel);\n",
+      "void h2_coop_send_peer(uint32_t type, uint32_t state, uint32_t channel);")
+#     ... and the end of a successful map load (sub_00191DF0 at 0x00191E76), to time the host's load.
+patch(p19c, "loc_00191E76: ;\n", "loc_00191E76: ;\n    h2_coop_trace(\"map load done\", 0, 0, 0);   /* co-op experiment (hand hook) */\n",
+      "h2_coop_trace(\"map load done\"")
+patch(p19c, "void h2_coop_options(uint32_t va);\n", "void h2_coop_options(uint32_t va);\nvoid h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\n",
+      "void h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\n")
+# 21. Co-op over System Link, the start: in the start-game step (sub_000727C0, every frame) the host calls
+#     sub_00072840 -> sub_000728B0 and loads the level in the same frame it enters life-cycle 4. A lockstep host
+#     then only sends with its game ticks, which wait for the clients, so the "start" parameters never leave and
+#     the joined PC times out. With RECOMP_COOP_SYNC the start of a lockstep session waits ~3 s first, while the
+#     lobby still sends, so every machine hears it (session = [[esi+8]+0x30], +0x4DAC 1 = lockstep).
+p21 = find("void sub_000727C0(void)\n")
+patch(p21, "loc_000727F4: ;\n    eax = ebx;\n    ecx = esi;\n",
+      "loc_000727F4: ;\n    if (h2_coop_defer_start(MEM32(MEM32(esi + 8) + 0x30), esi, ebx) || h2_coop_hold_start(MEM32(MEM32(esi + 8) + 0x30))) goto loc_000727FD;   /* co-op experiment (hand hook) */\n"
+      "    eax = ebx;\n    ecx = esi;\n", "h2_coop_hold_start(")
+patch(p21, "#include <math.h>\n", "#include <math.h>\n\nint h2_coop_hold_start(uint32_t session);\n", "int h2_coop_hold_start(uint32_t session);")
+patch(p21, "int h2_coop_hold_start(uint32_t session);\n",
+      "int h2_coop_hold_start(uint32_t session);\nint h2_coop_defer_start(uint32_t session, uint32_t obj, uint32_t arg);\n",
+      "int h2_coop_defer_start(uint32_t session, uint32_t obj, uint32_t arg);")
+#     Diagnostics: how often the per-frame network update (sub_0006EDF0) runs, logged once a second.
+p21b = find("loc_0006EDF0: ;\n")
+patch(p21b, "loc_0006EDF0: ;\n", "loc_0006EDF0: ;\n    h2_coop_tick(\"network update\");   /* co-op experiment (hand hook) */\n",
+      "h2_coop_tick(\"network update\")")
+patch(p21b, "int h2_coop_hold_start(uint32_t session);\n", "int h2_coop_hold_start(uint32_t session);\nvoid h2_coop_tick(const char *what);\n",
+      "void h2_coop_tick(const char *what);")
+#     Diagnostics: call counts of the lockstep host chain sub_000698D0 -> sub_0006ACA0 -> sub_00089DD0 (sends
+#     synchronous-update) -> sub_0008A3D0 (join + game state) / sub_00089790 (view establishment).
+for i21, (va21, nm21) in enumerate([("000698D0", "sim"), ("0006ACA0", "synchost"), ("00089DD0", "syncsend"),
+                                     ("0008A3D0", "joinsend"), ("00089790", "viewsend")]):
+    f21 = find("loc_%s: ;\n" % va21)
+    patch(f21, "loc_%s: ;\n" % va21, "loc_%s: ;\n    h2_coop_count(%d, \"%s\");   /* co-op experiment (hand hook) */\n" % (va21, i21 + 1, nm21),
+          "h2_coop_count(%d, \"%s\")" % (i21 + 1, nm21))
+    patch(f21, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_count(int idx, const char *name);\n",
+          "void h2_coop_count(int idx, const char *name);")
+# 22. Co-op over System Link, the lockstep host's per-frame work: sub_000695D0 runs sub_000698D0 (for a lockstep
+#     host world, type 2: sub_0006ACA0 -> sub_00089DD0, which sends synchronous-update and lets joining clients
+#     in with the game state) only when sub_00087200 says so -- its end-of-game flag (+0x84) or a membership
+#     change. A multiplayer host does not need it every frame, so the cut co-op path stalls: the joining PC waits on
+#     "Connecting to game..." forever. With RECOMP_COOP_SYNC the gate opens every frame for a lockstep host.
+p22 = find("loc_00087200: ;\n")
+patch(p22, "loc_00087200: ;\n",
+      "loc_00087200: ;\n    if (h2_coop_tick_gate(edx)) { SET_LO8(eax, 1); goto loc_0008724A; }   /* co-op experiment (hand hook) */\n",
+      "h2_coop_tick_gate(edx)")
+patch(p22, "#include <math.h>\n", "#include <math.h>\n\nint h2_coop_tick_gate(uint32_t game);\n", "int h2_coop_tick_gate(uint32_t game);")
+#     ... and the view establishment: sub_0006B1C0 (host, world state 4), sub_0006B680 / sub_0006B8E0 (per view).
+for i21, (va21, nm21) in enumerate([("0006B1C0", "views"), ("0006B680", "viewA"), ("0006B8E0", "viewB"),
+                                     ("0006A350", "viewmgr"), ("00086E50", "sync")]):
+    f21 = find("loc_%s: ;\n" % va21)
+    patch(f21, "loc_%s: ;\n" % va21, "loc_%s: ;\n    h2_coop_count(%d, \"%s\");   /* co-op experiment (hand hook) */\n" % (va21, i21 + 6, nm21),
+          "h2_coop_count(%d, \"%s\")" % (i21 + 6, nm21))
+    patch(f21, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_count(int idx, const char *name);\n",
+          "void h2_coop_count(int idx, const char *name);")
+#     ... and what the view manager sees: world (eax) type +8, state +0x18, and the world pointer itself.
+p21c = find("loc_0006A350: ;\n")
+patch(p21c, "    h2_coop_count(9, \"viewmgr\");   /* co-op experiment (hand hook) */\n",
+      "    h2_coop_count(9, \"viewmgr\");   /* co-op experiment (hand hook) */\n    h2_coop_watch(0, \"view manager: world type, state, world\", MEM32(eax + 8), MEM32(eax + 0x18), eax);\n",
+      "h2_coop_watch(0, \"view manager")
+patch(p21c, "void h2_coop_count(int idx, const char *name);\n",
+      "void h2_coop_count(int idx, const char *name);\nvoid h2_coop_watch(int id, const char *what, uint32_t a, uint32_t b, uint32_t c);\n",
+      "void h2_coop_watch(int id, const char *what")
+#     ... and the host's view creation: sub_00088110 (per machine) -> sub_00088350 -> sub_00069970 (stores the view).
+for i21, (va21, nm21) in enumerate([("00088110", "mkviews"), ("00088350", "mkview"), ("00069970", "storeview")]):
+    f21 = find("loc_%s: ;\n" % va21)
+    patch(f21, "loc_%s: ;\n" % va21, "loc_%s: ;\n    h2_coop_count(%d, \"%s\");   /* co-op experiment (hand hook) */\n" % (va21, i21 + 12, nm21),
+          "h2_coop_count(%d, \"%s\")" % (i21 + 12, nm21))
+    patch(f21, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_count(int idx, const char *name);\n",
+          "void h2_coop_count(int idx, const char *name);")
+#     ... and sub_00088350's gates: entry (world ready flag +0x2F, machine eax), past sub_0005B350, past the peer
+#     and channel state tests.
+p21d = find("loc_00088350: ;\n")
+patch(p21d, "    h2_coop_count(13, \"mkview\");   /* co-op experiment (hand hook) */\n",
+      "    h2_coop_count(13, \"mkview\");   /* co-op experiment (hand hook) */\n"
+      "    h2_coop_watch(1, \"mkview entry: machine\", eax, 0, 0);\n",
+      "mkview entry")
+patch(p21d, "loc_0008838A: ;\n", "loc_0008838A: ;\n    h2_coop_count(15, \"mkview_5B350ok\");\n", "mkview_5B350ok")
+patch(p21d, "loc_000883C3: ;\n", "loc_000883C3: ;\n    h2_coop_count(11, \"mkview_allok\");\n", "mkview_allok")
+patch(p21d, "void h2_coop_count(int idx, const char *name);\n",
+      "void h2_coop_count(int idx, const char *name);\nvoid h2_coop_watch(int id, const char *what, uint32_t a, uint32_t b, uint32_t c);\n",
+      "void h2_coop_watch(int id, const char *what")
+#     ... and every channel close (sub_0008C450: channel esi, reason edi) with a rough backtrace: at the co-op start
+#     the only channel between the two machines closes with reason 12 and never reconnects.
+p21e = find("loc_0008C450: ;\n")
+patch(p21e, "loc_0008C450: ;\n", "loc_0008C450: ;\n    h2_coop_backtrace(\"channel close, reason\", edi, esp);   /* co-op experiment (hand hook) */\n",
+      "h2_coop_backtrace(\"channel close, reason\"")
+patch(p21e, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_backtrace(const char *what, uint32_t a, uint32_t sp);\n",
+      "void h2_coop_backtrace(const char *what, uint32_t a, uint32_t sp);")
+#     ... and which channel client asks for that close (sub_0008C1C0 loop: client [esp+0x34], its vtable[1]).
+patch(p21e, "loc_0008C27C: ;\n",
+      "loc_0008C27C: ;\n    h2_coop_trace(\"channel client asks close: client, callback\", MEM32(esp + 0x34), MEM32(MEM32(MEM32(esp + 0x34)) + 4), MEM32(esp + 0x14));   /* co-op experiment (hand hook) */\n",
+      "channel client asks close")
+patch(p21e, "void h2_coop_backtrace(const char *what, uint32_t a, uint32_t sp);\n",
+      "void h2_coop_backtrace(const char *what, uint32_t a, uint32_t sp);\nvoid h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\n",
+      "void h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\nvoid h2_coop_backtrace")
+#     ... and the receive decode failure that flags the connection (sub_0009F8C0: decoder [edx+0x18] via the
+#     message table; 0x0009FBA7 is reached when sub_00092710 or the decoder fails, then [ebp+5] = 1 -> the channel
+#     closes with reason 12). Logs the decoder that failed (0 = the header check sub_00092710).
+p21f = find("loc_0009FB6C: ;\n")
+patch(p21f, "loc_0009FB6C: ;\n", "loc_0009FB6C: ;\n    h2_coop_note_decoder(0);   /* co-op experiment (hand hook) */\n", "h2_coop_note_decoder(0);")
+patch(p21f, "    { uint32_t _icall_esp = g_esp;\n    PUSH32(esp, eax);\n    PUSH32(esp, ecx);\n    eax = esp + 0x28;\n",
+      "    h2_coop_note_decoder(MEM32(edx + 0x18));   /* co-op experiment (hand hook) */\n"
+      "    { uint32_t _icall_esp = g_esp;\n    PUSH32(esp, eax);\n    PUSH32(esp, ecx);\n    eax = esp + 0x28;\n",
+      "h2_coop_note_decoder(MEM32(edx + 0x18));")
+patch(p21f, "loc_0009FBA7: ;\n", "loc_0009FBA7: ;\n    h2_coop_decode_failed();   /* co-op experiment (hand hook) */\n", "h2_coop_decode_failed();")
+patch(p21f, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_note_decoder(uint32_t fn);\nvoid h2_coop_decode_failed(void);\n",
+      "void h2_coop_decode_failed(void);")
+# 23. Co-op over System Link, the network memory: sub_00191CA0 picks the memory configuration for the next map.
+#     A campaign with the multiplayer network modes (options +4 = 4/5) gets configuration 1 (the networked layout:
+#     15 channels, sub_00085370); a lockstep campaign (2/3) gets the local campaign layout with ONE channel, so
+#     the map load tears down the connection to the other machine (channel close reason 3) and it never comes
+#     back. With RECOMP_COOP_SYNC a lockstep campaign gets configuration 1 too.
+p23 = find("loc_00191CA0: ;\n")
+patch(p23, "loc_00191CA0: ;\n",
+      "loc_00191CA0: ;\n    if (h2_coop_net_memory(esi)) { eax = 1; goto loc_00191CED; }   /* co-op experiment (hand hook) */\n",
+      "h2_coop_net_memory(esi)")
+patch(p23, "#include <math.h>\n", "#include <math.h>\n\nint h2_coop_net_memory(uint32_t options);\n", "int h2_coop_net_memory(uint32_t options);")
+#     ... and the lockstep client's update check (sub_0006AD00: world esi, update [edx]): update tick, the world's
+#     last tick +0x1214, the join tick +0x1204 (-1 = none), world state +0x18 and flag +0x25.
+p23b = find("loc_0006AD00: ;\n")
+patch(p23b, "loc_0006AD00: ;\n",
+      "loc_0006AD00: ;\n    h2_coop_trace(\"sync update check: update tick, world tick\", MEM32(edx), MEM32(esi + 0x1214), MEM32(esi + 0x1204));   /* co-op experiment (hand hook) */\n"
+      "    h2_coop_trace(\"sync update check: world state, flag25\", MEM32(esi + 0x18), MEM8(esi + 0x25), MEM32(esi + 8));\n",
+      "sync update check: update tick")
+patch(p23b, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\n",
+      "void h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\n")
+# 24. Co-op over System Link, the host's tick budget (sub_0006ABB0): hold it at 0 until a remote view is ready, so the
+#     first synchronous update the joining PC sees is tick 0 (see h2_coop_hold_ticks).
+#     At loc_0006AC44 every path has its answer in [esp+0x10] and the ready view (or 0) in [esp+0x18], including the
+#     early exit when no remote view exists yet, so the hold covers the host's very first tick.
+p24 = find("loc_0006AC44: ;\n")
+patch(p24, "loc_0006AC44: ;\n    edx = esp + 0x18;\n",
+      "loc_0006AC44: ;\n    if (h2_coop_hold_ticks(edi, MEM32(esp + 0x18))) MEM32(esp + 0x10) = 0;   /* co-op experiment (hand hook) */\n    edx = esp + 0x18;\n",
+      "h2_coop_hold_ticks(edi, MEM32(esp + 0x18))")
+patch(p24, "#include <math.h>\n", "#include <math.h>\n\nint h2_coop_hold_ticks(uint32_t world, uint32_t ready_view);\n", "int h2_coop_hold_ticks(uint32_t world")
+#     The first ticks come before sub_000694B0 consults sub_0006ABB0 ([0x4DC040] is still clear), so hold there too.
+p24e = find("loc_000694B0: ;\n")
+patch(p24e, "loc_000694B0: ;\n    MEM8(edx) = 0;\n",
+      "loc_000694B0: ;\n    MEM8(edx) = 0;\n    if (h2_coop_hold_early()) { eax = 0; goto loc_000694D6; }   /* co-op experiment (hand hook) */\n",
+      "h2_coop_hold_early()")
+patch(p24e, "#include <math.h>\n", "#include <math.h>\n\nint h2_coop_hold_early(void);\n", "int h2_coop_hold_early(void);")
+#     ... the client's desync check (sub_000696D0, esi = the next update, ecx = world): tick vs world+0x28, game time
+#     (+0x4040) vs [[0x51DF54]+8], random seed (+0x4044) vs [[0x4F3CD8]].
+p24f = find("loc_00069732: ;\n")
+patch(p24f, "loc_00069732: ;\n    MEM8(ecx + 0x2C) = 1;\n",
+      "loc_00069732: ;\n"
+      "    h2_coop_trace(\"desync: update tick, world next tick\", MEM32(esi), MEM32(ecx + 0x28), 0);   /* co-op experiment (hand hook) */\n"
+      "    h2_coop_trace(\"desync: update game time, local\", MEM32(esi + 0x4040), MEM32(MEM32(0x51DF54) + 8), 0);\n"
+      "    h2_coop_trace(\"desync: update seed, local\", MEM32(esi + 0x4044), MEM32(MEM32(0x4F3CD8)), 0);\n"
+      "    MEM8(ecx + 0x2C) = 1;\n",
+      "desync: update tick")
+patch(p24f, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\n",
+      "void h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\n")
+#     ... seed watch: mark the game tick (sub_0013AAC0 entry .. after its sub_000698D0 call).
+p24i = find("loc_0013AAC0: ;\n")
+patch(p24i, "loc_0013AAC0: ;\n    eax = 0x4048;\n",
+      "loc_0013AAC0: ;\n    h2_coop_tick_begin();   /* co-op experiment (hand hook) */\n    eax = 0x4048;\n", "h2_coop_tick_begin();")
+patch(p24i, "loc_0013ABCA: ;\n", "loc_0013ABCA: ;\n    h2_coop_tick_end();   /* co-op experiment (hand hook) */\n", "h2_coop_tick_end();")
+patch(p24i, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_tick_begin(void);\nvoid h2_coop_tick_end(void);\n", "void h2_coop_tick_begin(void);")
+#     ... the synchronous-update message (sub_00098A90 encode: update at [esp+0xC]; sub_00098AB0 decode: update at
+#     [esp+0x10] after the decoder call) carries the simulate flag (+4) in bit 30 of the tick (see h2_coop_sync_encode).
+p24h = find("loc_00098A90: ;\n")
+patch(p24h, "loc_00098A90: ;\n    eax = MEM32(esp + 0xC);\n",
+      "loc_00098A90: ;\n    h2_coop_sync_encode(MEM32(esp + 0xC));   /* co-op experiment (hand hook) */\n    eax = MEM32(esp + 0xC);\n",
+      "h2_coop_sync_encode(")
+patch(p24h, "loc_00098AC1: ;\n    ecx = MEM32(esi + 4);\n",
+      "loc_00098AC1: ;\n    h2_coop_sync_decode(MEM32(esp + 0x10));   /* co-op experiment (hand hook) */\n    ecx = MEM32(esi + 4);\n",
+      "h2_coop_sync_decode(")
+patch(p24h, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_sync_encode(uint32_t update);\nvoid h2_coop_sync_decode(uint32_t update);\n", "void h2_coop_sync_encode(uint32_t update);")
+#     ... each game tick (sub_0013AAC0, update at [esp], simulate flag at [esp+4]): tick, flag, game time, seed.
+p24g = find("loc_0013AAED: ;\n")
+patch(p24g, "loc_0013AAED: ;\n",
+      "loc_0013AAED: ;\n    h2_coop_game_tick(MEM32(esp), MEM8(esp + 4), MEM32(MEM32(0x51DF54) + 8), MEM32(MEM32(0x4F3CD8)));   /* co-op experiment (hand hook) */\n",
+      "h2_coop_game_tick(")
+patch(p24g, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_game_tick(uint32_t tick, uint32_t flag, uint32_t time, uint32_t seed);\n", "void h2_coop_game_tick(uint32_t tick")
+#     ... traces: a view's state change (sub_00089790: ecx view, [esp+4] new state, [esp+8] tick argument) with the
+#     world's tick, and each synchronous update the host builds (sub_00089DD0: ebx view, ecx update).
+p24b = find("loc_00089790: ;\n")
+patch(p24b, "    h2_coop_count(5, \"viewsend\");   /* co-op experiment (hand hook) */\n",
+      "    h2_coop_count(5, \"viewsend\");   /* co-op experiment (hand hook) */\n"
+      "    h2_coop_trace(\"view state set: old, new\", MEM32(ecx + 0x2c), MEM32(esp + 4), (uint32_t)(int16_t)MEM16(ecx + 2));\n"
+      "    h2_coop_trace(\"view state set: tick arg, world tick\", MEM32(esp + 8), MEM32(MEM32(0x4DC04C) + 0x1214), ecx);\n",
+      "view state set: old, new")
+patch(p24b, "    h2_coop_trace(\"view state set: tick arg, world tick\", MEM32(esp + 8), MEM32(MEM32(0x4DC04C) + 0x1214), ecx);\n",
+      "    h2_coop_trace(\"view state set: tick arg, world tick\", MEM32(esp + 8), MEM32(MEM32(0x4DC04C) + 0x1214), ecx);\n"
+      "    h2_coop_view_state(ecx, MEM32(esp + 4));\n",
+      "h2_coop_view_state(ecx")
+patch(p24b, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_view_state(uint32_t view, uint32_t state);\n", "void h2_coop_view_state(uint32_t view")
+p24c = find("loc_00089DD0: ;\n")
+patch(p24c, "    h2_coop_count(3, \"syncsend\");   /* co-op experiment (hand hook) */\n",
+      "    h2_coop_count(3, \"syncsend\");   /* co-op experiment (hand hook) */\n"
+      "    h2_coop_watch(1, \"sync build: view state, update word0, view+0x24\", MEM32(ebx + 0x2c), MEM32(ecx), MEM32(ebx + 0x24));\n",
+      "sync build: view state")
+#     ... and the missed updates: keep each one the host builds (sub_000698D0, esi) and send the missed ones first when
+#     the joining PC's view is active (h2_coop_sync_build at sub_00089DD0).
+patch(p24c, "    h2_coop_watch(1, \"sync build: view state, update word0, view+0x24\", MEM32(ebx + 0x2c), MEM32(ecx), MEM32(ebx + 0x24));\n",
+      "    h2_coop_watch(1, \"sync build: view state, update word0, view+0x24\", MEM32(ebx + 0x2c), MEM32(ecx), MEM32(ebx + 0x24));\n"
+      "    h2_coop_sync_build(ebx, ecx);\n",
+      "h2_coop_sync_build(ebx, ecx)")
+patch(p24c, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_sync_build(uint32_t view, uint32_t update);\n", "void h2_coop_sync_build(uint32_t view")
+p24d = find("loc_000698D0: ;\n")
+patch(p24d, "    h2_coop_count(1, \"sim\");   /* co-op experiment (hand hook) */\n",
+      "    h2_coop_count(1, \"sim\");   /* co-op experiment (hand hook) */\n    h2_coop_sim_update(esi);\n",
+      "h2_coop_sim_update(esi)")
+patch(p24d, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_sim_update(uint32_t update);\n", "void h2_coop_sim_update(uint32_t update);")
+patch(p24c, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\nvoid h2_coop_watch(int id, const char *what, uint32_t a, uint32_t b, uint32_t c);\n",
+      "void h2_coop_watch(int id, const char *what, uint32_t a, uint32_t b, uint32_t c);\n")
