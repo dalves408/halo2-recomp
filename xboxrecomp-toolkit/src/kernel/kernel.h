@@ -1040,6 +1040,7 @@ BOOLEAN __stdcall xbox_KeConnectInterrupt(PXBOX_KINTERRUPT Interrupt);
 
 /* KeTickCount - exported as a data pointer, not a function */
 extern volatile ULONG xbox_KeTickCount;
+ULONG xbox_tick_now(void);   /* guest ms tick: since process start + 10 s (kernel_hal.c) */
 
 /* ============================================================================
  * Xbox Identity & Stubs (kernel_xbox.c)

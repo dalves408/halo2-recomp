@@ -1111,6 +1111,28 @@ int xbox_time_paused(void)
     return InterlockedCompareExchange(&s_pz_on, 0, 0) != 0;
 }
 
+/* The guest's millisecond tick (KeTickCount): milliseconds since this process started, plus 10 s, the way a
+ * console's count starts near zero at power-on. It used to be Windows' GetTickCount(), the PC's uptime, which
+ * passes 2^31 after 24.8 days; titles compare tick differences as signed 32-bit values, so on a PC up that long
+ * every "has enough time passed" test failed. Halo 2's player-properties update (sub_000669A0) never ran and
+ * the Split Screen / System Link party stayed at 0 players (issue #6, a PC up 29.9 days). */
+ULONG xbox_tick_now(void)
+{
+    static DWORD base;
+    static volatile LONG ready;
+    if (!InterlockedCompareExchange(&ready, 0, 0)) {
+        /* RECOMP_TICK_START=<ms> (testing) starts the count elsewhere, e.g. 2580000000 to see a long-uptime PC */
+        const char *s = getenv("RECOMP_TICK_START");
+        DWORD start = s ? (DWORD)strtoul(s, NULL, 10) : 10000u;
+        DWORD b = GetTickCount() - start;
+        InterlockedCompareExchange((volatile LONG *)&base, (LONG)b, 0);
+        InterlockedExchange(&ready, 1);
+        fprintf(stderr, "[KERNEL] KeTickCount starts at %lu ms (PC up %lu ms)\n", (unsigned long)start,
+                (unsigned long)GetTickCount());
+    }
+    return (ULONG)(GetTickCount() - base);
+}
+
 /* Call this periodically or on-demand to update KeTickCount */
 static void xbox_update_tick_count(void)
 {
@@ -1119,7 +1141,7 @@ static void xbox_update_tick_count(void)
 
     QueryPerformanceCounter(&n);
     paused_ms = (DWORD)(pz_counts(n.QuadPart) * 1000 / pz_freq());
-    xbox_KeTickCount = GetTickCount() - paused_ms;
+    xbox_KeTickCount = xbox_tick_now() - paused_ms;
 }
 
 /* ============================================================================
