@@ -263,7 +263,7 @@ target_link_libraries(halo2_insignia_setup PRIVATE user32 gdi32 comctl32 comdlg3
 
 # "Halo2 Updater.exe": installs a newer GitHub release, started from the F1 menu or
 # Config.exe (src/update_check.c). It runs from a copy in SaveData\Update.
-add_executable(halo2_updater WIN32 src/updater.c src/halo_ui.c src/h2_lang.c src/keybinds.c res/tools.rc)
+add_executable(halo2_updater WIN32 src/updater.c src/halo_ui.c src/h2_lang_en.c src/keybinds.c res/tools.rc)
 set_target_properties(halo2_updater PROPERTIES OUTPUT_NAME "Halo2 Updater")
 target_include_directories(halo2_updater PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(halo2_updater PRIVATE user32 gdi32 shell32 winhttp)
