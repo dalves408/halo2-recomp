@@ -27,6 +27,13 @@ typedef struct {
     uint32_t debug_show;
 } GpuRcKey;
 
+/* The key's size, as saved in keys.bin and the shipped installer\shader_keys.bin. A list with another size is
+ * skipped whole, so when the key changes, update this and convert shader_keys.bin (1.1.2 to 1.1.5 shipped a
+ * 184-byte list the 188-byte game ignored). scripts/test_release.py checks the list against this number. */
+#define GPU_RC_KEY_SIZE 188
+/* Fails to compile (array of size -1) when GpuRcKey no longer matches GPU_RC_KEY_SIZE. */
+typedef char gpu_rc_key_size_check[(sizeof(GpuRcKey) == GPU_RC_KEY_SIZE) ? 1 : -1];
+
 #define GPU_WINDOW_CLIP_HLSL \
     "cbuffer WindowClip : register(b1) { uint4 clip_rect[8]; uint4 clip_info; };\n" \
     "bool window_allows(float2 pos) {\n" \
