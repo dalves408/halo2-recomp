@@ -138,7 +138,7 @@ NTSTATUS __stdcall xbox_XeUnloadSection(PXBE_SECTION_HEADER Section)
  * SMBus. For recompilation, we return sensible defaults:
  *   - Region: North America
  *   - Video: NTSC, widescreen+HDTV enabled
- *   - Language: English
+ *   - Language: English (RECOMP_XC_LANGUAGE picks another)
  *   - Audio: Stereo, Dolby Digital
  *   - DVD Region: Region 1 (North America)
  *   - Time zone: the host's
@@ -216,6 +216,16 @@ static void tz_init(void)
 #endif
 }
 
+/* The console's language (the dashboard's numbers: 1 English, 2 Japanese,
+ * 3 German, 4 French, 5 Spanish, 6 Italian, 7 Korean, 8 Chinese, 9 Portuguese).
+ * English unless RECOMP_XC_LANGUAGE picks another; a title reads it at start. */
+static ULONG xc_language(void)
+{
+    const char *lang = getenv("RECOMP_XC_LANGUAGE");
+    int n = (lang && *lang) ? atoi(lang) : 1;
+    return (n >= 1 && n <= 9) ? (ULONG)n : 1;
+}
+
 NTSTATUS __stdcall xbox_ExQueryNonVolatileSetting(
     ULONG ValueIndex, PULONG Type, PVOID Value, ULONG ValueLength, PULONG ResultLength)
 {
@@ -230,9 +240,8 @@ NTSTATUS __stdcall xbox_ExQueryNonVolatileSetting(
 
     switch (ValueIndex) {
     case XC_LANGUAGE:
-        /* English = 1 */
         if (ValueLength >= sizeof(ULONG)) {
-            *(PULONG)Value = 1;
+            *(PULONG)Value = xc_language();
             if (Type) *Type = 4; /* REG_DWORD */
             if (ResultLength) *ResultLength = sizeof(ULONG);
         }
@@ -331,7 +340,7 @@ NTSTATUS __stdcall xbox_ExQueryNonVolatileSetting(
         memcpy(blk + 0x1C, &s_tz.dlt_date, 4);
         memcpy(blk + 0x28, &s_tz.std_bias, 4);
         memcpy(blk + 0x2C, &s_tz.dlt_bias, 4);
-        { ULONG v = 1; memcpy(blk + 0x30, &v, 4); }                       /* English */
+        { ULONG v = xc_language(); memcpy(blk + 0x30, &v, 4); }           /* language */
         { ULONG v = video_flags(); memcpy(blk + 0x34, &v, 4); }
         /* 0x58 is MiscFlags (0); DvdRegion is the last field, at 0x5C. */
         { ULONG v = 1; memcpy(blk + 0x5C, &v, 4); }                       /* DVD region 1 */

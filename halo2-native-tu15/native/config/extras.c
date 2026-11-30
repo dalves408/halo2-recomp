@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "h2_lang.h"
 #include "extras.h"
 #include "media.h"
 #include "h2_layout.h"
@@ -230,7 +231,7 @@ void extras_select(int i) { s_sel = i; }
 void extras_draw(HDC dc, const UiFonts *f, const RECT *area)
 {
     RECT r, sec;
-    char names[96], t[200];
+    char names[96], t[512];
     int i, y, n, any = 0, busy = extras_busy();
     int x0 = area->left, x1 = area->right;
 
@@ -242,9 +243,9 @@ void extras_draw(HDC dc, const UiFonts *f, const RECT *area)
     n = s_npacks;
     memcpy(names, s_pack_names, sizeof names);
     LeaveCriticalSection(&s_lock);
-    if (n) snprintf(t, sizeof t, "Installed: %s.%s", names,
-                    strstr(names, "Blastacular") ? "" : " Blastacular was never on a disc: it comes from the in-game "
-                                                       "content download (Xbox Live).");
+    if (n) snprintf(t, sizeof t, T("Installed: %s.%s"), names,
+                    strstr(names, "Blastacular") ? "" : T(" Blastacular was never on a disc: it comes from the in-game "
+                                                         "content download (Xbox Live)."));
     else if (s_ingame) snprintf(t, sizeof t, "No map packs installed. Add them from your Halo 2 Multiplayer Map Pack "
                                              "disc in Config.exe (EXTRAS), or download them here through Xbox Live.");
     else snprintf(t, sizeof t, "No map packs installed. Add them from your Halo 2 Multiplayer Map Pack disc, "
@@ -284,8 +285,8 @@ void extras_draw(HDC dc, const UiFonts *f, const RECT *area)
         ui_text(dc, f->body, st ? RGB(255, 255, 255) : RGB(120, 140, 165), &tr, VIDEOS[i].title,
                 DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
         SetRect(&dr, tr.left, tr.bottom, tr.right, y + rh - ui_px(f, 4));
-        snprintf(t, sizeof t, "%s%s", VIDEOS[i].desc,
-                 st == 2 ? "  (H.264)" : st == 0 ? "  Not installed." : "");
+        snprintf(t, sizeof t, "%s%s", T(VIDEOS[i].desc),
+                 st == 2 ? "  (H.264)" : st == 0 ? T("  Not installed.") : "");
         ui_text(dc, f->fine, RGB(150, 178, 210), &dr, t, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
         SetRect(&s_play_r[i], x1 - ui_px(f, 116), y + ui_px(f, 10), x1, y + ui_px(f, 46));
         if (st) ui_button(dc, f, &s_play_r[i], "PLAY", s_ingame && s_sel == i, s_hover == i);
@@ -870,15 +871,11 @@ static int hud_key(HDC dc, const UiFonts *f, int x, int y, int h, const char *ke
 {
     RECT k, t;
     SIZE sz;
-    HGDIOBJ of = SelectObject(dc, f->key);
-    GetTextExtentPoint32A(dc, key, (int)strlen(key), &sz);
-    SelectObject(dc, of);
+    sz.cx = ui_text_width(dc, f->key, key);
     SetRect(&k, x, y, x + sz.cx + ui_px(f, 18), y + h);
     ui_chamfer(dc, &k, ui_px(f, 5), RGB(20, 74, 140), RGB(130, 206, 255));
     ui_text(dc, f->key, RGB(242, 246, 251), &k, key, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    of = SelectObject(dc, f->body);
-    GetTextExtentPoint32A(dc, what, (int)strlen(what), &sz);
-    SelectObject(dc, of);
+    sz.cx = ui_text_width(dc, f->body, what);
     SetRect(&t, k.right + ui_px(f, 8), y, k.right + ui_px(f, 8) + sz.cx + 2, y + h);
     ui_text(dc, f->body, RGB(210, 224, 240), &t, what, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     return t.right + ui_px(f, 22);

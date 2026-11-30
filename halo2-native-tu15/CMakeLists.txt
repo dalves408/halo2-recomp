@@ -80,6 +80,7 @@ set(GAME_SOURCES
     src/h2_interp.c
     src/keybinds.c
     src/halo_ui.c
+    src/h2_lang.c
     src/update_check.c
     src/h2_release.c
     src/h2_diag.c
@@ -244,7 +245,7 @@ endif()
 
 # Halo 2 Native 1.5 settings editor (Video tab). Same ini as the F1 overlay.
 add_executable(halo2_config WIN32 native/config/config.c native/config/extras.c native/config/media.c
-    src/keybinds.c src/halo_ui.c src/update_check.c res/config.rc)
+    src/keybinds.c src/halo_ui.c src/h2_lang.c src/update_check.c res/config.rc)
 target_include_directories(halo2_config PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 set_target_properties(halo2_config PROPERTIES OUTPUT_NAME "Config")
 target_link_libraries(halo2_config PRIVATE user32 gdi32 comctl32 shell32 winhttp version advapi32
@@ -256,13 +257,13 @@ add_custom_command(TARGET halo2_config POST_BUILD
 
 # "Insignia Setup.exe": the player's console identity (verified against their
 # own BIOS) and Xbox Live account, into SaveData\Identity. No network of its own.
-add_executable(halo2_insignia_setup WIN32 src/insignia_setup.c src/halo_ui.c src/keybinds.c res/tools.rc)
+add_executable(halo2_insignia_setup WIN32 src/insignia_setup.c src/halo_ui.c src/h2_lang.c src/keybinds.c res/tools.rc)
 set_target_properties(halo2_insignia_setup PROPERTIES OUTPUT_NAME "Insignia Setup")
 target_link_libraries(halo2_insignia_setup PRIVATE user32 gdi32 comctl32 comdlg32 bcrypt)
 
 # "Halo2 Updater.exe": installs a newer GitHub release, started from the F1 menu or
 # Config.exe (src/update_check.c). It runs from a copy in SaveData\Update.
-add_executable(halo2_updater WIN32 src/updater.c src/halo_ui.c src/keybinds.c res/tools.rc)
+add_executable(halo2_updater WIN32 src/updater.c src/halo_ui.c src/h2_lang.c src/keybinds.c res/tools.rc)
 set_target_properties(halo2_updater PROPERTIES OUTPUT_NAME "Halo2 Updater")
 target_include_directories(halo2_updater PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(halo2_updater PRIVATE user32 gdi32 shell32 winhttp)

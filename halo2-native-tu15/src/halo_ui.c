@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "halo_ui.h"
+#include "h2_lang.h"
 
 /* The manuals' palette. */
 #define C_BG_TOP    RGB(14, 52, 104)
@@ -127,24 +128,103 @@ void ui_chamfer(HDC dc, const RECT *r, int c, COLORREF fill, COLORREF border)
     DeleteObject(pen);
 }
 
+/* ---- text in the menus' language (h2_lang.h) --------------------------------
+ * Every string drawn here goes through the language table first, then is drawn as UTF-16. Bahnschrift has no
+ * Japanese, Korean or Chinese, so text with those is drawn in a font of the same size and weight that has them:
+ * Malgun Gothic for Hangul, Yu Gothic UI for kana (and for kanji while the menus are Japanese), Microsoft JhengHei
+ * UI for Traditional Chinese -- all part of Windows 10 and later. */
+static int face_exists(const char *name)
+{
+    LOGFONTA lf;
+    HDC dc = GetDC(NULL);
+    int found = 0;
+    memset(&lf, 0, sizeof lf);
+    lf.lfCharSet = DEFAULT_CHARSET;
+    strncpy(lf.lfFaceName, name, LF_FACESIZE - 1);
+    EnumFontFamiliesExA(dc, &lf, has_face_cb, (LPARAM)&found, 0);
+    ReleaseDC(NULL, dc);
+    return found;
+}
+
+static const char *cjk_face(const WCHAR *w, int n)
+{
+    static int ja = -1, ko = -1, zh = -1;
+    int i, hangul = 0, kana = 0, han = 0;
+    for (i = 0; i < n; i++) {
+        WCHAR c = w[i];
+        if ((c >= 0xAC00 && c <= 0xD7A3) || (c >= 0x1100 && c <= 0x11FF) || (c >= 0x3130 && c <= 0x318F)) hangul = 1;
+        else if (c >= 0x3040 && c <= 0x30FF) kana = 1;
+        else if ((c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) || (c >= 0x3000 && c <= 0x303F)
+                 || (c >= 0xFF00 && c <= 0xFFEF)) han = 1;
+    }
+    if (hangul) {
+        if (ko < 0) ko = face_exists("Malgun Gothic");
+        return ko ? "Malgun Gothic" : "Gulim";
+    }
+    if (kana || (han && h2_tr_lang() == H2_LANG_JA)) {
+        if (ja < 0) ja = face_exists("Yu Gothic UI");
+        return ja ? "Yu Gothic UI" : "Meiryo UI";
+    }
+    if (han) {
+        if (zh < 0) zh = face_exists("Microsoft JhengHei UI");
+        return zh ? "Microsoft JhengHei UI" : "PMingLiU";
+    }
+    return NULL;
+}
+
+/* s translated and widened; *alt is a font for its script when the menus' own has none (delete it after) */
+static int prep_text(HFONT font, const char *s, WCHAR *w, int cap, HFONT *alt)
+{
+    const char *face;
+    int n;
+    *alt = NULL;
+    s = h2_tr(s ? s : "");
+    n = MultiByteToWideChar(CP_UTF8, 0, s, -1, w, cap);
+    if (n <= 0) n = MultiByteToWideChar(CP_ACP, 0, s, -1, w, cap);
+    if (n <= 0) { w[0] = 0; return 0; }
+    n--;
+    if ((face = cjk_face(w, n)) != NULL) {
+        LOGFONTA lf;
+        if (GetObjectA(font, sizeof lf, &lf)) {
+            memset(lf.lfFaceName, 0, sizeof lf.lfFaceName);
+            strncpy(lf.lfFaceName, face, LF_FACESIZE - 1);
+            lf.lfCharSet = DEFAULT_CHARSET;
+            *alt = CreateFontIndirectA(&lf);
+        }
+    }
+    return n;
+}
+
 void ui_text(HDC dc, HFONT font, COLORREF color, const RECT *r, const char *s, UINT fmt)
 {
     RECT t = *r;
-    HGDIOBJ o = SelectObject(dc, font);
+    WCHAR w[1024];
+    HFONT alt;
+    HGDIOBJ o;
+    int n = prep_text(font, s, w, 1024, &alt);
+    o = SelectObject(dc, alt ? alt : font);
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, color);
-    DrawTextA(dc, s, -1, &t, fmt | DT_NOPREFIX);
+    DrawTextW(dc, w, n, &t, fmt | DT_NOPREFIX);
     SelectObject(dc, o);
+    if (alt) DeleteObject(alt);
 }
 
-static int text_w(HDC dc, HFONT font, const char *s)
+int ui_text_width(HDC dc, HFONT font, const char *s)
 {
-    SIZE sz;
-    HGDIOBJ o = SelectObject(dc, font);
-    GetTextExtentPoint32A(dc, s, (int)strlen(s), &sz);
+    SIZE sz = { 0, 0 };
+    WCHAR w[1024];
+    HFONT alt;
+    HGDIOBJ o;
+    int n = prep_text(font, s, w, 1024, &alt);
+    o = SelectObject(dc, alt ? alt : font);
+    GetTextExtentPoint32W(dc, w, n, &sz);
     SelectObject(dc, o);
+    if (alt) DeleteObject(alt);
     return sz.cx;
 }
+
+static int text_w(HDC dc, HFONT font, const char *s) { return ui_text_width(dc, font, s); }
 
 static void hline(HDC dc, int x0, int x1, int y, COLORREF c, int width)
 {

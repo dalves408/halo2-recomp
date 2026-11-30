@@ -1,5 +1,6 @@
 #include "h2_layout.h"
 #include "settings.h"
+#include "h2_lang.h"
 
 #include <shlobj.h>
 #include <stdio.h>
@@ -74,6 +75,7 @@ void halo2_settings_defaults(Halo2Settings *s)
     s->syslink_consoles = 0;   /* recomp players */
     s->fov = 70;               /* the game's own */
     s->center_crosshair = 0;   /* the game's own */
+    s->language = H2_LANG_EN;
 }
 
 static int clamp_sens(int v) { return v < 10 ? 10 : (v > 500 ? 500 : v); }
@@ -161,6 +163,7 @@ int halo2_settings_load(Halo2Settings *s)
     s->syslink_consoles = (int)GetPrivateProfileIntA("network", "syslink_consoles", 0, path) != 0;
     s->fov = clamp_fov(cfg_get("fov", 70, path));
     s->center_crosshair = cfg_get("center_crosshair", 0, path) != 0;
+    s->language = h2_lang_load(path);
     return 1;
 }
 
@@ -199,6 +202,7 @@ int halo2_settings_save(const Halo2Settings *s)
     cfg_put("smooth_motion", s->smooth_motion ? 1 : 0, path);
     cfg_put("fov", clamp_fov(s->fov), path);
     cfg_put("center_crosshair", s->center_crosshair ? 1 : 0, path);
+    h2_lang_save(path, s->language);
     cfg_put_in("network", "syslink_consoles", s->syslink_consoles ? 1 : 0, path);
     cfg_put_in("input", "mouse_aim", s->mouse_aim ? 1 : 0, path);
     cfg_put_in("input", "mouse_sens", clamp_sens(s->mouse_sens), path);
@@ -387,6 +391,17 @@ void halo2_settings_boot(void)
     pending_init();
     halo2_settings_load(&s_cur);
     boot_env(&s_cur);
+    /* The game's language: Halo 2 reads the console's language setting at start (the toolkit answers it from
+     * RECOMP_XC_LANGUAGE, the Xbox number: the index + 1). A developer's RECOMP_XC_LANGUAGE wins; a player
+     * release has dropped every RECOMP_* (h2_release.c), so there the setting decides. */
+    {
+        char n[4];
+        snprintf(n, sizeof n, "%d", s_cur.language + 1);
+        env_if_unset("RECOMP_XC_LANGUAGE", n);
+        h2_tr_set(s_cur.language);
+        fprintf(stderr, "[SETTINGS] language %s (console language %s)\n", h2_lang_code[s_cur.language],
+                getenv("RECOMP_XC_LANGUAGE"));
+    }
     h2_interp_set_enabled(s_cur.smooth_motion);   /* RECOMP_HALO2_INTERP=0/1 overrides it (test builds) */
     view_settings(&s_cur);
     widescreen_boot(s_cur.widescreen);
@@ -476,6 +491,7 @@ int halo2_settings_apply(const Halo2Settings *s, int save)
     t.smooth_motion = t.smooth_motion ? 1 : 0;
     t.fov = clamp_fov(t.fov);
     t.center_crosshair = t.center_crosshair ? 1 : 0;
+    if (t.language < 0 || t.language >= H2_LANG_COUNT) t.language = H2_LANG_EN;
     pending_init();
     EnterCriticalSection(&s_pending_lock);
     s_cur = t;

@@ -22,6 +22,8 @@ typedef struct Halo2Settings {
     int fov;              /* field of view, degrees across at 4:3: 70 the game's own (default), 60-120 (h2_interp.c); live */
     int center_crosshair; /* 0/1: the view looks where the player aims, so the crosshair is in the middle (h2_interp.c);
                            * default off (the game's own, about 5 degrees below the middle); live */
+    int language;         /* h2_lang.h's H2_LANG_*: the game's text (the console language it reads at start: next start)
+                           * and the F1 menu's and Config.exe's (at once); settings.ini [display] language=en|ja|de|... */
 } Halo2Settings;
 
 /* The frame rate the game targets now (main.c): 60 or 30. With the Auto

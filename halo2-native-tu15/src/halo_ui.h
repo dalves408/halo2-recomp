@@ -20,7 +20,10 @@ int  ui_px(const UiFonts *f, int v);
 
 void ui_background(HDC dc, const RECT *r);
 void ui_chamfer(HDC dc, const RECT *r, int c, COLORREF fill, COLORREF border);
+/* s in the menus' language (h2_lang.h), drawn as UTF-16 in a font that has its script */
 void ui_text(HDC dc, HFONT font, COLORREF color, const RECT *r, const char *s, UINT fmt);
+/* how wide ui_text draws s */
+int  ui_text_width(HDC dc, HFONT font, const char *s);
 
 /* The title band: title at the left, tabs after it, the wield legend at the
  * right (legend != 0). tab_rects gets each tab's rectangle. */

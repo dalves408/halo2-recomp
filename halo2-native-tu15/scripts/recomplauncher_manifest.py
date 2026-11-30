@@ -63,6 +63,11 @@ def manifest():
                 "How much the player sees around the crosshair; 70 is the game's own. Zoom keeps its ratio. Always 70 in Xbox Live."),
         setting('center-crosshair', 'Centered crosshair', 'display/center_crosshair', toggle, 0,
                 'Puts the crosshair in the middle of the screen; the view turns to match, so shots still land on it.'),
+        setting('language', 'Language', 'display/language',
+                [('English', 'en'), ('日本語', 'ja'), ('Deutsch', 'de'), ('Français', 'fr'), ('Español', 'es'),
+                 ('Italiano', 'it'), ('한국어', 'ko'), ('繁體中文', 'zh')], 'en',
+                "The game's text (from the disc, in all eight languages) and the F1 menu's. Takes effect at the next "
+                'start.'),
         setting('mouse-aim', 'Mouse aim', 'input/mouse_aim', toggle, 0,
                 'The mouse turns the player. Off in Xbox Live (controller only there).'),
         setting('mouse-sens', 'Mouse sensitivity', 'input/mouse_sens',

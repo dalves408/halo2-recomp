@@ -185,6 +185,20 @@ Everything lands in `installer\Output` with `.sha256` files. `installer\manifest
 (sizes and hashes only) comes from `installer\gen_manifest.py <game folder> <disc image>`.
 Both outputs contain code translated from the game, so they are never committed.
 
+## Languages
+
+**Language** in the F1 menu (VIDEO) or `config.exe`: English, 日本語, Deutsch, Français, Español,
+Italiano, 한국어 or 繁體中文 (`language=en|ja|de|fr|es|it|ko|zh` under `[display]` in
+`data\settings.ini`).
+
+- **The game's text** is the disc's own: the USA/Europe disc holds all eight languages. Halo 2
+  reads the console's language setting when it starts, so a change applies at the next start.
+- **The F1 menu and `config.exe`** switch at once. Their text is `lang/ui_strings.json`, made
+  into `src/h2_lang_table.h` by `scripts/make_lang_table.py`. Japanese, Korean and Chinese are
+  drawn in Windows' own fonts for them (Yu Gothic UI, Malgun Gothic, Microsoft JhengHei UI).
+  Key names stay as they are on the keyboard. These translations have not been reviewed by
+  native speakers yet.
+
 ## Mouse and keyboard
 
 Turn on **Mouse aim** in the F1 menu, or in `config.exe` (CONTROLS).

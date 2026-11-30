@@ -2,6 +2,7 @@
 #include "settings.h"
 #include "keybinds.h"
 #include "halo_ui.h"
+#include "h2_lang.h"
 #include "h2_mouse.h"
 #include "update_check.h"
 #include "version.h"
@@ -40,7 +41,7 @@ extern volatile int g_audio_muted;
 extern int hitz_PadPeek(DWORD port, WORD *buttons, BYTE *lt, BYTE *rt,
                         SHORT *lx, SHORT *ly, SHORT *rx, SHORT *ry);
 
-enum { IT_SCALE, IT_FS, IT_VSYNC, IT_FPS, IT_SMOOTH, IT_FOV, IT_CROSS, IT_ANISO, IT_AA, IT_WIDE, IT_HIRES, IT_SYSLINK, IT_CLOSE, IT_QUIT, IT_COUNT };
+enum { IT_SCALE, IT_FS, IT_VSYNC, IT_FPS, IT_SMOOTH, IT_FOV, IT_CROSS, IT_ANISO, IT_AA, IT_WIDE, IT_HIRES, IT_SYSLINK, IT_LANG, IT_CLOSE, IT_QUIT, IT_COUNT };
 
 /* xboxrecomp-toolkit console_id.c: an EEPROM and hard-drive key verified against the console's BIOS. */
 int xbox_ConsoleIdentityVerified(void);
@@ -68,7 +69,8 @@ static void extras_page_shown(void);
 
 static const char *const ITEM_NAME[IT_COUNT] = {
     "Render scale", "Fullscreen", "VSync", "Frame rate", "Smooth motion", "Field of view", "Centered crosshair", "Anisotropic filter", "Anti-aliasing",
-    "Widescreen (at next start)", "Hi-res textures", "System Link (at next start)", "Close menu", "Quit game"
+    "Widescreen (at next start)", "Hi-res textures", "System Link (at next start)", "Language (at next start)",
+    "Close menu", "Quit game"
 };
 static const char *const TABS[3] = { "VIDEO", "CONTROLS", "EXTRAS" };
 static const char *const M_LABEL[UI_MOUSE_ROWS] = { "Mouse aim (off in Xbox Live)", "Sensitivity", "Invert" };
@@ -84,7 +86,7 @@ static int s_col;               /* controls page: key slot 0..KB_SLOTS-1 */
 static volatile LONG s_listen;  /* waiting for a key for the selected slot */
 static int s_set_armed;         /* "Quit game" asks once more */
 static int s_quit_yes;          /* quit prompt: Yes selected (No is the default) */
-static char s_status[128];
+static char s_status[256];
 static Halo2Settings s_edit;
 static KbMap s_map;
 static int s_unblock;
@@ -519,19 +521,20 @@ static void item_text(int item, char *out, size_t n)
         int low = 0, now = halo2_fps_current(&low);
         if (s_edit.frame_rate == 1 || s_edit.frame_rate == 2)
             snprintf(out, n, "%s fps%s", s_edit.frame_rate == 1 ? "60" : "30",
-                     s_edit.frame_rate == 1 && now == 30 ? " (30 in Xbox Live)" : "");
+                     s_edit.frame_rate == 1 && now == 30 ? T(" (30 in Xbox Live)") : "");
         else
-            snprintf(out, n, "Auto (%d fps)", now);
+            snprintf(out, n, T("Auto (%d fps)"), now);
         break;
     }
     case IT_SMOOTH: snprintf(out, n, "%s", OFFON[s_edit.smooth_motion ? 1 : 0]); break;
-    case IT_FOV: snprintf(out, n, s_edit.fov == 70 ? "%d (default)" : "%d (70 in Xbox Live)", s_edit.fov); break;
+    case IT_FOV: snprintf(out, n, T(s_edit.fov == 70 ? "%d (default)" : "%d (70 in Xbox Live)"), s_edit.fov); break;
     case IT_CROSS: snprintf(out, n, "%s", OFFON[s_edit.center_crosshair ? 1 : 0]); break;
     case IT_ANISO: snprintf(out, n, "%s", ANISO_TXT[aniso_ix(s_edit.anisotropy)]); break;
     case IT_AA: snprintf(out, n, "%s", AA_TXT[s_edit.aa ? 1 : 0]); break;
     case IT_WIDE: snprintf(out, n, "%s", WIDE_TXT[clamp_to(s_edit.widescreen, 0, 3)]); break;
     case IT_HIRES: snprintf(out, n, "%s", !hires_installed() ? "Not installed" : OFFON[s_edit.hires_textures ? 1 : 0]); break;
     case IT_SYSLINK: snprintf(out, n, "%s", s_edit.syslink_consoles ? "Xbox and xemu" : "Recomp players"); break;
+    case IT_LANG: snprintf(out, n, "%s", h2_lang_name[clamp_to(s_edit.language, 0, H2_LANG_COUNT - 1)]); break;
     case IT_CLOSE: snprintf(out, n, "F1 / Esc"); break;
     case IT_QUIT: snprintf(out, n, "%s", s_set_armed ? "Press again" : "Exit to Windows"); break;
     default: out[0] = 0; break;
@@ -591,6 +594,11 @@ static void nudge(int item, int dir)
         if (!syslink_shown()) return;
         s_edit.syslink_consoles = !s_edit.syslink_consoles;   /* at the next start */
         break;
+    case IT_LANG:
+        /* the game's text at the next start (it reads the console language once); this menu's at once */
+        s_edit.language = (clamp_to(s_edit.language, 0, H2_LANG_COUNT - 1) + dir + H2_LANG_COUNT) % H2_LANG_COUNT;
+        h2_tr_set(s_edit.language);
+        break;
     default: return;
     }
     halo2_settings_apply(&s_edit, 1);
@@ -609,9 +617,9 @@ static void bind_key(const char *name)
     from = kb_bind(&s_map, s_sel, s_col, name);
     kb_display(name, show, sizeof show);
     if (from >= 0 && from != s_sel)
-        snprintf(s_status, sizeof s_status, "%s moved here from %s.", show, kb_actions[from].label);
+        snprintf(s_status, sizeof s_status, T("%s moved here from %s."), show, T(kb_actions[from].label));
     else
-        snprintf(s_status, sizeof s_status, "%s is now %s.", show, kb_actions[s_sel].label);
+        snprintf(s_status, sizeof s_status, T("%s is now %s."), show, T(kb_actions[s_sel].label));
     save_binds();
 }
 
@@ -657,11 +665,11 @@ static void draw_settings(HDC hdc, int w, int h)
     int bw, bh, x, y, i;
     const char *hint;
 
-    if ((float)h / (716.0f + (syslink_shown() ? 38.0f : 0.0f)) < sc)
-        sc = (float)h / (716.0f + (syslink_shown() ? 38.0f : 0.0f));
+    if ((float)h / (754.0f + (syslink_shown() ? 38.0f : 0.0f)) < sc)
+        sc = (float)h / (754.0f + (syslink_shown() ? 38.0f : 0.0f));
     ui_fonts_make(&f, sc);
     bw = ui_px(&f, 960);
-    bh = ui_px(&f, 716 + (syslink_shown() ? 38 : 0));   /* + the Field of view and Centered crosshair rows */   /* one Anti-aliasing row in place of FXAA and MSAA (was 680); System Link row */
+    bh = ui_px(&f, 754 + (syslink_shown() ? 38 : 0));   /* + the Language row (was 716) */   /* + the Field of view and Centered crosshair rows */   /* one Anti-aliasing row in place of FXAA and MSAA (was 680); System Link row */
     x = (w - bw) / 2;
     y = (h - bh) / 2;
     SetRect(&all, 0, 0, w, h);
@@ -724,16 +732,16 @@ static void draw_settings(HDC hdc, int w, int h)
             else
                 ui_option_row(hdc, &f, &row, ITEM_NAME[i], val, i == s_sel, 0, &s_prev_r[i], &s_next_r[i]);
         }
-        hint = "Click or use the arrows to change a setting (widescreen: next start). Tabs or Page Down: "
+        hint = "Click or use the arrows to change a setting (widescreen and language: next start). Tabs or Page Down: "
                "the other pages. F1 or Esc closes.";
     }
     SetRect(&foot, x + ui_px(&f, 36), y + bh - ui_px(&f, 52), x + bw - ui_px(&f, 36), y + bh - ui_px(&f, 16));
     SetRect(&s_upd_r, 0, 0, 0, 0);
     if (!s_listen && update_available()) {
         UpdInfo u;
-        char t[128];
+        char t[320];
         upd_get(&u);
-        snprintf(t, sizeof t, "Version %s is available (you have %s). Select UPDATE, press U or click it.",
+        snprintf(t, sizeof t, T("Version %s is available (you have %s). Select UPDATE, press U or click it."),
                  u.latest, H2N_VERSION);
         ui_update_banner(hdc, &f, &foot, t, s_page == PAGE_VIDEO && s_sel == IT_UPDATE, 0, &s_upd_r);
     } else
@@ -813,7 +821,7 @@ static void draw_build(HDC hdc, int w, int h, RECT *box)
         FillRect(hdc, &fill, b);
         DeleteObject(b);
     }
-    snprintf(line, sizeof line, "%d of %d", done, total);
+    snprintf(line, sizeof line, T("%d of %d"), done, total);
     SetRect(&msg, box->left, bar.bottom + ui_px(&f, 6), box->right, bar.bottom + ui_px(&f, 34));
     ui_text(hdc, f.body, RGB(242, 246, 251), &msg, line, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     SetRect(&msg, box->left + ui_px(&f, 20), box->bottom - ui_px(&f, 50),

@@ -11,6 +11,7 @@
 
 #include "h2_layout.h"
 #include "keybinds.h"
+#include "../../src/h2_lang.h"
 #include "halo_ui.h"
 #include "update_check.h"
 #include "version.h"
@@ -35,15 +36,17 @@ static const char *const SYSLINK_TXT[] = { "Recomp players", "Xbox and xemu" };
 static const char *const FOV_TXT[] = { "60", "65", "70 (default)", "75", "80", "85", "90", "95", "100", "105", "110",
                                        "115", "120" };
 #define FOV_N 13
-enum { V_SCALE, V_FS, V_VSYNC, V_FPS, V_SMOOTH, V_FOV, V_CROSS, V_ANISO, V_AA, V_WIDE, V_HIRES, V_SYSLINK, V_COUNT };
+enum { V_SCALE, V_FS, V_VSYNC, V_FPS, V_SMOOTH, V_FOV, V_CROSS, V_ANISO, V_AA, V_WIDE, V_HIRES, V_LANG, V_SYSLINK, V_COUNT };
+/* System Link stays the last row: video_rows() leaves it out without a verified identity. */
 static const char *const V_LABEL[V_COUNT] = {
     "Render scale", "Fullscreen", "VSync", "Frame rate", "Smooth motion", "Field of view (70 in Xbox Live)", "Centered crosshair",
     "Anisotropic filter",
-    "Anti-aliasing", "Widescreen (at next start)", "Hi-res textures (at next start)", "System Link (at next start)",
+    "Anti-aliasing", "Widescreen (at next start)", "Hi-res textures (at next start)", "Language (at next start)",
+    "System Link (at next start)",
 };
 static const char *const *const V_TXT[V_COUNT] = { SCALE_TXT, OFFON, OFFON, FPS_TXT, OFFON, FOV_TXT, OFFON, ANISO_TXT, AA_TXT,
-                                                   WIDE_TXT, OFFON, SYSLINK_TXT };
-static const int V_N[V_COUNT] = { 6, 2, 2, 3, 2, FOV_N, 2, 5, 2, 4, 2, 2 };
+                                                   WIDE_TXT, OFFON, h2_lang_name, SYSLINK_TXT };
+static const int V_N[V_COUNT] = { 6, 2, 2, 3, 2, FOV_N, 2, 5, 2, 4, 2, H2_LANG_COUNT, 2 };
 static int s_v[V_COUNT];
 enum { M_AIM, M_SENS, M_INV };
 static const char *const M_LABEL[UI_MOUSE_ROWS] = { "Mouse aim (off in Xbox Live)", "Sensitivity", "Invert" };
@@ -58,13 +61,13 @@ enum { B_RESET, B_SAVE, B_CANCEL, B_COUNT };
 static const char *const B_TXT[B_COUNT] = { "RESET DEFAULTS", "SAVE", "CANCEL" };
 static const char *const TABS[PAGE_COUNT] = { "VIDEO", "CONTROLS", "EXTRAS" };
 #define BASE_W 960
-#define BASE_H 720   /* one Anti-aliasing row in place of FXAA and MSAA (was 680, then 640); Field of view (680);
+#define BASE_H 760   /* the Language row (760); one Anti-aliasing row in place of FXAA and MSAA (was 680, then 640); Field of view (680);
                       * Centered crosshair (720) */
 static float s_scale = 1.0f;
 static int s_page = PAGE_CONTROLS;
 static int s_sel_row = -1, s_sel_col = -1, s_listen;
 static int s_hover_row = -1, s_hover_col = -1, s_hover_btn = -1, s_hover_tab = -1;
-static char s_status[160];
+static char s_status[320];
 static UiHit s_hits[160];
 static int s_nhits;
 static RECT s_tab_r[PAGE_COUNT], s_btn_r[B_COUNT], s_upd_r, s_report_r;
@@ -139,6 +142,9 @@ static void load_all(int defaults)
     s_v[V_WIDE] = clampi(on ? (int)GetPrivateProfileIntA("display", "widescreen", 2, path) : 2, 0, 3);
     s_v[V_HIRES] = on ? GetPrivateProfileIntA("display", "hires_textures", 1, path) != 0 : 1;
     s_v[V_SYSLINK] = on ? GetPrivateProfileIntA("network", "syslink_consoles", 0, path) != 0 : 0;
+    /* the language: RESET DEFAULTS keeps it (it is the player's, not a tuning choice) */
+    if (!defaults) s_v[V_LANG] = h2_lang_load(path);
+    h2_tr_set(s_v[V_LANG]);
     s_m[M_AIM] = on && GetPrivateProfileIntA("input", "mouse_aim", 0, path) != 0;
     s_m[M_SENS] = sens_ix(on ? (int)GetPrivateProfileIntA("input", "mouse_sens", 100, path) : 100);
     s_m[M_INV] = on && GetPrivateProfileIntA("input", "mouse_invert", 0, path) != 0;
@@ -173,6 +179,7 @@ static int save_all(HWND owner)
     WritePrivateProfileStringA("display", "widescreen", buf, path);
     WritePrivateProfileStringA("display", "hires_textures", s_v[V_HIRES] ? "1" : "0", path);
     WritePrivateProfileStringA("network", "syslink_consoles", s_v[V_SYSLINK] ? "1" : "0", path);
+    h2_lang_save(path, s_v[V_LANG]);
     WritePrivateProfileStringA("input", "mouse_aim", s_m[M_AIM] ? "1" : "0", path);
     snprintf(buf, sizeof buf, "%d", SENS_VAL[s_m[M_SENS]]);
     WritePrivateProfileStringA("input", "mouse_sens", buf, path);
@@ -276,12 +283,14 @@ static void draw(HDC dc, int w, int h)
             s_hits[s_nhits].row = i; s_hits[s_nhits].col = UI_HIT_NEXT; s_hits[s_nhits++].r = rr;
         }
         SetRect(&note, px(212), px(130) + video_rows() * px(40) + px(16), px(760), h - px(80));
-        ui_text(dc, f.fine, RGB(150, 178, 210), &note,
-                "Frame rate Auto plays at 60 fps and drops to 30 if this PC can't keep up.\n"
-                "Smooth motion draws in-between frames so the game's 30 updates a second move at 60.\n"
-                "Also in the game's F1 menu; a running game takes changes made here at its next\n"
-                "start. Saved in the data folder. Halo 2 Native version " H2N_VERSION ".",
-                DT_LEFT | DT_WORDBREAK);
+        {
+            char t[1024];
+            snprintf(t, sizeof t, T("Frame rate Auto plays at 60 fps and drops to 30 if this PC can't keep up.\n"
+                                    "Smooth motion draws in-between frames so the game's 30 updates a second move at 60.\n"
+                                    "Also in the game's F1 menu; a running game takes changes made here at its next\n"
+                                    "start. Saved in the data folder. Halo 2 Native version %s."), H2N_VERSION);
+            ui_text(dc, f.fine, RGB(150, 178, 210), &note, t, DT_LEFT | DT_WORDBREAK);
+        }
     }
     /* footer */
     {
@@ -301,8 +310,8 @@ static void draw(HDC dc, int w, int h)
             UpdInfo u;
             upd_get(&u);
             if (u.state == UPD_AVAILABLE) {
-                char t[96];
-                snprintf(t, sizeof t, "Version %s is available (you have %s).", u.latest, H2N_VERSION);
+                char t[320];
+                snprintf(t, sizeof t, T("Version %s is available (you have %s)."), u.latest, H2N_VERSION);
                 ui_update_banner(dc, &f, &st, t, 0, s_hover_upd, &s_upd_r);
                 ui_fonts_free(&f);
                 return;
@@ -338,6 +347,7 @@ static void step_option(int row, int dir)
         if (row == V_HIRES && !hires_installed())
             return;                 /* nothing to switch: the texture addon is not installed */
         s_v[row] = (s_v[row] + dir + V_N[row]) % V_N[row];
+        if (row == V_LANG) h2_tr_set(s_v[V_LANG]);   /* this window at once; the game at its next start */
     } else if (s_page == PAGE_CONTROLS && row >= kb_action_count) {
         int m = row - kb_action_count;
         if (m == M_SENS) s_m[m] = clampi(s_m[m] + dir, 0, SENS_N - 1);
@@ -359,9 +369,9 @@ static void bind_key(const char *name)
     from = kb_bind(&s_map, s_sel_row, s_sel_col, name);
     kb_display(name, show, sizeof show);
     if (from >= 0 && from != s_sel_row)
-        snprintf(s_status, sizeof s_status, "%s moved here from %s.", show, kb_actions[from].label);
+        snprintf(s_status, sizeof s_status, T("%s moved here from %s."), show, T(kb_actions[from].label));
     else
-        snprintf(s_status, sizeof s_status, "%s is now %s.", show, kb_actions[s_sel_row].label);
+        snprintf(s_status, sizeof s_status, T("%s is now %s."), show, T(kb_actions[s_sel_row].label));
 }
 
 static int side_vk(int vk, LPARAM l)
