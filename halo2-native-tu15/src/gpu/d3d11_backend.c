@@ -8652,6 +8652,7 @@ typedef struct {
     ID3D11GeometryShader *so;           /* stream-output twin, for readback */
     DWORD queued_tick;
     volatile LONG slow_reported;
+    uint8_t water;                      /* Halo 2's open-water grid (water_widen) */
 } Vsh;
 
 static Vsh *s_vsh;
@@ -8827,14 +8828,14 @@ static void vsh_conv_key(const Nv2aXVsBatch *b, uint8_t conv[16])
     }
 }
 
-/* Water in widescreen. Halo 2 draws open water as one camera-aligned grid (8064 indices; position =
+/* Water in widescreen. Halo 2 draws open water as one camera-aligned grid (8064 or 8568 indices; position =
  * vertex * c[170] + c[171], placed by c[50..52] at the camera along its heading -- local x is ahead, y sideways),
  * laid out for the game's 4:3 view. With the wider 3D view (g_h2_wide_fov, settings.c) the grid ended before
  * the screen's sides toward the horizon, and the flat base colour drawn under it showed as curved grey-blue
  * bands at both edges. The grid's sideways scale is widened by the same factor (0 = unchanged; it rides in
  * the unused wideinfo.w so the constant cache sees it). RECOMP_H2_WATER_WIDEN=<factor> overrides it (1 = off). */
 extern float g_h2_wide_fov;
-static float water_widen(uint64_t prog)
+static float water_widen(const Vsh *v)
 {
     static float forced = -1.0f;
     float f;
@@ -8842,7 +8843,7 @@ static float water_widen(uint64_t prog)
         const char *e = getenv("RECOMP_H2_WATER_WIDEN");
         forced = e && *e ? (float)atof(e) : 0.0f;
     }
-    if (prog != 0x43036EC997B917D0ull)
+    if (!v->water)
         return 0.0f;
     f = forced > 0.0f ? forced : g_h2_wide_fov;
     return f > 1.0001f ? f : 0.0f;
@@ -8922,6 +8923,14 @@ static Vsh *get_vsh(const Nv2aXVsBatch *b)
                           (unsigned long long)v->hash);
     } else {
         memcpy(v->src, src, v->len + 1);
+        /* Halo 2's open-water grid (water_widen): position only (one input), vertex * c[170] + c[171]
+         * placed by c[50..52], and the water shader's own constants c[21] and c[25]. Ordinary objects share
+         * the c[170]/c[171] decode and c[50..52] placement but have more inputs; Outskirts' and Delta Halo's
+         * water programs both match. */
+        v->water = v->nin == 1 && strstr(src, "float4 b = K[170].xyzz;") && strstr(src, "K[171]")
+                   && strstr(src, "K[50]") && strstr(src, "K[52]") && strstr(src, "K[21]") && strstr(src, "K[25]");
+        if (v->water)
+            fprintf(stderr, "[WATER] grid program %016llX%c", (unsigned long long)v->hash, 10);
         {   /* debug: RECOMP_DEBUG_VSH_SRC=<dir> writes each translated program */
             const char *dd = getenv("RECOMP_DEBUG_VSH_SRC");
             if (dd && *dd) {
@@ -9317,7 +9326,7 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
                       ? 1.0f : 0.0f;
         wideinfo[2] = s_ui_squeeze < 0.999f && s_cur && s_cur->w == 640 && s_cur->h == 480
                       ? (float)s_draw_wide_kind : 0.0f;
-        wideinfo[3] = water_widen(v->hash);
+        wideinfo[3] = water_widen(v);
         viewinfo[0] = s_cur ? (float)s_cur->pw : 0.0f;
         viewinfo[1] = s_cur ? (float)s_cur->ph : 0.0f;
         viewinfo[2] = zeta_max();
