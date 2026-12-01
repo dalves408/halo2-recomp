@@ -26,6 +26,10 @@ typedef struct Halo2Settings {
                            * and the F1 menu's and Config.exe's (at once); settings.ini [display] language=en|ja|de|... */
     int xlinkkai;         /* 0/1: System Link also through XLink Kai when it runs on this PC (the toolkit's DDS client,
                            * nvnet_link.c); default on; live; settings.ini [network] xlinkkai */
+    int hud_edges;        /* 0/1: in widescreen, HUD pieces at the sides move out to the screen's edges during play
+                           * (d3d11_backend.c hud_anchor); default off; live; [display] hud_edges */
+    int motion_blur;      /* 0/1: camera motion blur on the 3D view (d3d11_backend.c motion_blur); default off; live;
+                           * [display] motion_blur */
 } Halo2Settings;
 
 /* The frame rate the game targets now (main.c): 60 or 30. With the Auto

@@ -63,6 +63,11 @@ def manifest():
                 "How much the player sees around the crosshair; 70 is the game's own. Zoom keeps its ratio. Always 70 in Xbox Live."),
         setting('center-crosshair', 'Centered crosshair', 'display/center_crosshair', toggle, 0,
                 'Puts the crosshair in the middle of the screen; the view turns to match, so shots still land on it.'),
+        setting('hud-edges', 'HUD at screen edges', 'display/hud_edges', toggle, 0,
+                'In widescreen, moves the HUD pieces at the sides (motion sensor, shield, weapon and grenade panels) '
+                'out to the edges of the screen during play. Off keeps the HUD in the middle 4:3, as the game drew it.'),
+        setting('motion-blur', 'Motion blur', 'display/motion_blur', toggle, 0,
+                "Blurs the 3D view along the camera's movement when you turn or move quickly. The HUD stays sharp."),
         setting('language', 'Language', 'display/language',
                 [('English', 'en'), ('日本語', 'ja'), ('Deutsch', 'de'), ('Français', 'fr'), ('Español', 'es'),
                  ('Italiano', 'it'), ('한국어', 'ko'), ('繁體中文', 'zh')], 'en',

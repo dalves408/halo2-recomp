@@ -36,17 +36,17 @@ static const char *const SYSLINK_TXT[] = { "Recomp players", "Xbox and xemu" };
 static const char *const FOV_TXT[] = { "60", "65", "70 (default)", "75", "80", "85", "90", "95", "100", "105", "110",
                                        "115", "120" };
 #define FOV_N 13
-enum { V_SCALE, V_FS, V_VSYNC, V_FPS, V_SMOOTH, V_FOV, V_CROSS, V_ANISO, V_AA, V_WIDE, V_HIRES, V_LANG, V_KAI, V_SYSLINK, V_COUNT };
+enum { V_SCALE, V_FS, V_VSYNC, V_FPS, V_SMOOTH, V_MBLUR, V_FOV, V_CROSS, V_ANISO, V_AA, V_WIDE, V_HUDEDGE, V_HIRES, V_LANG, V_KAI, V_SYSLINK, V_COUNT };
 /* System Link stays the last row: video_rows() leaves it out without a verified identity. */
 static const char *const V_LABEL[V_COUNT] = {
-    "Render scale", "Fullscreen", "VSync", "Frame rate", "Smooth motion", "Field of view (70 in Xbox Live)", "Centered crosshair",
-    "Anisotropic filter",
-    "Anti-aliasing", "Widescreen (at next start)", "Hi-res textures (at next start)", "Language (at next start)",
+    "Render scale", "Fullscreen", "VSync", "Frame rate", "Smooth motion", "Motion blur", "Field of view (70 in Xbox Live)",
+    "Centered crosshair", "Anisotropic filter",
+    "Anti-aliasing", "Widescreen (at next start)", "HUD at screen edges", "Hi-res textures (at next start)", "Language (at next start)",
     "XLink Kai", "System Link (at next start)",
 };
-static const char *const *const V_TXT[V_COUNT] = { SCALE_TXT, OFFON, OFFON, FPS_TXT, OFFON, FOV_TXT, OFFON, ANISO_TXT, AA_TXT,
-                                                   WIDE_TXT, OFFON, h2_lang_name, OFFON, SYSLINK_TXT };
-static const int V_N[V_COUNT] = { 6, 2, 2, 3, 2, FOV_N, 2, 5, 2, 4, 2, H2_LANG_COUNT, 2, 2 };
+static const char *const *const V_TXT[V_COUNT] = { SCALE_TXT, OFFON, OFFON, FPS_TXT, OFFON, OFFON, FOV_TXT, OFFON, ANISO_TXT, AA_TXT,
+                                                   WIDE_TXT, OFFON, OFFON, h2_lang_name, OFFON, SYSLINK_TXT };
+static const int V_N[V_COUNT] = { 6, 2, 2, 3, 2, 2, FOV_N, 2, 5, 2, 4, 2, 2, H2_LANG_COUNT, 2, 2 };
 static int s_v[V_COUNT];
 enum { M_AIM, M_SENS, M_INV };
 static const char *const M_LABEL[UI_MOUSE_ROWS] = { "Mouse aim (off in Xbox Live)", "Sensitivity", "Invert" };
@@ -61,7 +61,7 @@ enum { B_RESET, B_SAVE, B_CANCEL, B_COUNT };
 static const char *const B_TXT[B_COUNT] = { "RESET DEFAULTS", "SAVE", "CANCEL" };
 static const char *const TABS[PAGE_COUNT] = { "VIDEO", "CONTROLS", "EXTRAS" };
 #define BASE_W 960
-#define BASE_H 800   /* the XLink Kai row (800); the Language row (760); one Anti-aliasing row in place of FXAA and MSAA (was 680, then 640); Field of view (680);
+#define BASE_H 880   /* Motion blur and HUD at screen edges (880); the XLink Kai row (800); the Language row (760); one Anti-aliasing row in place of FXAA and MSAA (was 680, then 640); Field of view (680);
                       * Centered crosshair (720) */
 static float s_scale = 1.0f;
 static int s_page = PAGE_CONTROLS;
@@ -134,12 +134,14 @@ static void load_all(int defaults)
     s_v[V_VSYNC] = on ? GetPrivateProfileIntA("display", "vsync", 1, path) != 0 : 1;
     s_v[V_FPS] = clampi(on ? (int)GetPrivateProfileIntA("display", "frame_rate", 0, path) : 0, 0, 2);
     s_v[V_SMOOTH] = on ? GetPrivateProfileIntA("display", "smooth_motion", 1, path) != 0 : 1;
+    s_v[V_MBLUR] = on && GetPrivateProfileIntA("display", "motion_blur", 0, path) != 0;
     s_v[V_FOV] = clampi(((on ? (int)GetPrivateProfileIntA("display", "fov", 70, path) : 70) - 60 + 2) / 5, 0, FOV_N - 1);
     s_v[V_CROSS] = on && GetPrivateProfileIntA("display", "center_crosshair", 0, path) != 0;
     s_v[V_ANISO] = index_of(ANISO_VAL, 5, on ? (int)GetPrivateProfileIntA("display", "anisotropy", 1, path) : 1);
     /* SMAA by default; a file from before the one setting has no "aa" key (settings.c) */
     s_v[V_AA] = on ? GetPrivateProfileIntA("display", "aa", 1, path) != 0 : 1;
     s_v[V_WIDE] = clampi(on ? (int)GetPrivateProfileIntA("display", "widescreen", 2, path) : 2, 0, 3);
+    s_v[V_HUDEDGE] = on && GetPrivateProfileIntA("display", "hud_edges", 0, path) != 0;
     s_v[V_HIRES] = on ? GetPrivateProfileIntA("display", "hires_textures", 1, path) != 0 : 1;
     s_v[V_SYSLINK] = on ? GetPrivateProfileIntA("network", "syslink_consoles", 0, path) != 0 : 0;
     s_v[V_KAI] = on ? GetPrivateProfileIntA("network", "xlinkkai", 1, path) != 0 : 1;
@@ -170,6 +172,7 @@ static int save_all(HWND owner)
     snprintf(buf, sizeof buf, "%d", s_v[V_FPS]);
     WritePrivateProfileStringA("display", "frame_rate", buf, path);
     WritePrivateProfileStringA("display", "smooth_motion", s_v[V_SMOOTH] ? "1" : "0", path);
+    WritePrivateProfileStringA("display", "motion_blur", s_v[V_MBLUR] ? "1" : "0", path);
     snprintf(buf, sizeof buf, "%d", 60 + 5 * s_v[V_FOV]);
     WritePrivateProfileStringA("display", "fov", buf, path);
     WritePrivateProfileStringA("display", "center_crosshair", s_v[V_CROSS] ? "1" : "0", path);
@@ -178,6 +181,7 @@ static int save_all(HWND owner)
     WritePrivateProfileStringA("display", "aa", s_v[V_AA] ? "1" : "0", path);
     snprintf(buf, sizeof buf, "%d", s_v[V_WIDE]);
     WritePrivateProfileStringA("display", "widescreen", buf, path);
+    WritePrivateProfileStringA("display", "hud_edges", s_v[V_HUDEDGE] ? "1" : "0", path);
     WritePrivateProfileStringA("display", "hires_textures", s_v[V_HIRES] ? "1" : "0", path);
     WritePrivateProfileStringA("network", "syslink_consoles", s_v[V_SYSLINK] ? "1" : "0", path);
     WritePrivateProfileStringA("network", "xlinkkai", s_v[V_KAI] ? "1" : "0", path);

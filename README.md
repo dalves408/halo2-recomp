@@ -64,6 +64,13 @@ the same `data\settings.ini` and `data\keymap.ini`:
   smooth motion draws the frames in between, so characters, vehicles, effects and cutscene
   cameras move at 60 fps. Only the drawing changes: the game's logic, aim and network play
   still run at 30 updates a second. It takes effect at once.
+- **Motion blur** (from 1.1.8, off by default): blurs the 3D view along the camera's movement
+  when you turn or move quickly. The HUD and your first-person weapon stay sharp. It takes
+  effect at once.
+- **HUD at screen edges** (from 1.1.8, off by default): in widescreen, the HUD pieces at the
+  sides (motion sensor, shield, weapon and grenade panels, with their numbers) move out to the
+  edges of the screen during play. Off keeps the HUD in the middle 4:3, as the game drew it.
+  Menus and cutscenes are not changed.
 - **Frame rate** (from 1.0.6): **Auto** (the default) plays at 60 fps and switches to 30 for the
   rest of the session when the PC cannot hold 60 in play (an even 30 looks better than an
   uneven 40-50); **60** or **30** fixes it. Xbox Live matches run at 30 whatever it says.
@@ -235,6 +242,9 @@ monitor's shape), 16:9 or 16:10. It takes effect at the next start.
 - **HUD, menus and text:** kept at 4:3 in the middle of the screen. A geometry shader
   squeezes flat 2D triangles drawn into the 640x480 screen with depth testing off;
   full-width ones (fades, full-screen effects) are left alone.
+  With **HUD at screen edges** on, each HUD draw in play is placed as a whole from its
+  vertices' position on the 640-wide screen: one in the left third moves out to the left
+  edge, one in the right third to the right edge, the rest stay centred.
 - Halo 2's own Xbox widescreen mode is not used: it is anamorphic and stretches the HUD.
 - **Xbox Live is played at 4:3, stretched across the screen (anamorphic),** so no one sees
   more at the sides than players on a 4:3 TV. It switches when the player picks XBOX LIVE

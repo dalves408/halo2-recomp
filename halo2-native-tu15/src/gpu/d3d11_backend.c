@@ -8653,6 +8653,10 @@ typedef struct {
     DWORD queued_tick;
     volatile LONG slow_reported;
     uint8_t water;                      /* Halo 2's open-water grid (water_widen) */
+    uint8_t hud_pass;                   /* position straight from input 0 (2D: HUD pieces, text; hud_anchor) */
+    uint8_t world_vp;                   /* c[0..3] world -> clip and c[10]/c[11] viewport (motion blur's camera) */
+    uint8_t hud_kx, hud_kw;             /* 2D through a matrix: clip x = c[hud_kx] . input 0, clip w = c[hud_kw] . input 0,
+                                         * then the c[10]/c[11] epilogue (HUD numbers and text; 0: not this shape) */
 } Vsh;
 
 static Vsh *s_vsh;
@@ -8849,6 +8853,322 @@ static float water_widen(const Vsh *v)
     return f > 1.0001f ? f : 0.0f;
 }
 
+/* HUD at the screen's edges (settings.c hud_edges, GitHub issue #11). In widescreen the 2D layer is squeezed into
+ * the middle 4:3 (vsh_hlsl.c's geometry shader). With the setting on, during play, a HUD draw whose program takes
+ * its screen position straight from input 0 (Halo 2's HUD pieces and text) is placed by the draw as a whole: from
+ * its vertices' x range on the game's 640-wide screen, a piece in the left third keeps its squeezed shape but moves
+ * out to the screen's left edge, one in the right third to the right edge, the rest stay centred. A whole draw moves
+ * together, so a panel and a line of text never come apart. Menus, the pause menu and cutscenes are not play
+ * (h2_mouse.c halo2_in_play), so they keep the centred layout; markers, zoom overlays and the objective box keep
+ * their own handling (WIDE_*). The side rides in wideinfo.y: 1 centred, 2 left, 3 right. */
+static volatile LONG s_hud_edges, s_motion_blur;
+void halo2_gpu_set_hud_edges(int on) { InterlockedExchange(&s_hud_edges, on != 0); }
+void halo2_gpu_set_motion_blur(int on) { InterlockedExchange(&s_motion_blur, on != 0); }
+extern int halo2_in_play(void);         /* h2_mouse.c: the control update ran in the last 300 ms */
+
+/* the x range of a pass-through 2D draw on the game's 640-wide screen; 0 when it can't be read */
+static int hud_x_range(const Nv2aXVsBatch *b, const Vsh *v, float *plo, float *phi)
+{
+    float lo = 1e30f, hi = -1e30f;
+    uint32_t i, comps;
+    const float *kx = NULL, *kw = NULL;
+    if (!b->nverts || b->nverts > 4096 || !(v->hud_pass || v->hud_kx))
+        return 0;
+    if (!v->hud_pass) {
+        if (!b->consts)
+            return 0;
+        kx = b->consts[v->hud_kx];
+        kw = b->consts[v->hud_kw];
+    }
+    for (i = 0; i < b->nverts; i++) {
+        float in[3] = { 0.0f, 0.0f, 0.0f }, x;
+        if (b->inputs) {
+            memcpy(in, b->inputs + (size_t)i * b->ninputs * 4, sizeof in);
+        } else if (b->nstreams && (b->in[0].conv >> 4) == NV2A_XVS_FLOAT && (b->in[0].conv & 15) >= 2) {
+            const Nv2aXVsStream *sm = &b->streams[b->in[0].stream];
+            size_t at = (size_t)i * sm->stride + b->in[0].offset;
+            comps = (b->in[0].conv & 15) < 3 ? (b->in[0].conv & 15) : 3;
+            if (at + 4u * comps > sm->bytes)
+                break;
+            memcpy(in, (const uint8_t *)sm->data + at, 4u * comps);
+        } else {
+            return 0;
+        }
+        if (kx) {                           /* clip x / clip w through the viewport epilogue */
+            float cx = kx[0] * in[0] + kx[1] * in[1] + kx[2] * in[2] + kx[3];
+            float cw = kw[0] * in[0] + kw[1] * in[1] + kw[2] * in[2] + kw[3];
+            if (!(cw > 1e-6f || cw < -1e-6f))
+                continue;
+            x = cx / cw * b->consts[10][0] + b->consts[11][0];
+        } else {
+            x = in[0];
+        }
+        if (x < lo) lo = x;
+        if (x > hi) hi = x;
+    }
+    *plo = lo;
+    *phi = hi;
+    return hi >= lo;
+}
+
+/* a HUD piece, not a full-screen pass (a fade, the fog quad) */
+static int hud_draw_narrow(const Nv2aXVsBatch *b, const Vsh *v)
+{
+    float lo, hi;
+    return hud_x_range(b, v, &lo, &hi) && hi - lo <= 640.0f * 0.6f;
+}
+
+static float hud_anchor(const Nv2aXVsBatch *b, const Vsh *v)
+{
+    float lo, hi;
+    if (!s_hud_edges || !halo2_in_play() || !hud_x_range(b, v, &lo, &hi))
+        return 1.0f;
+    if (hi - lo > 640.0f * 0.6f)
+        return 1.0f;                    /* a wide piece (a bar, a fade): stays centred */
+    if ((lo + hi) * 0.5f < 640.0f / 3.0f)
+        return 2.0f;
+    if ((lo + hi) * 0.5f > 640.0f * 2.0f / 3.0f)
+        return 3.0f;
+    return 1.0f;
+}
+
+/* Motion blur (settings.c motion_blur, GitHub issue #12): a camera blur on the 3D view, drawn once a frame just
+ * before the HUD so the HUD stays sharp. Every frame the first w-buffered world draw on the 640x480 screen gives
+ * the camera: c[0..3] take a world point to clip space and c[10]/c[11] are the viewport scale and offset of the
+ * program's own screen-space epilogue (Halo 2's world programs). At the first HUD draw (a 2D draw whose program
+ * passes its position through) each pixel's world point comes back from its depth (w-buffer: w = d / depth.y +
+ * depth.x) through the inverse of the camera's x, y, w rows; last frame's camera puts it where it was, and the
+ * screen is sampled 8 times along that line (half the movement, at most 24 of the game's pixels). Pixels nearer
+ * than a quarter of a world unit (the first-person weapon) are left sharp; the alpha channel is kept as it was. */
+static const char s_blur_hlsl[] =
+"cbuffer B : register(b2) { float4 inv0, inv1, inv2, kw, vp, p0, p1, p3, vpp, dz, opt; };\n"
+"Texture2D<float4> col : register(t0);\n"
+"Texture2D<float> dep : register(t1);\n"
+"SamplerState lin : register(s0);\n"
+"float4 vs_main(uint id : SV_VertexID) : SV_Position {\n"
+"  float2 p = float2((id << 1) & 2, id & 2);\n"
+"  return float4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);\n"
+"}\n"
+"float4 ps_main(float4 pos : SV_Position) : SV_Target {\n"
+"  uint W, H; col.GetDimensions(W, H);\n"
+"  int2 ip = int2(pos.xy);\n"
+"  float4 c0 = col.Load(int3(ip, 0));\n"
+"  float d = dep.Load(int3(ip, 0));\n"
+"  float w = d / dz.y + dz.x;\n"
+"  if (!(w > opt.z)) return c0;\n"
+"  float2 L = pos.xy * dz.zw;\n"
+"  float3 b = float3((L.x - vp.z) / vp.x * w - kw.x, (L.y - vp.w) / vp.y * w - kw.y, w - kw.z);\n"
+"  float3 wp = float3(dot(inv0.xyz, b), dot(inv1.xyz, b), dot(inv2.xyz, b));\n"
+"  float qx = dot(p0.xyz, wp) + p0.w, qy = dot(p1.xyz, wp) + p1.w, qw = dot(p3.xyz, wp) + p3.w;\n"
+"  if (!(qw > 1e-4)) return c0;\n"
+"  float2 Lp = float2(qx / qw * vpp.x + vpp.z, qy / qw * vpp.y + vpp.w);\n"
+"  float2 v = (L - Lp) * opt.x;\n"
+"  float n = length(v);\n"
+"  if (!(n > 0.25)) return c0;\n"
+"  if (n > opt.y) v *= opt.y / n;\n"
+"  float2 step = v / dz.zw / float2(W, H);\n"
+"  float2 uv = (pos.xy) / float2(W, H);\n"
+"  float3 acc = 0;\n"
+"  [unroll] for (int i = 0; i < 8; i++) acc += col.SampleLevel(lin, uv + step * ((i + 0.5) / 8.0 - 0.5), 0).rgb;\n"
+"  return float4(acc / 8.0, c0.a);\n"
+"}\n";
+
+typedef struct { float inv0[4], inv1[4], inv2[4], kw[4], vp[4], p0[4], p1[4], p3[4], vpp[4], dz[4], opt[4]; } BlurConsts;
+static ID3D11VertexShader *s_blur_vs;
+static ID3D11PixelShader *s_blur_ps;
+static ID3D11Buffer *s_blur_cb;
+static ID3D11SamplerState *s_blur_samp;
+static ID3D11BlendState *s_blur_blend;
+static ID3D11DepthStencilState *s_blur_ds;
+static ID3D11Texture2D *s_blur_copy;
+static ID3D11ShaderResourceView *s_blur_copy_srv;
+static UINT s_blur_w, s_blur_h;
+static DXGI_FORMAT s_blur_fmt;
+static int s_blur_failed;
+static struct { float m[4][4], vs[4], dz[2]; uint32_t gen; int ok; } s_cam, s_cam_prev;
+static uint32_t s_blur_gen;
+
+static int blur_resources(void)
+{
+    D3D11_BUFFER_DESC bd;
+    D3D11_SAMPLER_DESC sd;
+    D3D11_BLEND_DESC bl;
+    D3D11_DEPTH_STENCIL_DESC dd;
+    ID3DBlob *vsb = NULL, *psb = NULL;
+    if (s_blur_ps) return 1;
+    if (s_blur_failed) return 0;
+    s_blur_failed = 1;
+    if (!compile(s_blur_hlsl, sizeof s_blur_hlsl - 1, "motion blur", "vs_main", "vs_5_0", &vsb) ||
+        !compile(s_blur_hlsl, sizeof s_blur_hlsl - 1, "motion blur", "ps_main", "ps_5_0", &psb))
+        return 0;
+    if (FAILED(ID3D11Device_CreateVertexShader(s_dev, ID3D10Blob_GetBufferPointer(vsb), ID3D10Blob_GetBufferSize(vsb),
+                                               NULL, &s_blur_vs)) ||
+        FAILED(ID3D11Device_CreatePixelShader(s_dev, ID3D10Blob_GetBufferPointer(psb), ID3D10Blob_GetBufferSize(psb),
+                                              NULL, &s_blur_ps)))
+        return 0;
+    ID3D10Blob_Release(vsb);
+    ID3D10Blob_Release(psb);
+    memset(&bd, 0, sizeof bd);
+    bd.ByteWidth = sizeof(BlurConsts);
+    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    memset(&sd, 0, sizeof sd);
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    memset(&bl, 0, sizeof bl);
+    bl.RenderTarget[0].SrcBlend = bl.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+    bl.RenderTarget[0].DestBlend = bl.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
+    bl.RenderTarget[0].BlendOp = bl.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    bl.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    memset(&dd, 0, sizeof dd);
+    dd.DepthFunc = D3D11_COMPARISON_ALWAYS;
+    if (FAILED(ID3D11Device_CreateBuffer(s_dev, &bd, NULL, &s_blur_cb)) ||
+        FAILED(ID3D11Device_CreateSamplerState(s_dev, &sd, &s_blur_samp)) ||
+        FAILED(ID3D11Device_CreateBlendState(s_dev, &bl, &s_blur_blend)) ||
+        FAILED(ID3D11Device_CreateDepthStencilState(s_dev, &dd, &s_blur_ds)))
+        return 0;
+    s_blur_failed = 0;
+    fprintf(stderr, "[GPU-D3D11] motion blur ready%c", 10);
+    return 1;
+}
+
+/* the camera of this frame, from the first world draw on the 640x480 screen (see above) */
+static void blur_note_camera(const Nv2aXVsBatch *b, const Vsh *v)
+{
+    const Nv2aRenderState *rs = b->xb.state;
+    float zi[4], dc[4];
+    int i, j;
+    if (s_cam.gen == s_gen || !v->world_vp || !b->consts || !rs || !s_cur || s_cur->w != 640 || s_cur->h != 480 ||
+        !rs->depth_test_enable)
+        return;
+    zclip_info(zi);
+    if (!(zi[3] > 0.5f))
+        return;                          /* not w-buffered */
+    depth_consts(rs, dc);
+    if (s_cam.ok)
+        s_cam_prev = s_cam;
+    for (i = 0; i < 4; i++)
+        for (j = 0; j < 4; j++)
+            s_cam.m[i][j] = b->consts[i][j];
+    s_cam.vs[0] = b->consts[10][0]; s_cam.vs[1] = b->consts[10][1];
+    s_cam.vs[2] = b->consts[11][0]; s_cam.vs[3] = b->consts[11][1];
+    s_cam.dz[0] = dc[0]; s_cam.dz[1] = dc[1];
+    s_cam.gen = s_gen;
+    s_cam.ok = s_cam.vs[0] != 0.0f && s_cam.vs[1] != 0.0f && dc[1] != 0.0f;
+}
+
+/* at the first HUD draw of a frame: blur what the 3D view drew (see above) */
+static void blur_apply(void)
+{
+    D3D11_TEXTURE2D_DESC td;
+    D3D11_MAPPED_SUBRESOURCE mp;
+    BlurConsts c;
+    ID3D11ShaderResourceView *srv[2], *none[2] = { NULL, NULL };
+    D3D11_VIEWPORT vpt;
+    float a[3][3], det;
+    int counting;
+    if (!s_cam.ok || !s_cam_prev.ok || s_cam.gen != s_gen || s_blur_gen == s_gen || !s_cur || !s_cur->tex ||
+        !s_cur->rtv || s_cur->msaa_count > 1 || !s_cur_depth || !blur_resources())
+        return;
+    s_blur_gen = s_gen;
+    /* the inverse of the camera's x, y and w rows */
+    a[0][0] = s_cam.m[0][0]; a[0][1] = s_cam.m[0][1]; a[0][2] = s_cam.m[0][2];
+    a[1][0] = s_cam.m[1][0]; a[1][1] = s_cam.m[1][1]; a[1][2] = s_cam.m[1][2];
+    a[2][0] = s_cam.m[3][0]; a[2][1] = s_cam.m[3][1]; a[2][2] = s_cam.m[3][2];
+    det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) +
+          a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    if (!(det > 1e-12f || det < -1e-12f))
+        return;
+    memset(&c, 0, sizeof c);
+    c.inv0[0] = (a[1][1] * a[2][2] - a[1][2] * a[2][1]) / det;
+    c.inv0[1] = (a[0][2] * a[2][1] - a[0][1] * a[2][2]) / det;
+    c.inv0[2] = (a[0][1] * a[1][2] - a[0][2] * a[1][1]) / det;
+    c.inv1[0] = (a[1][2] * a[2][0] - a[1][0] * a[2][2]) / det;
+    c.inv1[1] = (a[0][0] * a[2][2] - a[0][2] * a[2][0]) / det;
+    c.inv1[2] = (a[0][2] * a[1][0] - a[0][0] * a[1][2]) / det;
+    c.inv2[0] = (a[1][0] * a[2][1] - a[1][1] * a[2][0]) / det;
+    c.inv2[1] = (a[0][1] * a[2][0] - a[0][0] * a[2][1]) / det;
+    c.inv2[2] = (a[0][0] * a[1][1] - a[0][1] * a[1][0]) / det;
+    c.kw[0] = s_cam.m[0][3]; c.kw[1] = s_cam.m[1][3]; c.kw[2] = s_cam.m[3][3];
+    memcpy(c.vp, s_cam.vs, sizeof c.vp);
+    memcpy(c.p0, s_cam_prev.m[0], sizeof c.p0);
+    memcpy(c.p1, s_cam_prev.m[1], sizeof c.p1);
+    memcpy(c.p3, s_cam_prev.m[3], sizeof c.p3);
+    memcpy(c.vpp, s_cam_prev.vs, sizeof c.vpp);
+    c.dz[0] = s_cam.dz[0]; c.dz[1] = s_cam.dz[1];
+    c.dz[2] = (float)s_cur->w / (float)(s_cur->pw ? s_cur->pw : s_cur->w);
+    c.dz[3] = (float)s_cur->h / (float)(s_cur->ph ? s_cur->ph : s_cur->h);
+    c.opt[0] = 0.5f; c.opt[1] = 24.0f;
+    /* nearer than a quarter of a world unit stays sharp: the w row is about 16384 per unit in Halo 2, and the
+     * first-person weapon is drawn with its w row scaled down (about 0.15), so it lands far nearer than any wall */
+    c.opt[2] = 0.25f * sqrtf(s_cam.m[3][0] * s_cam.m[3][0] + s_cam.m[3][1] * s_cam.m[3][1] + s_cam.m[3][2] * s_cam.m[3][2]);
+    /* a copy of the picture so far, to sample while drawing over it */
+    ID3D11Texture2D_GetDesc(s_cur->tex, &td);
+    if (!s_blur_copy || td.Width != s_blur_w || td.Height != s_blur_h || td.Format != s_blur_fmt) {
+        if (s_blur_copy_srv) ID3D11ShaderResourceView_Release(s_blur_copy_srv);
+        if (s_blur_copy) ID3D11Texture2D_Release(s_blur_copy);
+        s_blur_copy = NULL; s_blur_copy_srv = NULL;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        td.MiscFlags = 0; td.CPUAccessFlags = 0; td.Usage = D3D11_USAGE_DEFAULT; td.MipLevels = 1;
+        if (FAILED(ID3D11Device_CreateTexture2D(s_dev, &td, NULL, &s_blur_copy)) ||
+            FAILED(ID3D11Device_CreateShaderResourceView(s_dev, (ID3D11Resource *)s_blur_copy, NULL, &s_blur_copy_srv)))
+            return;
+        s_blur_w = td.Width; s_blur_h = td.Height; s_blur_fmt = td.Format;
+    }
+    srv[1] = depth_view(s_cur_depth);
+    if (!srv[1])
+        return;
+    ID3D11DeviceContext_CopyResource(s_ctx, (ID3D11Resource *)s_blur_copy, (ID3D11Resource *)s_cur->tex);
+    srv[0] = s_blur_copy_srv;
+    if (FAILED(ID3D11DeviceContext_Map(s_ctx, (ID3D11Resource *)s_blur_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp)))
+        return;
+    memcpy(mp.pData, &c, sizeof c);
+    ID3D11DeviceContext_Unmap(s_ctx, (ID3D11Resource *)s_blur_cb, 0);
+    ID3D11DeviceContext_OMSetRenderTargets(s_ctx, 1, &s_cur->rtv, NULL);
+    memset(&vpt, 0, sizeof vpt);
+    vpt.Width = (float)td.Width; vpt.Height = (float)td.Height; vpt.MaxDepth = 1.0f;
+    ID3D11DeviceContext_RSSetViewports(s_ctx, 1, &vpt);
+    ID3D11DeviceContext_IASetInputLayout(s_ctx, NULL);
+    ID3D11DeviceContext_IASetPrimitiveTopology(s_ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11DeviceContext_VSSetShader(s_ctx, s_blur_vs, NULL, 0);
+    ID3D11DeviceContext_GSSetShader(s_ctx, NULL, NULL, 0);
+    ID3D11DeviceContext_PSSetShader(s_ctx, s_blur_ps, NULL, 0);
+    ID3D11DeviceContext_PSSetConstantBuffers(s_ctx, 2, 1, &s_blur_cb);
+    ID3D11DeviceContext_PSSetShaderResources(s_ctx, 0, 2, srv);
+    ID3D11DeviceContext_PSSetSamplers(s_ctx, 0, 1, &s_blur_samp);
+    ID3D11DeviceContext_RSSetState(s_ctx, s_rs);
+    {
+        D3D11_RECT full = { 0, 0, (LONG)td.Width, (LONG)td.Height };
+        ID3D11DeviceContext_RSSetScissorRects(s_ctx, 1, &full);
+    }
+    ID3D11DeviceContext_OMSetBlendState(s_ctx, s_blur_blend, NULL, 0xFFFFFFFFu);
+    ID3D11DeviceContext_OMSetDepthStencilState(s_ctx, s_blur_ds, 0);
+    counting = query_suspend_clear();
+    ID3D11DeviceContext_Draw(s_ctx, 3, 0);
+    query_resume_clear(counting);
+    ID3D11DeviceContext_PSSetShaderResources(s_ctx, 0, 2, none);
+    /* everything the game's next draw needs is bound again */
+    s_fragment.valid = 0;
+    s_fragment.srv_valid = 0;
+    s_fragment.scissor_valid = 0;
+    s_pipe.valid = 0;
+    restore_targets();
+}
+
+/* before a draw is prepared: note the camera; at the first HUD draw, blur */
+static void motion_blur_hook(const Nv2aXVsBatch *b, const Vsh *v)
+{
+    const Nv2aRenderState *rs = b->xb.state;
+    if (!s_motion_blur || !rs)
+        return;
+    blur_note_camera(b, v);
+    if ((v->hud_pass || v->hud_kx) && s_cur && s_cur->w == 640 && s_cur->h == 480 && s_blur_gen != s_gen &&
+        (!rs->depth_test_enable || (rs->depth_func == 0x207 && !rs->depth_write)) && hud_draw_narrow(b, v))
+        blur_apply();
+}
+
 /* The ready shader for a batch's program and input formats, or NULL while it
  * compiles (the executor then transforms the batch on the CPU). */
 static Vsh *get_vsh(const Nv2aXVsBatch *b)
@@ -8931,6 +9251,30 @@ static Vsh *get_vsh(const Nv2aXVsBatch *b)
                    && strstr(src, "K[50]") && strstr(src, "K[52]") && strstr(src, "K[21]") && strstr(src, "K[25]");
         if (v->water)
             fprintf(stderr, "[WATER] grid program %016llX%c", (unsigned long long)v->hash, 10);
+        v->world_vp = strstr(src, "float4 b = K[0];") && strstr(src, "float4 b = K[3];") && strstr(src, "K[10]")
+                      && strstr(src, "K[11]");
+        {   /* "OP.x = c[n] . input 0" and "OP.w = c[m] . input 0" (the HUD's number and text programs) */
+            static const char pre[] = "    float4 a = I.i0;\n    float4 b = K[";
+            static const char dot[] = ").xxxx;\n";
+            const char *p = src;
+            v->hud_kx = v->hud_kw = 0;
+            while ((p = strstr(p, pre)) != NULL) {
+                unsigned k = 0;
+                const char *q = p + sizeof pre - 1, *e;
+                while (*q >= '0' && *q <= '9') k = k * 10 + (unsigned)(*q++ - '0');
+                e = strstr(q, "PRECISE float4 m = (a.x * b.x + a.y * b.y + a.z * b.z + b.w)");
+                if (*q == ']' && e && e - q < 40 && k < 192 && strstr(e, dot) && strstr(e, dot) - e < 80) {
+                    const char *o = strstr(e, dot) + sizeof dot - 1;
+                    if (!strncmp(o, "    OP.x = (m).x;", 17)) v->hud_kx = (uint8_t)k;
+                    if (!strncmp(o, "    OP.w = (m).w;", 17)) v->hud_kw = (uint8_t)k;
+                }
+                p = q;
+            }
+            if (!v->hud_kx || !v->hud_kw || !strstr(src, "K[10]") || !strstr(src, "K[11]"))
+                v->hud_kx = v->hud_kw = 0;
+        }
+        v->hud_pass = strstr(src, "  { /* 0 */\n    float4 a = I.i0;\n    PRECISE float4 m = a;\n    OP.xyzw = (m).xyzw;\n")
+                      != NULL;
         {   /* debug: RECOMP_DEBUG_VSH_SRC=<dir> writes each translated program */
             const char *dd = getenv("RECOMP_DEBUG_VSH_SRC");
             if (dd && *dd) {
@@ -9267,6 +9611,7 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
     debug_note_set_draw(v->hash, b->nindices, &b->xb);
     dl_begin('V', v->hash, b->nindices, s, &b->xb);
 #endif
+    motion_blur_hook(b, v);   /* before anything of this draw is bound: the blur pass rebinds nothing itself */
     uint64_t prepare_started = g_bruteforce_perf_counters_enabled ? bruteforce_perf_clock() : 0;
     s_prep_vsh = 1;
     r = xdraw_prepare(s, &b->xb);
@@ -9326,6 +9671,8 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
                       ? 1.0f : 0.0f;
         wideinfo[2] = s_ui_squeeze < 0.999f && s_cur && s_cur->w == 640 && s_cur->h == 480
                       ? (float)s_draw_wide_kind : 0.0f;
+        if (wideinfo[1] > 0.5f && wideinfo[2] < 0.5f)
+            wideinfo[1] = hud_anchor(b, v);     /* 1 centred, 2 left edge, 3 right edge */
         wideinfo[3] = water_widen(v);
         viewinfo[0] = s_cur ? (float)s_cur->pw : 0.0f;
         viewinfo[1] = s_cur ? (float)s_cur->ph : 0.0f;

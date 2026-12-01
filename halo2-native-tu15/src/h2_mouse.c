@@ -71,6 +71,7 @@ static volatile LONG s_play_tick;   /* GetTickCount of the last control update: 
  * every frame while anyone controls a unit). Menus, intros, cutscenes and
  * the pause menu are not. */
 static int in_play(void) { return GetTickCount() - (DWORD)s_play_tick < 300; }
+int halo2_in_play(void) { return in_play(); }   /* gpu/d3d11_backend.c: the HUD at the screen's edges only in play */
 
 /* Called by the pad poll (overrides/xinput_device.c) for port 0, before the
  * keyboard is read (begin) and after the state is complete (end). With mouse

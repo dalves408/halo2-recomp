@@ -28,6 +28,8 @@
 {"en": "Field of view", "ja": "視野角", "de": "Sichtfeld", "fr": "Champ de vision", "es": "Campo de visión", "it": "Campo visivo", "ko": "시야각", "zh": "視野"},
 {"en": "Field of view (70 in Xbox Live)", "ja": "視野角 (Xbox Live では 70)", "de": "Sichtfeld (70 in Xbox Live)", "fr": "Champ de vision (70 sur Xbox Live)", "es": "Campo de visión (70 en Xbox Live)", "it": "Campo visivo (70 su Xbox Live)", "ko": "시야각 (Xbox Live에서는 70)", "zh": "視野 (Xbox Live 中為 70)"},
 {"en": "Centered crosshair", "ja": "照準を中央に", "de": "Zentriertes Fadenkreuz", "fr": "Réticule centré", "es": "Mira centrada", "it": "Mirino centrato", "ko": "조준선 중앙 고정", "zh": "準星置中"},
+{"en": "Motion blur", "ja": "モーションブラー", "de": "Bewegungsunschärfe", "fr": "Flou de mouvement", "es": "Desenfoque de movimiento", "it": "Sfocatura di movimento", "ko": "모션 블러", "zh": "動態模糊"},
+{"en": "HUD at screen edges", "ja": "HUD を画面の端に", "de": "HUD an den Bildrändern", "fr": "HUD aux bords de l'écran", "es": "HUD en los bordes de la pantalla", "it": "HUD ai bordi dello schermo", "ko": "HUD를 화면 가장자리에", "zh": "HUD 貼齊畫面邊緣"},
 {"en": "Anisotropic filter", "ja": "異方性フィルタ", "de": "Anisotrope Filterung", "fr": "Filtrage anisotrope", "es": "Filtro anisotrópico", "it": "Filtro anisotropico", "ko": "이방성 필터링", "zh": "非等向性過濾"},
 {"en": "Anti-aliasing", "ja": "アンチエイリアス", "de": "Kantenglättung", "fr": "Anticrénelage", "es": "Antialiasing", "it": "Antialiasing", "ko": "안티에일리어싱", "zh": "反鋸齒"},
 {"en": "Widescreen (at next start)", "ja": "ワイド画面 (次回起動時)", "de": "Breitbild (beim nächsten Start)", "fr": "Écran large (au prochain lancement)", "es": "Panorámico (al próximo inicio)", "it": "Widescreen (al prossimo avvio)", "ko": "와이드스크린 (다음 시작 시)", "zh": "寬螢幕 (下次啟動時)"},

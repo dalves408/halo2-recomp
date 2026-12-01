@@ -41,7 +41,7 @@ extern volatile int g_audio_muted;
 extern int hitz_PadPeek(DWORD port, WORD *buttons, BYTE *lt, BYTE *rt,
                         SHORT *lx, SHORT *ly, SHORT *rx, SHORT *ry);
 
-enum { IT_SCALE, IT_FS, IT_VSYNC, IT_FPS, IT_SMOOTH, IT_FOV, IT_CROSS, IT_ANISO, IT_AA, IT_WIDE, IT_HIRES, IT_SYSLINK, IT_LANG, IT_KAI, IT_CLOSE, IT_QUIT, IT_COUNT };
+enum { IT_SCALE, IT_FS, IT_VSYNC, IT_FPS, IT_SMOOTH, IT_MBLUR, IT_FOV, IT_CROSS, IT_ANISO, IT_AA, IT_WIDE, IT_HUDEDGE, IT_HIRES, IT_SYSLINK, IT_LANG, IT_KAI, IT_CLOSE, IT_QUIT, IT_COUNT };
 
 /* xboxrecomp-toolkit nvnet_link.c: the XLink Kai client's state (0 off, 1 waiting for the engine, 2 connected). */
 int nvlink_kai_status(char *arena, int n);
@@ -71,8 +71,8 @@ enum { M_AIM, M_SENS, M_INV };
 static void extras_page_shown(void);
 
 static const char *const ITEM_NAME[IT_COUNT] = {
-    "Render scale", "Fullscreen", "VSync", "Frame rate", "Smooth motion", "Field of view", "Centered crosshair", "Anisotropic filter", "Anti-aliasing",
-    "Widescreen (at next start)", "Hi-res textures", "System Link (at next start)", "Language (at next start)",
+    "Render scale", "Fullscreen", "VSync", "Frame rate", "Smooth motion", "Motion blur", "Field of view", "Centered crosshair", "Anisotropic filter", "Anti-aliasing",
+    "Widescreen (at next start)", "HUD at screen edges", "Hi-res textures", "System Link (at next start)", "Language (at next start)",
     "XLink Kai", "Close menu", "Quit game"
 };
 static const char *const TABS[3] = { "VIDEO", "CONTROLS", "EXTRAS" };
@@ -530,11 +530,13 @@ static void item_text(int item, char *out, size_t n)
         break;
     }
     case IT_SMOOTH: snprintf(out, n, "%s", OFFON[s_edit.smooth_motion ? 1 : 0]); break;
+    case IT_MBLUR: snprintf(out, n, "%s", OFFON[s_edit.motion_blur ? 1 : 0]); break;
     case IT_FOV: snprintf(out, n, T(s_edit.fov == 70 ? "%d (default)" : "%d (70 in Xbox Live)"), s_edit.fov); break;
     case IT_CROSS: snprintf(out, n, "%s", OFFON[s_edit.center_crosshair ? 1 : 0]); break;
     case IT_ANISO: snprintf(out, n, "%s", ANISO_TXT[aniso_ix(s_edit.anisotropy)]); break;
     case IT_AA: snprintf(out, n, "%s", AA_TXT[s_edit.aa ? 1 : 0]); break;
     case IT_WIDE: snprintf(out, n, "%s", WIDE_TXT[clamp_to(s_edit.widescreen, 0, 3)]); break;
+    case IT_HUDEDGE: snprintf(out, n, "%s", OFFON[s_edit.hud_edges ? 1 : 0]); break;
     case IT_HIRES: snprintf(out, n, "%s", !hires_installed() ? "Not installed" : OFFON[s_edit.hires_textures ? 1 : 0]); break;
     case IT_SYSLINK: snprintf(out, n, "%s", s_edit.syslink_consoles ? "Xbox and xemu" : "Recomp players"); break;
     case IT_LANG: snprintf(out, n, "%s", h2_lang_name[clamp_to(s_edit.language, 0, H2_LANG_COUNT - 1)]); break;
@@ -585,6 +587,7 @@ static void nudge(int item, int dir)
     case IT_VSYNC: s_edit.vsync = !s_edit.vsync; break;
     case IT_FPS: s_edit.frame_rate = (clamp_to(s_edit.frame_rate, 0, 2) + dir + 3) % 3; break;   /* Auto, 60, 30 */
     case IT_SMOOTH: s_edit.smooth_motion = !s_edit.smooth_motion; break;   /* live, from the next frame */
+    case IT_MBLUR: s_edit.motion_blur = !s_edit.motion_blur; break;   /* live, from the next frame */
     case IT_FOV: s_edit.fov = clamp_to(s_edit.fov + dir * 5, 60, 120); break;   /* live (h2_interp.c) */
     case IT_CROSS: s_edit.center_crosshair = !s_edit.center_crosshair; break;   /* live (h2_interp.c) */
     case IT_ANISO:
@@ -593,6 +596,7 @@ static void nudge(int item, int dir)
         break;
     case IT_AA: s_edit.aa = !s_edit.aa; break;
     case IT_WIDE: s_edit.widescreen = (clamp_to(s_edit.widescreen, 0, 3) + dir + 4) % 4; break;
+    case IT_HUDEDGE: s_edit.hud_edges = !s_edit.hud_edges; break;   /* live, from the next frame */
     case IT_HIRES:
         if (!hires_installed()) return;          /* nothing to switch: the texture addon is not installed */
         s_edit.hires_textures = !s_edit.hires_textures;
@@ -673,11 +677,11 @@ static void draw_settings(HDC hdc, int w, int h)
     int bw, bh, x, y, i;
     const char *hint;
 
-    if ((float)h / (792.0f + (syslink_shown() ? 38.0f : 0.0f)) < sc)
-        sc = (float)h / (792.0f + (syslink_shown() ? 38.0f : 0.0f));
+    if ((float)h / (868.0f + (syslink_shown() ? 38.0f : 0.0f)) < sc)
+        sc = (float)h / (868.0f + (syslink_shown() ? 38.0f : 0.0f));
     ui_fonts_make(&f, sc);
     bw = ui_px(&f, 960);
-    bh = ui_px(&f, 792 + (syslink_shown() ? 38 : 0));   /* + the XLink Kai row (was 754) */   /* + the Language row (was 716) */   /* + the Field of view and Centered crosshair rows */   /* one Anti-aliasing row in place of FXAA and MSAA (was 680); System Link row */
+    bh = ui_px(&f, 868 + (syslink_shown() ? 38 : 0));   /* + the Motion blur and HUD at screen edges rows (was 792) */   /* + the XLink Kai row (was 754) */   /* + the Language row (was 716) */   /* + the Field of view and Centered crosshair rows */   /* one Anti-aliasing row in place of FXAA and MSAA (was 680); System Link row */
     x = (w - bw) / 2;
     y = (h - bh) / 2;
     SetRect(&all, 0, 0, w, h);

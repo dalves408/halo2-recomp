@@ -197,7 +197,9 @@ const char gpu_vsh_gs_hlsl[] =
     "    float hi = max(v[0].p.x, max(v[1].p.x, v[2].p.x)) / w0;\n"
     "    if (hi - lo < 1.9) {\n"
     "      float c = wideinfo.z > 0.5 ? (lo + hi) * 0.5 * w0 : 0.0;\n"
-    "      [unroll] for (int j = 0; j < 3; j++) v[j].p.x = c + (v[j].p.x - c) * wideinfo.x;\n"
+    /* HUD at the screen's edges (d3d11_backend.c hud_anchor): 2 out to the left edge, 3 to the right */
+    "      float e = wideinfo.y > 2.5 ? 1.0 : (wideinfo.y > 1.5 ? -1.0 : 0.0);\n"
+    "      [unroll] for (int j = 0; j < 3; j++) v[j].p.x = c + (v[j].p.x - c) * wideinfo.x + e * (1.0 - wideinfo.x) * w0;\n"
     "    }\n"
     "  }\n"
     /* w-buffer: the triangle as the NV2A sets it up -- its corners where the
