@@ -107,6 +107,13 @@ set(GAME_SOURCES
 if(RECOMP_DEBUG_TOOLS)
     list(APPEND GAME_SOURCES src/gpu/screenshot.c)
 endif()
+# A player test build for one bug report (GitHub issue #13, build_capture.cmd): Delete saves a capture of the
+# moment -- what went on screen for 2.5 s, every render pass with the hi-res pack on and off, the draw log,
+# GPU memory -- as one zip in data\captures. Never in a normal release.
+option(H2_BUGCAPTURE "Delete-key bug capture (a player test build)" OFF)
+if(H2_BUGCAPTURE)
+    list(APPEND GAME_SOURCES src/gpu/bugcapture.c)
+endif()
 
 # The recomp pipeline also generates a dispatch header and function declarations.
 # These are included by the generated .c files:
@@ -186,6 +193,10 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
 if(RECOMP_DEBUG_TOOLS)
     target_compile_definitions(${PROJECT_NAME} PRIVATE RECOMP_DEBUG_TOOLS=1)
     target_link_libraries(${PROJECT_NAME} PRIVATE windowscodecs ole32)
+endif()
+if(H2_BUGCAPTURE)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE H2_BUGCAPTURE=1)
+    target_link_libraries(${PROJECT_NAME} PRIVATE windowscodecs ole32 dxgi)
 endif()
 
 # MSVC-specific: large address aware, increase section limit for big generated files

@@ -53,5 +53,15 @@ void gpu_present_shutdown(void);
 /* Live VSync for the Halo 2 1.5 settings menu. No effect until the next Present. */
 void gpu_present_set_vsync(int enabled);
 int  gpu_present_get_vsync(void);
+
+/* Capture of what went on screen (a player test build's bug capture): the next `frames` presents, the back
+ * buffer scaled down to at most max_w across, each with how it was made. Read back two presents later, so
+ * the capture does not stall the presenter. */
+enum { GPU_CAP_NEW_GPU_FRAME, GPU_CAP_REPEAT_GPU_FRAME, GPU_CAP_CPU_FRAME };
+void gpu_present_capture_start(int frames, uint32_t max_w);
+int  gpu_present_capture_count(void);           /* frames stored so far; -1 when none was started */
+int  gpu_present_capture_frame(int i, const uint8_t **bgra, uint32_t *w, uint32_t *h, int *route,
+                               uint64_t *frame_id, double *ms, uint32_t *src_w, uint32_t *src_h);
+void gpu_present_capture_free(void);
 #endif
 #endif

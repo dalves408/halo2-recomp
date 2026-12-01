@@ -747,6 +747,12 @@ int main(void)
      * 200 us backstop) instead of looping on Sleep(0): its CPU went 14.7 -> 10.6 ms a frame in
      * Outskirts on an 8-core test PC with the same 60 fps and level loads (2026-11-27). =0 keeps the loop. */
     if (!getenv("RECOMP_NV2A_IDLE_WAIT")) _putenv_s("RECOMP_NV2A_IDLE_WAIT", "1");
+    /* Vertex-program draws clip at screen z = 0, not at the toolkit's legacy plane screen z = c[59].z: Halo 2's
+     * c[59].z jitters around 0 frame to frame, so the full-screen patchy-fog/haze quad (z = 0) was clipped away
+     * whenever it came out positive and distant geometry stepped between hazed and clear -- the "background
+     * flashing" near the sun in Outskirts (GitHub issue #13; steady with this, 2026-12-01).
+     * =0 restores the legacy plane. */
+    if (!getenv("RECOMP_PROGRAM_NEAR_ZERO")) _putenv_s("RECOMP_PROGRAM_NEAR_ZERO", "1");
     if (!getenv("RECOMP_AC97_READY")) _putenv_s("RECOMP_AC97_READY", "1");
     if (!getenv("RECOMP_TITLE_KEVENTS")) _putenv_s("RECOMP_TITLE_KEVENTS", "1");
     if (!getenv("RECOMP_DISPATCH_GATE")) _putenv_s("RECOMP_DISPATCH_GATE", "1");

@@ -34,5 +34,7 @@ void texpack_set_device(ID3D11Device *dev, int multithreaded);
 int texpack_lookup(ID3D11Device *dev, uint64_t hash, unsigned width, unsigned height,
                    int cube, ID3D11Texture2D **tex, ID3D11ShaderResourceView **srv,
                    unsigned *levels, unsigned *lod_extra);
+/* 1 when the pack has a file for this texture, loaded or not. */
+int texpack_known(uint64_t hash, unsigned width, unsigned height);
 
 #endif

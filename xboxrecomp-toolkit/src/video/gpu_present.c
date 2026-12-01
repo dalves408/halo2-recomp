@@ -60,6 +60,171 @@ static ID3D11ShaderResourceView *s_keep_srv;
 static uint32_t                  s_keep_w, s_keep_h;
 static uint64_t                  s_keep_id;
 
+/* ---- capture of presented frames (gpu_present_capture_start) ---- */
+typedef struct {
+    uint8_t *bgra;
+    uint32_t w, h, src_w, src_h;
+    int route;
+    uint64_t frame_id;
+    double ms;
+} CapFrame;
+#define CAP_SLOTS 3
+static CapFrame *s_cap;
+static volatile LONG s_cap_want, s_cap_stored = -1;
+static int s_cap_max, s_cap_taken;
+static uint32_t s_cap_max_w = 480;
+static ID3D11Texture2D *s_cap_stage[CAP_SLOTS];
+static uint32_t s_cap_stage_w, s_cap_stage_h;
+static struct { int used, route; uint64_t frame_id; double ms; uint32_t src_w, src_h; } s_cap_meta[CAP_SLOTS];
+static unsigned s_cap_slot;
+
+static double cap_now_ms(void)
+{
+    LARGE_INTEGER c, f;
+    QueryPerformanceCounter(&c);
+    QueryPerformanceFrequency(&f);
+    return (double)c.QuadPart * 1000.0 / (double)f.QuadPart;
+}
+
+void gpu_present_capture_start(int frames, uint32_t max_w)
+{
+    if (frames <= 0 || InterlockedCompareExchange(&s_cap_want, 0, 0))
+        return;
+    gpu_present_capture_free();
+    s_cap = (CapFrame *)calloc((size_t)frames, sizeof *s_cap);
+    if (!s_cap)
+        return;
+    s_cap_max = frames;
+    s_cap_taken = 0;
+    s_cap_max_w = max_w ? max_w : 480;
+    InterlockedExchange(&s_cap_stored, 0);
+    InterlockedExchange(&s_cap_want, 1);
+}
+
+int gpu_present_capture_count(void)
+{
+    return (int)InterlockedCompareExchange(&s_cap_stored, 0, 0);
+}
+
+int gpu_present_capture_frame(int i, const uint8_t **bgra, uint32_t *w, uint32_t *h, int *route,
+                              uint64_t *frame_id, double *ms, uint32_t *src_w, uint32_t *src_h)
+{
+    if (!s_cap || i < 0 || i >= gpu_present_capture_count() || !s_cap[i].bgra)
+        return 0;
+    *bgra = s_cap[i].bgra; *w = s_cap[i].w; *h = s_cap[i].h; *route = s_cap[i].route;
+    *frame_id = s_cap[i].frame_id; *ms = s_cap[i].ms; *src_w = s_cap[i].src_w; *src_h = s_cap[i].src_h;
+    return 1;
+}
+
+void gpu_present_capture_free(void)
+{
+    int i;
+    if (InterlockedCompareExchange(&s_cap_want, 0, 0))
+        return;                                     /* still recording */
+    if (s_cap) {
+        for (i = 0; i < s_cap_max; i++)
+            free(s_cap[i].bgra);
+        free(s_cap);
+    }
+    s_cap = NULL;
+    s_cap_max = 0;
+    InterlockedExchange(&s_cap_stored, -1);
+}
+
+/* Map a staging slot copied two presents ago and store it, box-scaled down. */
+static void cap_store_slot(unsigned slot)
+{
+    D3D11_MAPPED_SUBRESOURCE m;
+    CapFrame *cf;
+    uint32_t f, dw, dh, x, y, sx, sy;
+    int n = (int)InterlockedCompareExchange(&s_cap_stored, 0, 0);
+    if (!s_cap_meta[slot].used)
+        return;
+    s_cap_meta[slot].used = 0;
+    if (!s_cap || n < 0 || n >= s_cap_max)
+        return;
+    if (FAILED(ID3D11DeviceContext_Map(s_ctx, (ID3D11Resource *)s_cap_stage[slot], 0, D3D11_MAP_READ, 0, &m)))
+        return;
+    f = (s_cap_stage_w + s_cap_max_w - 1) / s_cap_max_w;
+    if (f < 1) f = 1;
+    dw = s_cap_stage_w / f; dh = s_cap_stage_h / f;
+    cf = &s_cap[n];
+    cf->bgra = (uint8_t *)malloc((size_t)dw * dh * 4);
+    if (cf->bgra) {
+        for (y = 0; y < dh; y++)
+            for (x = 0; x < dw; x++) {
+                uint32_t acc[3] = { 0, 0, 0 };
+                for (sy = 0; sy < f; sy++) {
+                    const uint8_t *p = (const uint8_t *)m.pData + (size_t)(y * f + sy) * m.RowPitch + (size_t)x * f * 4;
+                    for (sx = 0; sx < f; sx++, p += 4) { acc[0] += p[0]; acc[1] += p[1]; acc[2] += p[2]; }
+                }
+                cf->bgra[((size_t)y * dw + x) * 4 + 0] = (uint8_t)(acc[0] / (f * f));
+                cf->bgra[((size_t)y * dw + x) * 4 + 1] = (uint8_t)(acc[1] / (f * f));
+                cf->bgra[((size_t)y * dw + x) * 4 + 2] = (uint8_t)(acc[2] / (f * f));
+                cf->bgra[((size_t)y * dw + x) * 4 + 3] = 255;
+            }
+        cf->w = dw; cf->h = dh;
+        cf->route = s_cap_meta[slot].route;
+        cf->frame_id = s_cap_meta[slot].frame_id;
+        cf->ms = s_cap_meta[slot].ms;
+        cf->src_w = s_cap_meta[slot].src_w;
+        cf->src_h = s_cap_meta[slot].src_h;
+        InterlockedExchange(&s_cap_stored, n + 1);
+    }
+    ID3D11DeviceContext_Unmap(s_ctx, (ID3D11Resource *)s_cap_stage[slot], 0);
+}
+
+/* After the frame's draw, before Present: copy the back buffer into the next slot, store the oldest one. */
+static void cap_present(int route, uint64_t frame_id, uint32_t src_w, uint32_t src_h)
+{
+    ID3D11Resource *back = NULL;
+    unsigned i, slot;
+    if (!InterlockedCompareExchange(&s_cap_want, 0, 0) || !s_rtv)
+        return;
+    if (s_cap_stage_w != s_bw || s_cap_stage_h != s_bh) {
+        D3D11_TEXTURE2D_DESC td;
+        for (i = 0; i < CAP_SLOTS; i++) {
+            if (s_cap_stage[i]) ID3D11Texture2D_Release(s_cap_stage[i]);
+            s_cap_stage[i] = NULL;
+            s_cap_meta[i].used = 0;
+        }
+        memset(&td, 0, sizeof td);
+        td.Width = s_bw; td.Height = s_bh; td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_STAGING; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        for (i = 0; i < CAP_SLOTS; i++)
+            if (FAILED(ID3D11Device_CreateTexture2D(s_dev, &td, NULL, &s_cap_stage[i]))) {
+                InterlockedExchange(&s_cap_want, 0);
+                return;
+            }
+        s_cap_stage_w = s_bw; s_cap_stage_h = s_bh;
+    }
+    slot = s_cap_slot % CAP_SLOTS;
+    cap_store_slot(slot);                           /* copied CAP_SLOTS presents ago */
+    if (s_cap_taken < s_cap_max) {
+        ID3D11RenderTargetView_GetResource(s_rtv, &back);
+        if (back) {
+            ID3D11DeviceContext_CopyResource(s_ctx, (ID3D11Resource *)s_cap_stage[slot], back);
+            ID3D11Resource_Release(back);
+            s_cap_meta[slot].used = 1;
+            s_cap_meta[slot].route = route;
+            s_cap_meta[slot].frame_id = frame_id;
+            s_cap_meta[slot].ms = cap_now_ms();
+            s_cap_meta[slot].src_w = src_w;
+            s_cap_meta[slot].src_h = src_h;
+            s_cap_taken++;
+        }
+    }
+    s_cap_slot++;
+    if (s_cap_taken >= s_cap_max) {
+        int pending = 0;
+        for (i = 0; i < CAP_SLOTS; i++)
+            pending |= s_cap_meta[i].used;
+        if (!pending)
+            InterlockedExchange(&s_cap_want, 0);    /* all stored */
+    }
+}
+
 static void release_keep(void)
 {
     if (s_keep_srv) ID3D11ShaderResourceView_Release(s_keep_srv);
@@ -544,6 +709,7 @@ static int gpu_present_frame_impl(const uint32_t *pixels, int allow_shared,
             present_fatal(trace->shared_release, "shared frame release");
         return 0;
     }
+    int cap_route = frame ? GPU_CAP_NEW_GPU_FRAME : GPU_CAP_CPU_FRAME;
     if (frame && held && keep_shared_copy(s_shared_texture, frame_id)) {
         ID3D11DeviceContext_Flush(s_ctx);
         hr = IDXGIKeyedMutex_ReleaseSync(s_shared_mutex, 0);
@@ -557,8 +723,12 @@ static int gpu_present_frame_impl(const uint32_t *pixels, int allow_shared,
         frame = s_keep_srv;                       /* a repeat: the last GPU frame again */
         frame_width = s_keep_w;
         frame_height = s_keep_h;
+        cap_route = GPU_CAP_REPEAT_GPU_FRAME;
     }
     if (!frame) {
+        cap_route = GPU_CAP_CPU_FRAME;
+        frame_width = s_w;
+        frame_height = s_h;
         ID3D11DeviceContext_UpdateSubresource(s_ctx, (ID3D11Resource *)s_frame, 0, NULL,
                                               pixels, s_w * 4, 0);
         frame = s_srv;
@@ -604,6 +774,7 @@ static int gpu_present_frame_impl(const uint32_t *pixels, int allow_shared,
         if (hr != S_OK)
             present_fatal(hr, "shared frame release");
     }
+    cap_present(cap_route, frame_id, frame_width, frame_height);   /* only while a capture records */
     /* Paced only when Present waited for the vblank: with RECOMP_PRESENT_VSYNC=0
      * the caller keeps its own 16 ms sleep instead of spinning a core. */
     present_hr = IDXGISwapChain_Present(s_chain, (UINT)s_vsync, 0);

@@ -63,6 +63,10 @@
 #include "video/gpu_present.h"
 #ifdef RECOMP_DEBUG_TOOLS
 #include "screenshot.h"
+#ifdef H2_BUGCAPTURE
+#include "bugcapture.h"
+#include <dxgi1_4.h>
+#endif
 #include "tex_pack.h"
 #endif
 #include "d3d11_backend.h"
@@ -4390,6 +4394,72 @@ static int shadow_alias_lit(void)
     return on;
 }
 
+#ifdef H2_BUGCAPTURE
+/* The player bug capture (bugcapture.c, Delete): it arms the render log for two frames and has the
+ * picture dump write JPEGs into its own folder instead of data\rtdump BMPs. */
+static uint32_t s_rtlog_arm;
+static int s_rtlog_from_trigger;        /* the render log was started by data\rtlog.trigger: 8 frames */
+static char s_rtdump_dir[MAX_PATH];
+void halo2_rtlog_arm(const char *dump_dir)
+{
+    snprintf(s_rtdump_dir, sizeof s_rtdump_dir, "%s", dump_dir ? dump_dir : "");
+    if (dump_dir)                                   /* NULL: only back to data\rtdump for later triggers */
+        s_rtlog_arm = s_gen + 1;
+}
+
+/* While the capture records what goes on screen (halo2_capstats(1)), every frame gets a [CAPF] line --
+ * draws, indices, and the texture stages by what they sampled: a hi-res replacement, the game's own texture
+ * although the pack has one, a replacement still loading, the game's own for alpha kill -- and every texture
+ * the pack has a [CAPTEX] line when what its stages sample changes. For a part of the picture that flickers
+ * between two looks (a fogged building, issue #13) and frames where draws go missing. */
+static int s_capstats;
+static unsigned s_capz_lines;           /* [CAPZ] lines this capture: the visibility counts (the sun's glare) */
+static uint64_t s_fp_list, s_fp_col, s_fp_tex, s_fp_vk, s_fp_vk2;  /* per-frame fingerprints ([CAPF] fp ...) */
+static uint64_t fp_mix(uint64_t h, const void *p, size_t n)
+{
+    const unsigned char *c = (const unsigned char *)p;
+    while (n--) { h ^= *c++; h *= 0x100000001B3ull; }
+    return h;
+}
+static struct { unsigned draws, stages, hires, orig, pending, akill, uploads, zok, zstale, nconst;
+                uint32_t bcol[4]; uint64_t idx; } s_cf;
+#define CAPTEX_N 4096u
+static uint64_t s_captex_key[CAPTEX_N];
+static uint8_t s_captex_state[CAPTEX_N];
+static unsigned s_captex_lines;
+
+void halo2_capstats(int on)
+{
+    s_capstats = on;
+    memset(&s_cf, 0, sizeof s_cf);
+    memset(s_captex_key, 0, sizeof s_captex_key);
+    s_captex_lines = 0;
+    s_capz_lines = 0;
+    fprintf(stderr, "[CAPF] %s at g%u\n", on ? "start" : "stop", s_gen);
+}
+
+static void capstats_draw(unsigned nidx)
+{
+    s_cf.draws++;
+    s_cf.idx += nidx;
+}
+
+static void capstats_frame(void)
+{
+    if (!s_capstats)
+        return;
+    fprintf(stderr, "[CAPF] g%u fp list %08X col %08X tex %08X vk %08X vkc %08X\n", s_gen, (unsigned)(s_fp_list >> 32),
+            (unsigned)(s_fp_col >> 32), (unsigned)(s_fp_tex >> 32), (unsigned)(s_fp_vk >> 32), (unsigned)(s_fp_vk2 >> 32));
+    s_fp_list = s_fp_col = s_fp_tex = s_fp_vk = s_fp_vk2 = 0xCBF29CE484222325ull;
+    fprintf(stderr, "[CAPF] g%u draws %u idx %llu stages %u hires %u orig %u pending %u akill %u uploads %u"
+                    " zcolour %u/%u stale constblend %u %08X %08X %08X %08X\n",
+            s_gen, s_cf.draws, (unsigned long long)s_cf.idx, s_cf.stages, s_cf.hires, s_cf.orig, s_cf.pending,
+            s_cf.akill, s_cf.uploads, s_cf.zok, s_cf.zstale, s_cf.nconst, s_cf.bcol[0], s_cf.bcol[1], s_cf.bcol[2],
+            s_cf.bcol[3]);
+    memset(&s_cf, 0, sizeof s_cf);
+}
+#endif
+
 static int rtlog_on(void)
 {
     static long start = -1;
@@ -4399,6 +4469,14 @@ static int rtlog_on(void)
         const char *e = getenv("RECOMP_RTLOG_GEN");
         start = e && *e ? atol(e) : 0;
     }
+#ifdef H2_BUGCAPTURE
+    if (s_rtlog_arm) {
+        start = (long)s_rtlog_arm;
+        s_rtlog_arm = 0;
+        s_rtlog_from_trigger = 0;
+        fprintf(stderr, "[RTLOG] armed for frames %ld-%ld (bug capture)\n", start, start + 1);
+    }
+#endif
     /* RECOMP_RTLOG_TRIGGER=<file>: when the file appears, log the next two frames (and delete it) -- for a
      * picture that only shows up in play, such as split screen. Checked once a frame. */
     /* Default: data\rtlog.trigger in the install folder (the working directory), so a player's
@@ -4415,9 +4493,18 @@ static int rtlog_on(void)
         if (GetFileAttributesA(trig) != INVALID_FILE_ATTRIBUTES) {
             DeleteFileA(trig);
             start = (long)s_gen + 1;
+#ifdef H2_BUGCAPTURE
+            s_rtlog_from_trigger = 1;
+#endif
             fprintf(stderr, "[RTLOG] armed for frames %ld-%ld\n", start, start + 1);
         }
     }
+#ifdef H2_BUGCAPTURE
+    {   /* capture build: data\\rtlog.trigger (set over SSH while the player stands at a glitch) logs 8 frames */
+        if (start && s_gen >= (uint32_t)start && s_gen < (uint32_t)start + (s_rtlog_from_trigger ? 8 : 2))
+            return 1;
+    }
+#endif
     return (start && s_gen >= (uint32_t)start && s_gen < (uint32_t)start + 2) ||
            (s_probe_armed && s_gen >= s_probe_armed && s_gen < s_probe_armed + 2);
 }
@@ -4463,12 +4550,25 @@ static void rtdump_surface(Surf *s, const char *why)
     uint32_t x, y, row;
     if (!s || !s->tex || !rtlog_on())
         return;
+#ifdef H2_BUGCAPTURE
+    /* capture build, an 8-frame trigger: every frame's shown picture too, so bright and dark frames can be told apart */
+    if (s_rtlog_from_trigger) {
+        if (!first_gen || s_gen > first_gen + 7) {
+            first_gen = s_gen;
+            n = 0;
+        }
+        if ((s_gen != first_gen && strcmp(why, "flip") != 0) || n >= 90)
+            return;
+    } else
+#endif
+    {
     if (!first_gen || s_gen > first_gen + 1) {   /* a new trigger: start a new set */
         first_gen = s_gen;
         n = 0;
     }
     if (s_gen != first_gen || n >= 80)
         return;
+    }
     if (s->msaa_dirty)
         return;
     ID3D11Texture2D_GetDesc(s->tex, &td);
@@ -4489,6 +4589,35 @@ static void rtdump_surface(Surf *s, const char *why)
         ID3D11Texture2D_Release(st);
         return;
     }
+#ifdef H2_BUGCAPTURE
+    if (s_rtdump_dir[0]) {                       /* bug capture: a JPEG at most 1280 across, in its folder */
+        uint8_t *bgra = (uint8_t *)malloc((size_t)td.Width * td.Height * 4);
+        if (bgra) {
+            for (y = 0; y < td.Height; y++) {
+                const uint8_t *src = (const uint8_t *)m.pData + (size_t)y * m.RowPitch;
+                uint8_t *dst = bgra + (size_t)y * td.Width * 4;
+                for (x = 0; x < td.Width; x++) {
+                    if (td.Format == DXGI_FORMAT_B8G8R8A8_UNORM) {
+                        dst[x * 4] = src[x * 4]; dst[x * 4 + 1] = src[x * 4 + 1]; dst[x * 4 + 2] = src[x * 4 + 2];
+                    } else {
+                        uint16_t v = (uint16_t)(src[x * 2] | src[x * 2 + 1] << 8);
+                        dst[x * 4] = (uint8_t)((v & 31) << 3); dst[x * 4 + 1] = (uint8_t)(((v >> 5) & 63) << 2);
+                        dst[x * 4 + 2] = (uint8_t)((v >> 11) << 3);
+                    }
+                    dst[x * 4 + 3] = 255;
+                }
+            }
+            snprintf(path, sizeof path, "%s\\g%u_%02u_%08X_%ux%u_%s.jpg", s_rtdump_dir, s_gen, n++, s->va,
+                     s->w, s->h, why);
+            if (h2cap_write_jpg(path, bgra, td.Width, td.Height, td.Width * 4, 1280))
+                fprintf(stderr, "[RTLOG] g%u dump %s\n", s_gen, path);
+            free(bgra);
+        }
+        ID3D11DeviceContext_Unmap(s_ctx, (ID3D11Resource *)st, 0);
+        ID3D11Texture2D_Release(st);
+        return;
+    }
+#endif
     CreateDirectoryA("data\\rtdump", NULL);
     snprintf(path, sizeof path, "data\\rtdump\\g%u_%02u_%08X_%ux%u_%s.bmp", s_gen, n++, s->va,
              s->w, s->h, why);
@@ -5385,12 +5514,18 @@ static unsigned s_tex_lod_extra;
  * what they are, known from the hash of their level-0 bytes (the names in
  * the texture extraction's manifest):
  *   WIDE_MARKER -- drawn over a point of the 3D view (the arrow over a
- *     co-op partner, nav points): squeezed about its own centre, so it
- *     keeps its shape and stays on its target, which the wider camera
- *     already placed;
+ *     co-op partner, nav points, and every lens flare: the glows on weapons,
+ *     lights and headlights): squeezed about its own centre, so it keeps its
+ *     shape and stays on its target, which the wider camera already placed.
+ *     Lens flares are 2D sprites with depth testing off; squeezed toward the
+ *     screen centre like the HUD, a weapon's glow sat beside the weapon, the
+ *     further off the further from the centre (GitHub issue #13);
  *   WIDE_SCOPE -- the zoom overlays (scope masks, binoculars): squeezed
- *     about the screen centre like the HUD, which they do not pass as. */
-enum { WIDE_NONE, WIDE_MARKER, WIDE_SCOPE };
+ *     about the screen centre like the HUD, which they do not pass as;
+ *   WIDE_KEEP -- the box over a vehicle or object to go to (icon_border, stretched into line
+ *     pieces around the object's projected point): left as drawn, so it stays on its object and
+ *     its corners stay closed (GitHub issue #13). */
+enum { WIDE_NONE, WIDE_MARKER, WIDE_SCOPE, WIDE_KEEP };
 static unsigned s_tex_wide_kind;     /* of the texture get_texture() last returned */
 static unsigned s_draw_wide_kind;    /* of the draw being prepared: the largest of its stages */
 
@@ -5400,7 +5535,23 @@ static uint8_t wide_kind_of(uint64_t h)
         0x06cb9e49273ad1f7ull, 0x4c46850734292b85ull, 0x234dd3704a29a9eaull, 0x5bfc312935c9c07cull,
         0x4f6074e9526f36cbull, 0x06521ef4196f5787ull, 0xb676b38e651cf235ull, 0x904dc9b01e1db72dull,
         0xff71ab3bcfab0445ull, 0x8a90a0d26dc857a4ull, 0x3c99ab5ff5ebadabull, 0xd0236cd560725870ull,
-        0xa6dacbb81dc29071ull };
+        0xa6dacbb81dc29071ull,
+        /* lens flares: tags under effects\bitmaps\lens_flares\ and the Warthog's headlight_flares (38, from the
+         * texture extraction's manifest.csv) */
+        0x03ac3c319c934dc1ull, 0x074344faf8fa6735ull, 0x090e516bfb5daa12ull, 0x16e9962e5c003548ull,
+        0x2df94f08ba3ddcd5ull, 0x2ec4d072507bb094ull, 0x3833dfcbafca2591ull, 0x3898f4dbba467f44ull,
+        0x38aa8eccc30e0e35ull, 0x4ac5b43fa56b09c2ull, 0x4af9b9b3ed6b6a00ull, 0x4d797c48e059796full,
+        0x4e4b10a36abdd3ffull, 0x4ea68b3d2d74ce90ull, 0x5aadc2609e1d91a5ull, 0x5bb48fc6a4a97ae2ull,
+        0x62096246ea8154f7ull, 0x628f661e2b2f0253ull, 0x639323caf8fd6d9eull, 0x669fc3762b7dcd50ull,
+        0x67dc78bc95290dcdull, 0x796694461c111301ull, 0x9484666c3cd9dac1ull, 0x94afb4266470bea5ull,
+        0xab5de3c7f8be725bull, 0xabb0a467ba8f04b8ull, 0xb3471400b0e5b551ull, 0xb34ff5ac5a462972ull,
+        0xc392a805ca0aafb1ull, 0xc5f1c69184eec90aull, 0xc7d803b73dfa22f7ull, 0xccfccfc423335671ull,
+        0xd90e5da5cffe71ddull, 0xf0c1b8b373d7f582ull, 0xf37da4b5a75f478aull, 0xf477d8ae2ad54bdfull,
+        0xf87b130de182afb2ull, 0xfc931595d8fce12cull };
+
+    /* the box over a vehicle or object to go to: ui\hud\bitmaps\new_hud\icon_border (2x4),
+     * stretched into 9 line pieces a frame around the object; seen only in frames showing the box */
+    static const uint64_t keep = 0x6e730add30c05452ull;
     static const uint64_t scope[] = {
         0x06c24b5f3956bac3ull, 0x09d5a4838e522cf3ull, 0x0c67dd7280d647a8ull, 0x191d45eaa21bc2d6ull,
         0x2425fe2e2f8aeeb9ull, 0x26a4301114d49ffeull, 0x3998a933ed21f54cull, 0x3c7b5c7f7113ad19ull,
@@ -5415,6 +5566,8 @@ static uint8_t wide_kind_of(uint64_t h)
         if (marker[i] == h) return WIDE_MARKER;
     for (i = 0; i < sizeof scope / sizeof scope[0]; i++)
         if (scope[i] == h) return WIDE_SCOPE;
+    if (h == keep)
+        return WIDE_KEEP;
     return WIDE_NONE;
 }
 
@@ -6373,6 +6526,10 @@ static void tex_pack_retry(Tex *e)
     s_st.tex_hires++;
 }
 
+/* 1 when get_texture() returned a depth view of a GPU depth surface for a depth-format stage: the draw
+ * samples it with the stage's shadow compare (rc_hlsl.c tex_depth). */
+static int s_tex_depth_view;
+
 static ID3D11ShaderResourceView *get_texture(const Nv2aTexture *t, int cube, unsigned stage,
                                              float *tw, float *th, unsigned *mip_levels)
 {
@@ -6400,6 +6557,7 @@ static ID3D11ShaderResourceView *get_texture(const Nv2aTexture *t, int cube, uns
     s_tex_lod_extra = 0;
     s_tex_wide_kind = 0;
     s_tex_last = NULL;
+    s_tex_depth_view = 0;
     *mip_levels = 1;
     if (!t || !t->width || !t->height || t->width > 4096 || t->height > 4096) {
         s_texture_soft_reject = 1;
@@ -6423,6 +6581,64 @@ static ID3D11ShaderResourceView *get_texture(const Nv2aTexture *t, int cube, uns
                                     : "depth alias is level 0 only", t, stage);
         return get_depth_texture(t, cube, levels);
     }
+    /* A shadow map: Halo 2's dynamic lights (the flickering lights of the Outskirts rooms) draw depth from
+     * the light into a depth-only surface, sample it as LIN_D24 (0x2E) with a shadow compare, and write the
+     * result into the frame's alpha, which the light pass is scaled by. Its depth surface is a GPU depth
+     * buffer here: sampled through its depth view (at any resolution scale, 0-1 coordinates), compared in
+     * the shader. As a colour texture the stage was rejected, everything in the light's reach came out in
+     * shadow and only surfaces the shadow passes skip were lit (GitHub issue #13; in xemu the whole doorway
+     * lights up). RECOMP_GPU_SHADOW_MAP=0 turns it off (test). */
+    if (!s_depth_texture && t->color == 0x2E && !cube && depth_argb_alias_on()) {
+        static int on = -1;
+        int i;
+        if (on < 0) {
+            const char *e = getenv("RECOMP_GPU_SHADOW_MAP");
+            on = !(e && e[0] == '0');
+        }
+        static unsigned poll;
+        static int off_state;
+        static unsigned why_lines;
+        int found = 0;
+        for (i = 0; on && !toggle_off("shadowmap_off", &poll, &off_state) && i < s_ndepth; i++)
+            if (s_depth[i].tex && s_depth[i].va == t->offset) {
+                ID3D11ShaderResourceView *v;
+                found = 1;
+                if (!depth_still_current(&s_depth[i])) {
+                    if (why_lines++ < 20) {
+                        int k;
+                        fprintf(stderr, "[SHADOWMAP] g%u %08X %ux%u: depth not current (bound g%u, zserial %llu)",
+                                s_gen, t->offset, t->width, t->height, s_depth[i].bound_gen,
+                                (unsigned long long)s_depth[i].zserial);
+                        for (k = 0; k < s_nsurf; k++)
+                            if (s_surf[k].tex && s_surf[k].va == t->offset)
+                                fprintf(stderr, "; colour %ux%u wserial %llu", s_surf[k].w, s_surf[k].h,
+                                        (unsigned long long)s_surf[k].wserial);
+                        fprintf(stderr, "%c", 10);
+                    }
+                    break;
+                }
+                v = get_depth_texture(t, 0, 1);
+                if (!v && why_lines++ < 20)
+                    fprintf(stderr, "[SHADOWMAP] g%u %08X %ux%u: depth view refused (surface %ux%u pitch %u"
+                                    " format %u type %u, logical %ux%u/%ux%u, initialized %u)%c", s_gen, t->offset,
+                            t->width, t->height, s_depth[i].w, s_depth[i].h, s_depth[i].pitch, s_depth[i].format,
+                            s_depth[i].surface_type, s_depth[i].logical_w[0], s_depth[i].logical_h[0],
+                            s_depth[i].logical_w[1], s_depth[i].logical_h[1], s_depth[i].initialized, 10);
+                if (v) {
+                    static int noted;
+                    if (!noted++)
+                        fprintf(stderr, "[GPU-D3D11] shadow map %08X %ux%u sampled through its depth view"
+                                        " (surface %ux%u, compare %u)\n", t->offset, t->width, t->height,
+                                s_depth[i].w, s_depth[i].h, nv2a_backend_reg(0x1E6C) & 7);
+                    s_tex_depth_view = 1;
+                    return v;
+                }
+                break;
+            }
+        if (on && !found && why_lines++ < 20)
+            fprintf(stderr, "[SHADOWMAP] g%u %08X %ux%u: no GPU depth surface at that address (%d tracked)%c", s_gen,
+                    t->offset, t->width, t->height, s_ndepth, 10);
+    }
     if (s_stencil_alias && t->color == 0x41) {
         int ambiguous;
         Depth *overlap = overlapping_depth(t, cube, &ambiguous);
@@ -6443,8 +6659,38 @@ static ID3D11ShaderResourceView *get_texture(const Nv2aTexture *t, int cube, uns
         for (i = 0; overlap && i < s_ndepth; i++)
             if (s_depth[i].tex && s_depth[i].va == t->offset) {
                 ID3D11ShaderResourceView *v;
-                if (!depth_still_current(&s_depth[i])) {
+                int still = depth_still_current(&s_depth[i]);
+#ifdef H2_BUGCAPTURE
+                {   /* capture build test: data\\zalias_force.txt (live) samples the GPU depth even when a colour
+                     * write to the same memory looked newer; the reasons, the first 12 times (issue #13 sun steps) */
+                    static unsigned zpoll, zwhy;
+                    static int zforce;
+                    if ((zpoll++ & 255u) == 0) {
+                        int now = GetFileAttributesA("data\\zalias_force.txt") != INVALID_FILE_ATTRIBUTES;
+                        if (now != zforce)
+                            fprintf(stderr, "[CAPTURE] depth-as-colour always from the GPU depth: %s\n", now ? "on" : "off");
+                        zforce = now;
+                    }
+                    if (!still && zwhy++ < 12) {
+                        int k;
+                        fprintf(stderr, "[ZALIAS] g%u %08X fmt %02X: depth bound g%u zserial %llu", s_gen, t->offset,
+                                t->color, s_depth[i].bound_gen, (unsigned long long)s_depth[i].zserial);
+                        for (k = 0; k < s_nsurf; k++)
+                            if (s_surf[k].tex && s_surf[k].va == s_depth[i].va)
+                                fprintf(stderr, "; colour %ux%u wserial %llu write g%u", s_surf[k].w, s_surf[k].h,
+                                        (unsigned long long)s_surf[k].wserial, s_surf[k].write_gen);
+                        fprintf(stderr, "\n");
+                    }
+                    if (zforce)
+                        still = 1;
+                }
+#endif
+                if (!still) {
                     static int noted_stale;
+#ifdef H2_BUGCAPTURE
+                    if (s_capstats)
+                        s_cf.zstale++;
+#endif
                     if (!noted_stale++)
                         fprintf(stderr, "[GPU-D3D11] colour texture over depth %08X: memory"
                                         " reused as colour, guest texture sampled\n",
@@ -6453,6 +6699,10 @@ static ID3D11ShaderResourceView *get_texture(const Nv2aTexture *t, int cube, uns
                 }
                 v = get_packed_depth_texture(t, 0, 1, 1);
                 static int noted;
+#ifdef H2_BUGCAPTURE
+                if (s_capstats && v)
+                    s_cf.zok++;
+#endif
                 if (v) {
                     if (!noted++)
                         fprintf(stderr, "[GPU-D3D11] depth %08X sampled as colour format"
@@ -6924,6 +7174,10 @@ static ID3D11ShaderResourceView *get_texture(const Nv2aTexture *t, int cube, uns
     }
     e->palette_hash = palette_hash;
     e->hash = h; e->gen = s_gen;
+#ifdef H2_BUGCAPTURE
+    if (s_capstats)
+        s_cf.uploads++;
+#endif
     if (layout.subresource[0][0].size && layout.subresource[0][0].size <= (256u << 10))
         e->wide_kind = wide_kind_of(hash_bytes(snapshot + layout.subresource[0][0].offset,
                                                layout.subresource[0][0].size));
@@ -6947,7 +7201,9 @@ static ID3D11ShaderResourceView *get_texture(const Nv2aTexture *t, int cube, uns
             s_st.tex_hires++;
         }
     }
-    if (texpack_enabled() && layout.subresource[0][0].size && !e->hires) {
+    /* G8B8 (water dudv maps) never takes a pack replacement: its bytes are signed offsets, which the upscaler
+     * treated as colour, and the replacement would not be stored offset-binary (issue #13). */
+    if (texpack_enabled() && layout.subresource[0][0].size && !e->hires && t->color != 0x28 && t->color != 0x17) {
         const GpuTextureSubresource *s0 = &layout.subresource[0][0];
         ID3D11Texture2D *ptex;
         ID3D11ShaderResourceView *psrv;
@@ -7298,6 +7554,14 @@ static void depth_consts(const Nv2aRenderState *rs, float out[4])
 
 static void blend_factor(const Nv2aRenderState *rs, float bf[4])
 {
+#ifdef H2_BUGCAPTURE
+    /* the capture's [CAPF] line: the first four constant-colour blends of each frame (atmospheric fog/haze) */
+    if (s_capstats && rs->blend_enable && (rs->blend_src >= 0x8001 || rs->blend_dst >= 0x8001)) {
+        if (s_cf.nconst < 4)
+            s_cf.bcol[s_cf.nconst] = rs->blend_color;
+        s_cf.nconst++;
+    }
+#endif
     bf[0] = ((rs->blend_color >> 16) & 0xFF) / 255.0f;
     bf[1] = ((rs->blend_color >> 8) & 0xFF) / 255.0f;
     bf[2] = (rs->blend_color & 0xFF) / 255.0f;
@@ -7803,6 +8067,83 @@ static void simple_combiner(const Nv2aXBatch *b, Nv2aCombiner *rc)
  * down, where D3D judges winding too; a positive area is clockwise. */
 static int s_rs_bias_active;    /* batch_rs chose a decal-biased state */
 static int s_prep_vsh;          /* xdraw_prepare is for a GPU vertex-program draw */
+
+/* The title's polygon offset (NV097_SET_POLY_OFFSET_FILL_ENABLE 0x0384, SET_POLYGON_OFFSET_SCALE_FACTOR 0x0A78,
+ * _BIAS 0x0A7C) as a D3D depth bias. Halo 2 draws its dynamic lights' shadow maps with it, so the surfaces that
+ * cast a shadow do not shadow themselves (the idea; Halo 2's shadow passes turned out not to set it). Units are depth-buffer steps
+ * (D24: 1/2^24, as D3D counts them); the slope factor is per guest pixel, so it grows with the resolution scale.
+ * Only for vertex-program draws whose depth the rasteriser writes (a w-buffered draw writes SV_Depth, which the
+ * bias does not reach). Off unless RECOMP_GPU_POLY_OFFSET=1 (test): the shadow passes did not turn the offset on
+ * after all (no [POFF] line in testing), and decals that may use it are unchecked. */
+#define POFF_CACHE 16
+static struct { int cull, units; float slope; ID3D11RasterizerState *rs; } s_poff[POFF_CACHE];
+static int s_npoff;
+
+/* cull: 0 none, else 1 + (back << 1 | ccw) */
+static ID3D11RasterizerState *poff_rs(int cull, int units, float slope)
+{
+    D3D11_RASTERIZER_DESC rd;
+    int i;
+    for (i = 0; i < s_npoff; i++)
+        if (s_poff[i].cull == cull && s_poff[i].units == units && s_poff[i].slope == slope)
+            return s_poff[i].rs;
+    if (s_npoff == POFF_CACHE) {
+        for (i = 0; i < s_npoff; i++)
+            if (s_poff[i].rs) ID3D11RasterizerState_Release(s_poff[i].rs);
+        s_npoff = 0;
+    }
+    memset(&rd, 0, sizeof rd);
+    rd.FillMode = D3D11_FILL_SOLID;
+    rd.CullMode = !cull ? D3D11_CULL_NONE : ((cull - 1) & 2) ? D3D11_CULL_BACK : D3D11_CULL_FRONT;
+    rd.FrontCounterClockwise = cull && ((cull - 1) & 1) ? TRUE : FALSE;
+    rd.DepthClipEnable = FALSE;
+    rd.ScissorEnable = TRUE;
+    rd.MultisampleEnable = TRUE;
+    rd.DepthBias = units;
+    rd.SlopeScaledDepthBias = slope;
+    if (FAILED(ID3D11Device_CreateRasterizerState(s_dev, &rd, &s_poff[s_npoff].rs)))
+        return NULL;
+    s_poff[s_npoff].cull = cull;
+    s_poff[s_npoff].units = units;
+    s_poff[s_npoff].slope = slope;
+    return s_poff[s_npoff++].rs;
+}
+
+static void zclip_info(float out[4]);
+
+static ID3D11RasterizerState *batch_rs_poff(const Nv2aXBatch *b, ID3D11RasterizerState *plain)
+{
+    static int on = -1;
+    static unsigned poll;
+    static int off_state, noted;
+    uint32_t vs, vb;
+    float scale, bias, k, zi[4];
+    int cull;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_GPU_POLY_OFFSET");
+        on = e && e[0] == '1';              /* test only: off unless =1 (not seen in use; decals unchecked) */
+    }
+    if (!on || !plain || !s_prep_vsh || !(nv2a_backend_reg(0x0384) & 1) || !s_cur || !s_cur->w ||
+        toggle_off("poff_off", &poll, &off_state))
+        return plain;
+    zclip_info(zi);
+    if (zi[3] > 0.5f)                       /* w-buffered: SV_Depth */
+        return plain;
+    vs = nv2a_backend_reg(0x0A78);
+    vb = nv2a_backend_reg(0x0A7C);
+    memcpy(&scale, &vs, 4);
+    memcpy(&bias, &vb, 4);
+    if ((scale == 0.0f && bias == 0.0f) || !(scale > -1e30f && scale < 1e30f) || !(bias > -1e30f && bias < 1e30f))
+        return plain;
+    k = (float)s_cur->pw / (float)s_cur->w;
+    if (noted++ < 4)
+        fprintf(stderr, "[POFF] polygon offset scale %g bias %g on %08X %ux%u (render scale %.2f)\n", scale, bias,
+                s_cur->va, s_cur->w, s_cur->h, k);
+    cull = (!b->cull || !b->state->cull_enable) ? 0
+         : 1 + ((b->state->cull_face != 0x404u ? 1 : 0) << 1 | (b->state->front_face == 0x901u ? 1 : 0));
+    return poff_rs(cull, (int)(bias >= 0 ? bias + 0.5f : bias - 0.5f), scale * k);
+}
+
 static ID3D11RasterizerState *batch_rs(const Nv2aXBatch *b)
 {
     const Nv2aRenderState *rs = b->state;
@@ -7938,6 +8279,7 @@ static int xdraw_prepare_impl(const Nv2aSurface *s, const Nv2aXBatch *b)
     rst = batch_rs(b);
     if (!rst)
         return -1;
+    rst = batch_rs_poff(b, rst);
     rc = b->rc;
     if (!rc) {
         simple_combiner(b, &simple);
@@ -7987,6 +8329,14 @@ static int xdraw_prepare_impl(const Nv2aSurface *s, const Nv2aXBatch *b)
                 memcpy(c.bumpmat[st], r, 16);
                 memcpy(&c.bumplum[st][0], &r[4], 4);
                 memcpy(&c.bumplum[st][1], &r[5], 4);
+                {   /* the bump-env input stage's texture is G8B8, decoded offset-binary (texture_decode.c) */
+                    int in = st <= 1 ? 0 : st == 2 ? (int)((key.other_input >> 16) & 0xF)
+                                                   : (int)((key.other_input >> 20) & 0xF);
+                    uint32_t fmt;
+                    if (in >= st) in = st - 1;
+                    fmt = in >= 0 ? b->tex[in].color : 0;
+                    c.bumplum[st][2] = st > 0 && (fmt == 0x28 || fmt == 0x17) ? 1.0f : 0.0f;
+                }
             }
             {
                 uint32_t e[3] = { nv2a_backend_reg(0x181C), nv2a_backend_reg(0x1820),
@@ -8063,6 +8413,43 @@ static int xdraw_prepare_impl(const Nv2aSurface *s, const Nv2aXBatch *b)
             mip_levels = s_tex_last->orig_levels;
             s_tex_lod_extra = 0;
         }
+        if (rtlog_on() && srv[st] && s_tex_last)    /* which texture the stage really samples (issue #13) */
+            fprintf(stderr, "[RTLOG] g%u stage %u tex %08X %ux%u hires %u pending %u alphakill %u original %d"
+                            " pack %016llx levels %u\n", s_gen, st, s_tex_last->offset, s_tex_last->w, s_tex_last->h,
+                    s_tex_last->hires, s_tex_last->pack_pending,
+                    (nv2a_backend_reg(0x1B0C + st * 0x40) >> 2) & 1u,
+                    s_tex_last->hires ? srv[st] == s_tex_last->orig_srv : 1,
+                    (unsigned long long)s_tex_last->pack_hash, mip_levels);
+#ifdef H2_BUGCAPTURE
+        if (s_capstats && srv[st] && s_tex_last) {
+            const Tex *e = s_tex_last;
+            int akill = (nv2a_backend_reg(0x1B0C + st * 0x40) >> 2) & 1u, state = 0;
+            s_cf.stages++;
+            if (e->hires && srv[st] != e->orig_srv)
+                state = 1, s_cf.hires++;
+            else if (e->hires && akill)
+                state = 4, s_cf.akill++;
+            else if (e->pack_pending)
+                state = 3, s_cf.pending++;
+            else if (e->pack_hash && texpack_known(e->pack_hash, e->w, e->h))
+                state = 2, s_cf.orig++;
+            if (state && e->pack_hash) {           /* alpha-kill stages tracked apart: the same texture is both */
+                static const char *const nm[] = { "", "hires", "original", "loading", "alphakill" };
+                uint64_t key = e->pack_hash ^ ((uint64_t)akill << 63);
+                unsigned slot = (unsigned)(key ^ (key >> 29)) & (CAPTEX_N - 1), n;
+                for (n = 0; n < CAPTEX_N && s_captex_key[slot] && s_captex_key[slot] != key; n++)
+                    slot = (slot + 1) & (CAPTEX_N - 1);
+                if (n < CAPTEX_N) {
+                    if (s_captex_key[slot] && s_captex_state[slot] != state && s_captex_lines++ < 3000)
+                        fprintf(stderr, "[CAPTEX] g%u %016llx %ux%u fmt %02X tex %08X stage %u %s -> %s\n", s_gen,
+                                (unsigned long long)e->pack_hash, e->w, e->h, b->tex[st].color, e->offset, st,
+                                nm[s_captex_state[slot]], nm[state]);
+                    s_captex_key[slot] = key;
+                    s_captex_state[slot] = (uint8_t)state;
+                }
+            }
+        }
+#endif
 #ifdef RECOMP_DEBUG_TOOLS
         dl_stage(st, srv[st] != NULL, s_tex_fail);
 #endif
@@ -8089,9 +8476,53 @@ static int xdraw_prepare_impl(const Nv2aSurface *s, const Nv2aXBatch *b)
         key.tex_valid[st] = 1;
         key.tex_normalized[st] = b->tex_normalized[st];
         key.tex_cube[st] = (uint8_t)cube;
-        if (s_depth_texture && b->tex[st].color == 0x2E) {
+        if ((s_depth_texture || s_tex_depth_view) && b->tex[st].color == 0x2E) {
+            static unsigned lit_poll;
+            static int lit_state;
             key.tex_depth[st] = 1;
             key.shadow_func = nv2a_backend_reg(0x1E6C) & 7;
+            if (s_tex_depth_view && toggle_off("shadowmap_lit", &lit_poll, &lit_state))
+                key.shadow_func = 7;                /* test: compare ALWAYS, everything lit */
+            if (s_tex_depth_view) {                 /* tests: reference depth bias, reversed compare */
+                static unsigned bp[4];
+                static int bs[4];
+                static const int flip[8] = { 0, 4, 2, 6, 1, 5, 3, 7 };
+                float bias = 0.0f;
+                {   /* test: <toggle dir>/shadowmap_bias.txt holds a number (depth units), read about every 256 draws */
+                    static const char *dir;
+                    static int init;
+                    static unsigned fpoll;
+                    static float fbias;
+                    if (!init) { dir = getenv("RECOMP_GPU_TOGGLE_DIR"); init = 1; }
+                    if (dir && (fpoll++ & 255u) == 0) {
+                        char path[512];
+                        FILE *f;
+                        float v = 0.0f;
+                        snprintf(path, sizeof path, "%s/shadowmap_bias.txt", dir);
+                        f = fopen(path, "r");
+                        if (f) { if (fscanf(f, "%f", &v) != 1) v = 0.0f; fclose(f); }
+                        if (v != fbias)
+                            fprintf(stderr, "[SHADOWMAP] test bias %g%c", v, 10);
+                        fbias = v;
+                    }
+                    bias = fbias;
+                }
+                /* A surface the light sees lies exactly at the depth the shadow map stored for it, and a strict
+                 * compare (lit when the stored depth is beyond it) then found it in its own shadow: the doorway of
+                 * the Outskirts' first room stayed dark when its light flashed, where xemu lights the frame, the
+                 * door and the floor (GitHub issue #13). 256 depth steps (1.5e-5 of the range) toward "lit" was
+                 * enough in testing (tested -256 to -4096, all alike; 0 dark). The test file overrides it. */
+                if (bias == 0.0f) {
+                    uint32_t f = key.shadow_func & 7;
+                    bias = (f == 4 || f == 6) ? -256.0f : (f == 1 || f == 3) ? 256.0f : 0.0f;
+                }
+                if (toggle_off("shadowmap_bias1", &bp[0], &bs[0])) bias = -4096.0f;
+                if (toggle_off("shadowmap_bias2", &bp[1], &bs[1])) bias = -65536.0f;
+                if (toggle_off("shadowmap_bias3", &bp[2], &bs[2])) bias = -1048576.0f;
+                c.texinfo[st][2] = bias;
+                if (toggle_off("shadowmap_flip", &bp[3], &bs[3]))
+                    key.shadow_func = (uint32_t)flip[key.shadow_func & 7];
+            }
         }
         else if (b->tex[st].color == 0x2E && shadow_alias_lit()) {
             /* A/B (RECOMP_SHADOW_ALIAS=lit): without a GPU depth alias the
@@ -8876,6 +9307,33 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
         foginfo[1] = (float)b->fog_mode;
         foginfo[2] = b->fog_param[0]; foginfo[3] = b->fog_param[1];
         zclip_info(zinfo);
+#ifdef H2_BUGCAPTURE
+        if (s_capstats) {
+            const Nv2aRenderState *fr = b->xb.state;
+            const Nv2aCombiner *frc = b->xb.rc;
+            uint32_t sig[8];
+            unsigned st;
+            capstats_draw((unsigned)b->nindices);
+            sig[0] = (uint32_t)b->nindices;
+            sig[1] = fr ? (fr->blend_enable | fr->blend_src << 1 | fr->blend_dst << 16) : 0;
+            sig[2] = fr ? fr->color_mask : 0;
+            sig[3] = fr ? (fr->depth_test_enable | fr->depth_func << 1 | fr->depth_write << 16) : 0;
+            for (st = 0; st < 4; st++)
+                sig[4 + st] = b->xb.tex_valid[st] ? b->xb.tex[st].offset : 0;
+            s_fp_list = fp_mix(s_fp_list, sig, 16);
+            s_fp_tex = fp_mix(s_fp_tex, sig + 4, 16);
+            if (frc) {
+                s_fp_col = fp_mix(s_fp_col, frc->factor0, sizeof frc->factor0);
+                s_fp_col = fp_mix(s_fp_col, frc->factor1, sizeof frc->factor1);
+                s_fp_col = fp_mix(s_fp_col, &frc->final_c0, 8);
+            }
+            if (fr)
+                s_fp_col = fp_mix(s_fp_col, &fr->blend_color, 4);
+            s_fp_col = fp_mix(s_fp_col, b->xb.fogc, sizeof b->xb.fogc);
+            s_fp_vk = fp_mix(s_fp_vk, b->consts, 192 * 16);
+            s_fp_vk2 = fp_mix(s_fp_vk2, b->consts, 96 * 16);
+        }
+#endif
         if (rtlog_on() && b->xb.state) {
             /* Render log: each vertex-program draw's depth, stencil and blend state and its textures. */
             const Nv2aRenderState *r = b->xb.state;
@@ -8892,6 +9350,37 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
                     r->stencil_ref, r->blend_enable, r->blend_src, r->blend_dst, r->color_mask,
                     b->xb.clip_plane_mode,
                     tx[0], tx[1], tx[2], tx[3]);
+#ifdef H2_BUGCAPTURE
+            {   /* capture build: the draw's colour constants, and its 192 vertex constants appended to
+                 * data\\rtk-g<frame>.bin (u32 draw number, u32 target, 192 x float4) for frame-to-frame diffs */
+                static uint32_t kf_gen;
+                static unsigned kf_n;
+                static FILE *kf;
+                const Nv2aCombiner *rc = b->xb.rc;
+                if (kf_gen != s_gen) {
+                    char kp[64];
+                    if (kf) fclose(kf);
+                    snprintf(kp, sizeof kp, "data\\rtk-g%u.bin", s_gen);
+                    kf = fopen(kp, "wb");
+                    kf_gen = s_gen;
+                    kf_n = 0;
+                }
+                fprintf(stderr, "[RTLOG] g%u consts n%u f0 %08X %08X f1 %08X %08X fc %08X %08X fog %.4f %.4f %.4f"
+                                " fp %g %g blendc %08X\n", s_gen, kf_n,
+                        rc ? rc->factor0[0] : 0, rc ? rc->factor0[1] : 0, rc ? rc->factor1[0] : 0,
+                        rc ? rc->factor1[1] : 0, rc ? rc->final_c0 : 0, rc ? rc->final_c1 : 0,
+                        b->xb.fogc[0], b->xb.fogc[1], b->xb.fogc[2], b->fog_param[0], b->fog_param[1], r->blend_color);
+                if (kf) {
+                    uint32_t hdr[2];
+                    hdr[0] = kf_n;
+                    hdr[1] = s_cur ? s_cur->va : 0;
+                    fwrite(hdr, 4, 2, kf);
+                    fwrite(b->consts, 4, 192 * 4, kf);
+                    fflush(kf);
+                }
+                kf_n++;
+            }
+#endif
             {   /* RECOMP_RTLOG_STEP=<n>: also save a full-size target before every n-th draw on it
                  * (what the frame looked like up to there; the label is the frame's draw number) */
                 static int step = -1;
@@ -8915,6 +9404,21 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
                 }
             }
         }
+#ifdef H2_BUGCAPTURE
+        {   /* capture build test: while data\vconst_always.txt exists, the constants go up on every draw (a
+             * change the constant-file generation missed would show as a brightness step; issue #13 sun glare) */
+            static unsigned kpoll;
+            static int kforce = -1;
+            if ((kpoll++ & 1023u) == 0) {
+                int now = GetFileAttributesA("data\\vconst_always.txt") != INVALID_FILE_ATTRIBUTES;
+                if (now != kforce)
+                    fprintf(stderr, "[CAPTURE] vertex constants on every draw: %s%c", now ? "on" : "off", 10);
+                kforce = now;
+            }
+            if (kforce)
+                kgen_ok = 0;
+        }
+#endif
         if (s_kvalid && kgen_ok && b->consts_gen == kgen
                 && !memcmp(vsinfo, s_kshadow.vsinfo, sizeof vsinfo)
                 && !memcmp(foginfo, s_kshadow.foginfo, sizeof foginfo)
@@ -9564,6 +10068,11 @@ static void query_drain(void)
         if (hr != S_OK)
             query_error("GetData(occlusion)", hr);
         s_q_total += normalize_query_count(n, s_q_pending_divisor[i]);
+#ifdef H2_BUGCAPTURE
+        if (s_capstats && s_capz_lines++ < 6000)
+            fprintf(stderr, "[CAPZ] g%u query %llu samples / %.3f = %llu\n", s_gen, (unsigned long long)n,
+                    s_q_pending_divisor[i], (unsigned long long)normalize_query_count(n, s_q_pending_divisor[i]));
+#endif
         query_put(s_q_pending[i]);
     }
     s_q_npending = 0;
@@ -9630,6 +10139,10 @@ static void report_write(const Report *r, uint64_t count)
     MemoryBarrier();
     memcpy(at + 12, &done, 4);
     s_rep_written++;
+#ifdef H2_BUGCAPTURE
+    if (s_capstats && s_capz_lines++ < 6000)
+        fprintf(stderr, "[CAPZ] g%u report %08X %u\n", s_gen, r->va, c);
+#endif
 }
 
 static void report_pending(void)
@@ -9757,6 +10270,11 @@ static void d3d_zpass(int op)
             query_begin();
         return;
     }
+#ifdef H2_BUGCAPTURE
+    if (s_capstats && s_capz_lines++ < 6000)
+        fprintf(stderr, "[CAPZ] g%u op %s\n", s_gen, op == NV2A_ZPASS_BEGIN ? "begin" : op == NV2A_ZPASS_END ? "end"
+                : op == NV2A_ZPASS_CLEAR ? "clear" : "clear-value");
+#endif
     if (op == NV2A_ZPASS_BEGIN) {
         query_end();
         query_begin();
@@ -9784,6 +10302,10 @@ static uint32_t d3d_zpass_count(void)
     if (counting)
         query_begin();
     s_q_reads++;
+#ifdef H2_BUGCAPTURE
+    if (s_capstats && s_capz_lines++ < 6000)
+        fprintf(stderr, "[CAPZ] g%u read %llu\n", s_gen, (unsigned long long)s_q_total);
+#endif
     return s_q_total > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)s_q_total;
 }
 
@@ -11033,6 +11555,12 @@ static int d3d_readback_ex(uint32_t color_va, int present)
         publish_shared_present(sf);
     else
         s_shared_ok = 0;                            /* no async readback: the title reads it now */
+#ifdef H2_BUGCAPTURE
+    if (present)
+        capstats_frame();
+    if (present)
+        h2cap_frame();                              /* Delete: the player bug capture's steps, once a flip */
+#endif
 #ifdef RECOMP_DEBUG_TOOLS
     if (present && halo2_screenshot_enabled()) {
         if (!s_shared_ok)
@@ -11689,6 +12217,13 @@ int bruteforce_d3d11_install(void)
     s_vsh_flags = mulzero && strcmp(mulzero, "1") == 0 ? GPU_VSH_MULZERO : 0;
     s_vsh_sync = getenv("RECOMP_GPU_VSH_SYNC") && strcmp(getenv("RECOMP_GPU_VSH_SYNC"), "1") == 0;
     s_zpass_async = !getenv("RECOMP_GPU_ZPASS") || strcmp(getenv("RECOMP_GPU_ZPASS"), "sync") != 0;
+#ifdef H2_BUGCAPTURE
+    /* The capture build (a player's PC: no RECOMP_* switches): data\zpass_sync.txt waits for every visibility
+     * report, to test whether glows flicker because a report is still pending when the game reads it (#13). */
+    if (GetFileAttributesA("data\\zpass_sync.txt") != INVALID_FILE_ATTRIBUTES)
+        s_zpass_async = 0;
+    fprintf(stderr, "[GPU-D3D11] visibility reports: %s\n", s_zpass_async ? "asynchronous" : "synchronous (zpass_sync.txt)");
+#endif
     nv2a_backend_ext_register(&s_backend_ext);
     nv2a_backend_register(&s_backend);
     installed = 1;
@@ -11706,3 +12241,57 @@ int bruteforce_d3d11_install(void)
                         " dirty, scaled and diagnostic frames retain readback\n");
     return 1;
 }
+
+#ifdef H2_BUGCAPTURE
+/* The bug capture's GPU summary (bugcapture.c writes it into info.txt): the adapter and its driver, video
+ * memory budget and use right now, and the texture cache with the hi-res pack's share of it. */
+void h2cap_gpu_info(FILE *f)
+{
+    IDXGIDevice *dxdev = NULL;
+    IDXGIAdapter *ad = NULL;
+    int i, hires = 0, pending = 0, orig = 0, killable = 0;
+    if (!f)
+        return;
+    if (s_dev && SUCCEEDED(ID3D11Device_QueryInterface(s_dev, &IID_IDXGIDevice, (void **)&dxdev)) && dxdev &&
+        SUCCEEDED(IDXGIDevice_GetAdapter(dxdev, &ad)) && ad) {
+        DXGI_ADAPTER_DESC d;
+        LARGE_INTEGER umd;
+        IDXGIAdapter3 *a3 = NULL;
+        char name[256];
+        if (SUCCEEDED(IDXGIAdapter_GetDesc(ad, &d))) {
+            WideCharToMultiByte(CP_UTF8, 0, d.Description, -1, name, sizeof name, NULL, NULL);
+            fprintf(f, "adapter: %s (vendor %04X device %04X)\n", name, d.VendorId, d.DeviceId);
+            fprintf(f, "adapter memory: dedicated %.0f MB, shared %.0f MB\n",
+                    d.DedicatedVideoMemory / 1048576.0, d.SharedSystemMemory / 1048576.0);
+        }
+        if (SUCCEEDED(IDXGIAdapter_CheckInterfaceSupport(ad, &IID_IDXGIDevice, &umd)))
+            fprintf(f, "driver version: %u.%u.%u.%u\n", HIWORD(umd.HighPart), LOWORD(umd.HighPart),
+                    HIWORD(umd.LowPart), LOWORD(umd.LowPart));
+        if (SUCCEEDED(IDXGIAdapter_QueryInterface(ad, &IID_IDXGIAdapter3, (void **)&a3)) && a3) {
+            DXGI_QUERY_VIDEO_MEMORY_INFO mi;
+            if (SUCCEEDED(IDXGIAdapter3_QueryVideoMemoryInfo(a3, 0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mi)))
+                fprintf(f, "video memory (local): budget %.0f MB, in use %.0f MB, reserved %.0f MB\n",
+                        mi.Budget / 1048576.0, mi.CurrentUsage / 1048576.0, mi.CurrentReservation / 1048576.0);
+            if (SUCCEEDED(IDXGIAdapter3_QueryVideoMemoryInfo(a3, 0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mi)))
+                fprintf(f, "video memory (shared): budget %.0f MB, in use %.0f MB\n",
+                        mi.Budget / 1048576.0, mi.CurrentUsage / 1048576.0);
+            IDXGIAdapter3_Release(a3);
+        }
+        IDXGIAdapter_Release(ad);
+    }
+    if (dxdev)
+        IDXGIDevice_Release(dxdev);
+    for (i = 0; i < s_ntex; i++) {
+        hires += s_tex[i].hires != 0;
+        pending += s_tex[i].pack_pending != 0;
+        orig += s_tex[i].hires && s_tex[i].orig_srv != NULL;
+        killable += s_tex[i].hires && s_tex[i].orig_srv == NULL;
+    }
+    fprintf(f, "texture cache: %d entries, %d with a hi-res replacement (%d keep the original, %d do not),"
+               " %d replacements still loading; snapshots %.1f MB; parked %d (%.1f MB)\n",
+            s_ntex, hires, orig, killable, pending, s_tex_snapshot_bytes / 1048576.0, s_npark,
+            s_park_bytes / 1048576.0);
+    fprintf(f, "hi-res pack active: %d\n", texpack_enabled());
+    fprintf(f, "visibility reports: %s\n", s_zpass_async ? "asynchronous" : "synchronous");
+}
+#endif

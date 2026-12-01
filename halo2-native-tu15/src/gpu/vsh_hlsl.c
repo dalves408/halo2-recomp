@@ -176,7 +176,10 @@ static void put_src(Buf *b, const char *var, const uint32_t *ins, int which,
  * draw's texture (d3d11_backend.c, wide_kind_of): 1, a marker over a point
  * of the 3D view, is squeezed about its own centre instead (a quad's two
  * triangles share it), so it stays on its target; 2, a zoom overlay, is
- * squeezed about the screen centre whatever its depth test. */
+ * squeezed about the screen centre whatever its depth test; 3, a box drawn
+ * around a point of the 3D view from stretched line pieces, is left as
+ * drawn (squeezed, each piece would shrink about its own centre and the box
+ * would open at the corners). */
 const char gpu_vsh_gs_hlsl[] =
     "cbuffer V : register(b1) { float4 K[192]; float4 vsinfo; float4 foginfo; float4 zinfo;\n"
     "  float4 wideinfo; float4 viewinfo; };\n"
@@ -186,9 +189,9 @@ const char gpu_vsh_gs_hlsl[] =
     "  [unroll] for (int i = 0; i < 3; i++)\n"
     "    if (any(!isfinite(v[i].p)) || any(!isfinite(v[i].clip))) return;\n"
     "  float w0 = v[0].p.w;\n"
-    "  if (wideinfo.x < 0.999 && wideinfo.z > 1.5) {\n"
+    "  if (wideinfo.x < 0.999 && wideinfo.z > 1.5 && wideinfo.z < 2.5) {\n"
     "    [unroll] for (int j = 0; j < 3; j++) v[j].p.x *= wideinfo.x;\n"
-    "  } else if (wideinfo.x < 0.999 && wideinfo.y > 0.5 && w0 > 0.0 &&\n"
+    "  } else if (wideinfo.x < 0.999 && wideinfo.z < 2.5 && wideinfo.y > 0.5 && w0 > 0.0 &&\n"
     "      abs(v[1].p.w - w0) <= 1e-4 * w0 && abs(v[2].p.w - w0) <= 1e-4 * w0) {\n"
     "    float lo = min(v[0].p.x, min(v[1].p.x, v[2].p.x)) / w0;\n"
     "    float hi = max(v[0].p.x, max(v[1].p.x, v[2].p.x)) / w0;\n"

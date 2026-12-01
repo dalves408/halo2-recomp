@@ -623,6 +623,12 @@ static int budget_left(void)
     return (double)s_budget_spent < 3.0 * s_qpf_ms;
 }
 
+/* 1 when the pack has a file for this texture (loaded or not): the capture build's texture counts. */
+int texpack_known(uint64_t hash, unsigned width, unsigned height)
+{
+    return texpack_enabled() && find_key(hash, width, height) != NULL;
+}
+
 int texpack_lookup(ID3D11Device *dev, uint64_t hash, unsigned width, unsigned height,
                    int cube, ID3D11Texture2D **tex, ID3D11ShaderResourceView **srv,
                    unsigned *levels, unsigned *lod_extra)

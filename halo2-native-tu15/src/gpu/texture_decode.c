@@ -66,7 +66,11 @@ static const char s_decode_hlsl[] =
 "  } else if (format == 0x19u || format == 0x1Fu) {\n"
 "    a = v; r = g = b = 255u;\n"
 "  } else if (format == 0x28u || format == 0x17u) {\n"
-"    r = b = v & 255u; g = a = v >> 8;\n"
+/* G8B8 holds signed bytes (Halo 2's water dudv maps; the stage's SIGNED filter bits): stored offset-binary
+ * (top bit flipped, 0 at 0x80) so filtering, mip blends and anisotropy average them as numbers. Two's complement
+ * filtered as unsigned turned +2/-2 neighbours into 0x80 = -1.0 and the water into noise (issue #13); the
+ * bump-env shader reads them back with sg1 (rc_hlsl.c, bumplum.z). */
+"    r = b = (v & 255u) ^ 128u; g = a = (v >> 8) ^ 128u;\n"
 "  } else if (format == 0x3Fu) {\n"
 "    a = v >> 24; b = (v >> 16) & 255u; g = (v >> 8) & 255u; r = v & 255u;\n"
 "  } else if (format == 0x40u) {\n"

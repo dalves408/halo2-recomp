@@ -117,7 +117,10 @@ static void put_texmode(Buf *b, const GpuRcKey *k, int st, uint32_t mode)
     }
     switch (mode) {
     case 6: case 7:                 /* BUMPENVMAP, BUMPENVMAP_LUM */
-        put(b, "  { float2 ds = float2(sg3(T[%d].b), sg3(T[%d].g));\n", in, in);
+        /* bumplum.z = 1: the input is a G8B8 texture, stored offset-binary so it filters as numbers
+         * (texture_decode.c); otherwise its bytes are two's complement, as the NV2A reads them */
+        put(b, "  { float2 ds = bumplum[%d].z > 0.5 ? float2(sg1(T[%d].b), sg1(T[%d].g))"
+               " : float2(sg3(T[%d].b), sg3(T[%d].g));\n", st, in, in, in, in);
         put(b, "    ds = float2(bumpmat[%d].x * ds.x + bumpmat[%d].z * ds.y,"
                " bumpmat[%d].y * ds.x + bumpmat[%d].w * ds.y);\n", st, st, st, st);
         put(b, "    float2 bev = tc[%d].xy + ds;\n", st);
@@ -327,7 +330,7 @@ size_t gpu_rc_hlsl(const GpuRcKey *k, char *out, size_t cap)
             if (k->tex_depth[st]) {
                 put(&b, "    float d = t%d.Sample(s%d, uv).r * 16777215.0;\n", st, st);
                 if (mode == 2)
-                    put(&b, "    float z = clamp(tc[%d].z / q, 0.0, 16777215.0);\n", st);
+                    put(&b, "    float z = clamp(tc[%d].z / q + texinfo[%d].z, 0.0, 16777215.0);\n", st, st);
                 else
                     put(&b, "    float z = 0.0;\n");
                 put(&b, "    T[%d] = shadow_compare(d, z, %uu).xxxx; }\n",
