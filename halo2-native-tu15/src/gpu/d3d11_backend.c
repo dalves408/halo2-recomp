@@ -8827,6 +8827,27 @@ static void vsh_conv_key(const Nv2aXVsBatch *b, uint8_t conv[16])
     }
 }
 
+/* Water in widescreen. Halo 2 draws open water as one camera-aligned grid (8064 indices; position =
+ * vertex * c[170] + c[171], placed by c[50..52] at the camera along its heading -- local x is ahead, y sideways),
+ * laid out for the game's 4:3 view. With the wider 3D view (g_h2_wide_fov, settings.c) the grid ended before
+ * the screen's sides toward the horizon, and the flat base colour drawn under it showed as curved grey-blue
+ * bands at both edges. The grid's sideways scale is widened by the same factor (0 = unchanged; it rides in
+ * the unused wideinfo.w so the constant cache sees it). RECOMP_H2_WATER_WIDEN=<factor> overrides it (1 = off). */
+extern float g_h2_wide_fov;
+static float water_widen(uint64_t prog)
+{
+    static float forced = -1.0f;
+    float f;
+    if (forced < 0.0f) {
+        const char *e = getenv("RECOMP_H2_WATER_WIDEN");
+        forced = e && *e ? (float)atof(e) : 0.0f;
+    }
+    if (prog != 0x43036EC997B917D0ull)
+        return 0.0f;
+    f = forced > 0.0f ? forced : g_h2_wide_fov;
+    return f > 1.0001f ? f : 0.0f;
+}
+
 /* The ready shader for a batch's program and input formats, or NULL while it
  * compiles (the executor then transforms the batch on the CPU). */
 static Vsh *get_vsh(const Nv2aXVsBatch *b)
@@ -9296,7 +9317,7 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
                       ? 1.0f : 0.0f;
         wideinfo[2] = s_ui_squeeze < 0.999f && s_cur && s_cur->w == 640 && s_cur->h == 480
                       ? (float)s_draw_wide_kind : 0.0f;
-        wideinfo[3] = 0.0f;
+        wideinfo[3] = water_widen(v->hash);
         viewinfo[0] = s_cur ? (float)s_cur->pw : 0.0f;
         viewinfo[1] = s_cur ? (float)s_cur->ph : 0.0f;
         viewinfo[2] = zeta_max();
@@ -9428,6 +9449,8 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
             s_st.kskip++;
         } else {
             memcpy(k.k, b->consts, sizeof k.k);
+            if (wideinfo[3] != 0.0f)            /* the water grid's sideways scale (see water_widen) */
+                k.k[170][1] *= wideinfo[3];
             memcpy(k.vsinfo, vsinfo, sizeof vsinfo);
             memcpy(k.foginfo, foginfo, sizeof foginfo);
             memcpy(k.zinfo, zinfo, sizeof zinfo);
