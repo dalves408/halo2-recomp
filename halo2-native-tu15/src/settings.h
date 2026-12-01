@@ -24,6 +24,8 @@ typedef struct Halo2Settings {
                            * default off (the game's own, about 5 degrees below the middle); live */
     int language;         /* h2_lang.h's H2_LANG_*: the game's text (the console language it reads at start: next start)
                            * and the F1 menu's and Config.exe's (at once); settings.ini [display] language=en|ja|de|... */
+    int xlinkkai;         /* 0/1: System Link also through XLink Kai when it runs on this PC (the toolkit's DDS client,
+                           * nvnet_link.c); default on; live; settings.ini [network] xlinkkai */
 } Halo2Settings;
 
 /* The frame rate the game targets now (main.c): 60 or 30. With the Auto

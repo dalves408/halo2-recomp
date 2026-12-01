@@ -1,6 +1,9 @@
 #include "h2_layout.h"
 #include "settings.h"
 #include "h2_lang.h"
+#include "version.h"
+
+extern void nvlink_kai_enable(int on);   /* the toolkit's XLink Kai client (nvnet_link.c) */
 
 #include <shlobj.h>
 #include <stdio.h>
@@ -76,6 +79,7 @@ void halo2_settings_defaults(Halo2Settings *s)
     s->fov = 70;               /* the game's own */
     s->center_crosshair = 0;   /* the game's own */
     s->language = H2_LANG_EN;
+    s->xlinkkai = 1;           /* used only while XLink Kai runs on this PC */
 }
 
 static int clamp_sens(int v) { return v < 10 ? 10 : (v > 500 ? 500 : v); }
@@ -161,6 +165,7 @@ int halo2_settings_load(Halo2Settings *s)
     if (s->frame_rate < 0 || s->frame_rate > 2) s->frame_rate = 0;
     s->smooth_motion = cfg_get("smooth_motion", 1, path) != 0;
     s->syslink_consoles = (int)GetPrivateProfileIntA("network", "syslink_consoles", 0, path) != 0;
+    s->xlinkkai = (int)GetPrivateProfileIntA("network", "xlinkkai", 1, path) != 0;
     s->fov = clamp_fov(cfg_get("fov", 70, path));
     s->center_crosshair = cfg_get("center_crosshair", 0, path) != 0;
     s->language = h2_lang_load(path);
@@ -204,6 +209,7 @@ int halo2_settings_save(const Halo2Settings *s)
     cfg_put("center_crosshair", s->center_crosshair ? 1 : 0, path);
     h2_lang_save(path, s->language);
     cfg_put_in("network", "syslink_consoles", s->syslink_consoles ? 1 : 0, path);
+    cfg_put_in("network", "xlinkkai", s->xlinkkai ? 1 : 0, path);
     cfg_put_in("input", "mouse_aim", s->mouse_aim ? 1 : 0, path);
     cfg_put_in("input", "mouse_sens", clamp_sens(s->mouse_sens), path);
     cfg_put_in("input", "mouse_invert", s->mouse_invert ? 1 : 0, path);
@@ -376,6 +382,10 @@ static void boot_env(const Halo2Settings *s)
     /* System Link with Xbox consoles and xemu: the kernel then takes the LAN key from the verified
      * identity's title keys (kernel_bridge.c); without that file the key stays the shared one. */
     env_if_unset("RECOMP_XBOX_TITLE_LAN_KEY", s->syslink_consoles ? "1" : "0");
+    /* XLink Kai (the toolkit's DDS client): looked for on this PC while the setting is on; F1 switches it live
+     * (nvlink_kai_enable). The app name and version show in XLink Kai's Metrics. */
+    env_if_unset("RECOMP_NET_KAI", s->xlinkkai ? "1" : "0");
+    env_if_unset("RECOMP_NET_KAI_APP", "Halo 2 Recomp;" H2N_VERSION);
     env_if_unset("RECOMP_GPU_FXAA", "0");       /* FXAA and MSAA: test switches only */
     env_if_unset("RECOMP_GPU_MSAA", "1");
     /* Aniso only works on mip chains. */
@@ -408,12 +418,13 @@ void halo2_settings_boot(void)
     s_loaded = 1;
     fprintf(stderr,
             "[SETTINGS] display scale=%s fullscreen=%d vsync=%d aniso=%d aa=%s hires_textures=%d"
-            " frame_rate=%s smooth_motion=%d fov=%d center_crosshair=%d; mouse aim=%d sens=%d%% invert=%d; system link %s\n",
+            " frame_rate=%s smooth_motion=%d fov=%d center_crosshair=%d; mouse aim=%d sens=%d%% invert=%d; system link %s"
+            " xlinkkai=%d\n",
             halo2_scale_name(s_cur.resolution_scale), s_cur.fullscreen, s_cur.vsync,
             s_cur.anisotropy, s_cur.aa ? "smaa" : "off", s_cur.hires_textures,
             s_cur.frame_rate == 1 ? "60" : s_cur.frame_rate == 2 ? "30" : "auto", s_cur.smooth_motion,
             s_cur.fov, s_cur.center_crosshair, s_cur.mouse_aim, s_cur.mouse_sens, s_cur.mouse_invert,
-            s_cur.syslink_consoles ? "consoles" : "recomp");
+            s_cur.syslink_consoles ? "consoles" : "recomp", s_cur.xlinkkai);
 }
 
 const Halo2Settings *halo2_settings_get(void)
@@ -492,6 +503,7 @@ int halo2_settings_apply(const Halo2Settings *s, int save)
     t.fov = clamp_fov(t.fov);
     t.center_crosshair = t.center_crosshair ? 1 : 0;
     if (t.language < 0 || t.language >= H2_LANG_COUNT) t.language = H2_LANG_EN;
+    t.xlinkkai = t.xlinkkai ? 1 : 0;
     pending_init();
     EnterCriticalSection(&s_pending_lock);
     s_cur = t;
@@ -502,6 +514,7 @@ int halo2_settings_apply(const Halo2Settings *s, int save)
     h2_mouse_apply();                    /* mouse settings take effect at once */
     h2_interp_set_enabled(t.smooth_motion);   /* smooth motion: from the next frame */
     view_settings(&t);                        /* field of view: from the next frame */
+    nvlink_kai_enable(t.xlinkkai);            /* XLink Kai: connect or leave at once */
     if (save) {
         int ok = halo2_settings_save(&s_cur);
         h2_diag_video("changed in the F1 menu");

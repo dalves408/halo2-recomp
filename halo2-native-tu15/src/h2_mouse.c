@@ -54,6 +54,7 @@ extern void mkb_set_aim(double sens, int invert_y);
 extern void xbox_InputSetMouseKeys(int on);
 extern int  xbox_FramebufferKeyDown(int vk);
 extern int  nat_live_match_recent(unsigned ms);
+extern int  nvlink_kai_playing(unsigned ms);   /* kernel/nvnet_link.h */
 
 #define TURN_FROM_CONTROL_UPDATE 0x00189BF3u    /* return address of the look-stick call */
 /* One count turns 0.066 degrees at 100% (Half-Life's 0.022 x 3, as
@@ -79,23 +80,35 @@ static int in_play(void) { return GetTickCount() - (DWORD)s_play_tick < 300; }
 static void refresh(void)
 {
     int live_match = nat_live_match_recent(10000);
-    int live = s_live_menu || live_match;
+    /* A System Link game over XLink Kai can have Xboxes and xemu in it too, so it gets Xbox Live's rules:
+     * the 4:3 view (no widescreen, no field of view setting) and no mouse aim, from the first frame a Kai
+     * player sends to this console until 10 s after the last. */
+    int kai_game = nvlink_kai_playing(10000);
+    int live = s_live_menu || live_match || kai_game;
     /* Xbox Live is played with the 4:3 view, stretched (settings.c): from the
      * main menu's XBOX LIVE choice (its Quickmatch / Optimatch screen, parties
      * and matches) until Campaign, Split Screen or System Link is chosen --
      * signed in, those stay wide. A match's own traffic (nvnet_nat.c: 5 busy
      * seconds, not in the minute after sign-in) is the backstop, for a match
      * joined without that menu (an invite); 10 s after it stops, wide again. */
-    halo2_widescreen_live(s_live_menu || live_match);
+    halo2_widescreen_live(live);
+    {   /* say once when a Kai game starts and ends */
+        static int was_kai;
+        if (kai_game != was_kai)
+            fprintf(stderr, "[H2-MOUSE] XLink Kai game %s\n", kai_game
+                    ? "started: Xbox Live rules (4:3 view, game field of view, no mouse aim)"
+                    : "over: settings apply again");
+        was_kai = kai_game;
+    }
     /* The F1 menu and the quit prompt take the pointer for clicking (overlay.c). */
     int active = s_on && !live && !halo2_overlay_active();
     static int was_live;                         /* the mouse is off because of Xbox Live */
     if (InterlockedExchange(&s_active, active) != active) {
         mkb_set_enabled(active);                 /* off: the pointer is given back */
         if (s_on && live && !was_live)
-            fprintf(stderr, "[H2-MOUSE] mouse aim off in Xbox Live (controller only there)\n");
+            fprintf(stderr, "[H2-MOUSE] mouse aim off in Xbox Live or an XLink Kai game (controller only there)\n");
         else if (active && was_live)
-            fprintf(stderr, "[H2-MOUSE] mouse aim back on (left Xbox Live)\n");
+            fprintf(stderr, "[H2-MOUSE] mouse aim back on (left Xbox Live / the XLink Kai game)\n");
     }
     was_live = s_on && live;
     xbox_InputSetMouseKeys(active && in_play());

@@ -41,7 +41,10 @@ extern volatile int g_audio_muted;
 extern int hitz_PadPeek(DWORD port, WORD *buttons, BYTE *lt, BYTE *rt,
                         SHORT *lx, SHORT *ly, SHORT *rx, SHORT *ry);
 
-enum { IT_SCALE, IT_FS, IT_VSYNC, IT_FPS, IT_SMOOTH, IT_FOV, IT_CROSS, IT_ANISO, IT_AA, IT_WIDE, IT_HIRES, IT_SYSLINK, IT_LANG, IT_CLOSE, IT_QUIT, IT_COUNT };
+enum { IT_SCALE, IT_FS, IT_VSYNC, IT_FPS, IT_SMOOTH, IT_FOV, IT_CROSS, IT_ANISO, IT_AA, IT_WIDE, IT_HIRES, IT_SYSLINK, IT_LANG, IT_KAI, IT_CLOSE, IT_QUIT, IT_COUNT };
+
+/* xboxrecomp-toolkit nvnet_link.c: the XLink Kai client's state (0 off, 1 waiting for the engine, 2 connected). */
+int nvlink_kai_status(char *arena, int n);
 
 /* xboxrecomp-toolkit console_id.c: an EEPROM and hard-drive key verified against the console's BIOS. */
 int xbox_ConsoleIdentityVerified(void);
@@ -70,7 +73,7 @@ static void extras_page_shown(void);
 static const char *const ITEM_NAME[IT_COUNT] = {
     "Render scale", "Fullscreen", "VSync", "Frame rate", "Smooth motion", "Field of view", "Centered crosshair", "Anisotropic filter", "Anti-aliasing",
     "Widescreen (at next start)", "Hi-res textures", "System Link (at next start)", "Language (at next start)",
-    "Close menu", "Quit game"
+    "XLink Kai", "Close menu", "Quit game"
 };
 static const char *const TABS[3] = { "VIDEO", "CONTROLS", "EXTRAS" };
 static const char *const M_LABEL[UI_MOUSE_ROWS] = { "Mouse aim (off in Xbox Live)", "Sensitivity", "Invert" };
@@ -535,6 +538,10 @@ static void item_text(int item, char *out, size_t n)
     case IT_HIRES: snprintf(out, n, "%s", !hires_installed() ? "Not installed" : OFFON[s_edit.hires_textures ? 1 : 0]); break;
     case IT_SYSLINK: snprintf(out, n, "%s", s_edit.syslink_consoles ? "Xbox and xemu" : "Recomp players"); break;
     case IT_LANG: snprintf(out, n, "%s", h2_lang_name[clamp_to(s_edit.language, 0, H2_LANG_COUNT - 1)]); break;
+    case IT_KAI:
+        snprintf(out, n, "%s", !s_edit.xlinkkai ? "Off"
+                             : nvlink_kai_status(NULL, 0) == 2 ? "On: connected" : "On: not running");
+        break;
     case IT_CLOSE: snprintf(out, n, "F1 / Esc"); break;
     case IT_QUIT: snprintf(out, n, "%s", s_set_armed ? "Press again" : "Exit to Windows"); break;
     default: out[0] = 0; break;
@@ -599,6 +606,7 @@ static void nudge(int item, int dir)
         s_edit.language = (clamp_to(s_edit.language, 0, H2_LANG_COUNT - 1) + dir + H2_LANG_COUNT) % H2_LANG_COUNT;
         h2_tr_set(s_edit.language);
         break;
+    case IT_KAI: s_edit.xlinkkai = !s_edit.xlinkkai; break;   /* live: connects or leaves at once */
     default: return;
     }
     halo2_settings_apply(&s_edit, 1);
@@ -665,11 +673,11 @@ static void draw_settings(HDC hdc, int w, int h)
     int bw, bh, x, y, i;
     const char *hint;
 
-    if ((float)h / (754.0f + (syslink_shown() ? 38.0f : 0.0f)) < sc)
-        sc = (float)h / (754.0f + (syslink_shown() ? 38.0f : 0.0f));
+    if ((float)h / (792.0f + (syslink_shown() ? 38.0f : 0.0f)) < sc)
+        sc = (float)h / (792.0f + (syslink_shown() ? 38.0f : 0.0f));
     ui_fonts_make(&f, sc);
     bw = ui_px(&f, 960);
-    bh = ui_px(&f, 754 + (syslink_shown() ? 38 : 0));   /* + the Language row (was 716) */   /* + the Field of view and Centered crosshair rows */   /* one Anti-aliasing row in place of FXAA and MSAA (was 680); System Link row */
+    bh = ui_px(&f, 792 + (syslink_shown() ? 38 : 0));   /* + the XLink Kai row (was 754) */   /* + the Language row (was 716) */   /* + the Field of view and Centered crosshair rows */   /* one Anti-aliasing row in place of FXAA and MSAA (was 680); System Link row */
     x = (w - bw) / 2;
     y = (h - bh) / 2;
     SetRect(&all, 0, 0, w, h);

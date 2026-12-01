@@ -241,6 +241,7 @@ monitor's shape), 16:9 or 16:10. It takes effect at the next start.
   in the main menu, and back to full widescreen with Campaign, Split Screen or System Link.
   An Xbox Live match's traffic also switches it, for games joined from an invite (not in
   the first minute after sign-in, whose traffic to Insignia looks like a match).
+- **A System Link game over XLink Kai is played the same way** (see XLink Kai below).
 - `RECOMP_VIDEO_WIDESCREEN=0` forces 4:3 everywhere.
 
 ## Xbox Live (Insignia)
@@ -297,6 +298,35 @@ It is written only during System Link co-op. If co-op fails, open an issue with 
 problem** in `config.exe` and attach the `coop-*.log` and the game log (`halo2-*.log`) from
 **both** PCs, with roughly when it happened. To turn co-op off, set `systemlink_coop=0`
 under `[network]` in `data\settings.ini`.
+
+## System Link over the internet (XLink Kai)
+
+[XLink Kai](https://www.teamxlink.co.uk/) joins System Link players over the internet. The
+game talks to it directly through XLink Kai's emulator connection (DDS), so no network
+setup is needed:
+
+1. Install XLink Kai from [teamxlink.co.uk/download](https://www.teamxlink.co.uk/download)
+   (its installer adds WinPcap too) and sign in with your XLink Kai account.
+2. In XLink Kai, open **Game Arenas** and join the **Halo 2** arena (under Xbox). Everyone
+   who wants to play together joins the same arena.
+3. Start the game and choose **System Link**. Host or join as on a LAN.
+
+The **XLink Kai** row in F1 (VIDEO) shows **On: connected** while the game is linked to
+XLink Kai, and switches it off and on at once; `config.exe` and RecompLauncher have the same
+setting (`xlinkkai` under `[network]` in `data\settings.ini`, on by default). It does
+nothing while XLink Kai is not running. Friends on the same network who both use XLink Kai
+still see each other once.
+
+A game over XLink Kai can have Xbox consoles and xemu in it, so it is played by Xbox Live's
+rules: the 4:3 view stretched across the screen (no wider view), the game's own field of
+view (the FOV setting waits), and no mouse aim (controller or keyboard). They apply while
+XLink Kai shows **On: connected** and another XLink Kai player is in your game or lobby,
+and lift 10 seconds after that ends.
+
+Tested between two PCs running this recomp. Playing with Xbox consoles or xemu through
+XLink Kai is untested: they need the **Xbox and xemu** System Link setting (which needs a
+verified console identity) and Halo 2 at title update 1.5, like this recomp. Campaign co-op
+works only between PCs running this recomp, and has not been tried over XLink Kai yet.
 
 ## Hi-res textures
 

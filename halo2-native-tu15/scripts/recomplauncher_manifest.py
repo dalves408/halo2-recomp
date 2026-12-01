@@ -68,6 +68,9 @@ def manifest():
                  ('Italiano', 'it'), ('한국어', 'ko'), ('繁體中文', 'zh')], 'en',
                 "The game's text (from the disc, in all eight languages) and the F1 menu's. Takes effect at the next "
                 'start.'),
+        setting('xlinkkai', 'XLink Kai', 'network/xlinkkai', toggle, 1,
+                'System Link over the internet through XLink Kai: used only while XLink Kai runs on this PC. '
+                'Join the Halo 2 arena in XLink Kai, then System Link in the game.'),
         setting('mouse-aim', 'Mouse aim', 'input/mouse_aim', toggle, 0,
                 'The mouse turns the player. Off in Xbox Live (controller only there).'),
         setting('mouse-sens', 'Mouse sensitivity', 'input/mouse_sens',

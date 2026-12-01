@@ -29,6 +29,21 @@
  * RECOMP_NET_XEMU=<host>:<port> (xemu's bind address; xemu's remote address
  * is this PC's, port RECOMP_NET_PORT) frames also go there without the tag,
  * and untagged datagrams from exactly that address are taken as frames.
+ *
+ * XLink Kai: its DDS protocol (teamxlink.co.uk/wiki/DDS_Protocol; Dolphin's
+ * XLINK_KAI_BBA.cpp is the working reference) carries the same frames to the
+ * XLink Kai engine on this PC, which tunnels them to the other players in the
+ * arena. Text messages on a second socket, to UDP port 34523:
+ * "connect;<id>;<app>;<version>;0;" until "connected;" comes back (retried every
+ * 3 s, so XLink Kai can be started after the game), then "e;e;" + frame both
+ * ways, "keepalive;" answered, "disconnect;<id>;" at exit. Silence for 90 s
+ * (the engine sends a keepalive every 30 s) means it went away: reconnect.
+ * RECOMP_NET_KAI: unset or 1 = 127.0.0.1:34523, 0 = off, host:port = an engine
+ * on another PC ("Allow Remote DDS Connections" there); nvlink_kai_enable()
+ * turns it on and off while running. A player heard on the LAN path in the last
+ * 5 s is not taken again from XLink Kai (friends on one LAN who also run XLink
+ * Kai would otherwise get every frame twice). Only the state and the arena are
+ * logged, never names or addresses.
  */
 #if defined(_WIN32)
 #include <winsock2.h>
@@ -53,6 +68,23 @@ static unsigned short s_port = 30740;
 static DWORD s_last_scan;
 static struct sockaddr_in s_xemu;      /* RECOMP_NET_XEMU; sin_port 0: none */
 static int s_last_xemu;                /* the last frame returned came from it */
+
+/* XLink Kai (DDS). s_kai_state: NVLINK_KAI_OFF / _WAITING / _CONNECTED. */
+#define KAI_DEFAULT_PORT 34523
+#define KAI_RETRY_MS 3000
+#define KAI_SILENT_MS 90000
+#define LAN_FRESH_MS 5000
+static SOCKET s_kai = INVALID_SOCKET;
+static struct sockaddr_in s_kai_to;
+static volatile LONG s_kai_want;       /* the setting: try to connect */
+static volatile LONG s_kai_state;
+static DWORD s_kai_sent_connect, s_kai_heard;
+static volatile DWORD s_kai_play;       /* last frame a Kai player sent to this console (unicast) */
+static char s_kai_id[32];
+static char s_kai_arena[128];
+static CRITICAL_SECTION s_kai_lock;    /* s_kai_arena */
+/* Players heard on the LAN path lately (source MAC, tick). */
+static struct { uint8_t mac[6]; DWORD at; } s_lan_seen[32];
 
 /* Tailscale peers (network byte order), written by ts_thread, read by scan_dests. */
 static CRITICAL_SECTION s_ts_lock;
@@ -348,6 +380,196 @@ static void scan_dests(void)
     s_last_scan = GetTickCount();
 }
 
+/* ---- XLink Kai (DDS) ------------------------------------------------------ */
+
+static void kai_send_text(const char *s)
+{
+    if (s_kai != INVALID_SOCKET)
+        sendto(s_kai, s, (int)strlen(s), 0, (const struct sockaddr *)&s_kai_to, sizeof s_kai_to);
+}
+
+static void kai_set_state(LONG st, const char *why)
+{
+    if (InterlockedExchange(&s_kai_state, st) == st)
+        return;
+    if (st != NVLINK_KAI_CONNECTED) {
+        EnterCriticalSection(&s_kai_lock);
+        s_kai_arena[0] = 0;
+        LeaveCriticalSection(&s_kai_lock);
+    }
+    fprintf(stderr, "  [NVNET] XLink Kai: %s\n", why);
+}
+
+/* "connect;" while not connected (every KAI_RETRY_MS), and the silence check. */
+static void kai_tick(void)
+{
+    DWORD now = GetTickCount();
+    if (s_kai == INVALID_SOCKET || !s_kai_want)
+        return;
+    if (s_kai_state == NVLINK_KAI_CONNECTED && now - s_kai_heard > KAI_SILENT_MS)
+        kai_set_state(NVLINK_KAI_WAITING, "no word from the engine for 90 s; reconnecting");
+    if (s_kai_state != NVLINK_KAI_CONNECTED && now - s_kai_sent_connect >= KAI_RETRY_MS) {
+        char msg[256];
+        const char *app = getenv("RECOMP_NET_KAI_APP");      /* "<name>;<version>" from the title */
+        if (!app || !*app || strlen(app) > 120)
+            app = "Xbox recomp;0";
+        snprintf(msg, sizeof msg, "connect;%s;%s;0;", s_kai_id, app);
+        kai_send_text(msg);
+        s_kai_sent_connect = now;
+    }
+}
+
+static void kai_open(void)
+{
+    const char *e = getenv("RECOMP_NET_KAI");
+    char host[256] = "127.0.0.1", *colon;
+    unsigned short port = KAI_DEFAULT_PORT;
+    struct addrinfo hints, *res = NULL;
+    struct sockaddr_in me;
+
+    int want = !(e && strcmp(e, "0") == 0);
+
+    InitializeCriticalSection(&s_kai_lock);
+    s_kai_state = NVLINK_KAI_OFF;
+    if (e && *e && strcmp(e, "1") != 0 && strcmp(e, "0") != 0) {
+        strncpy(host, e, sizeof host - 1); host[sizeof host - 1] = 0;
+        colon = strrchr(host, ':');
+        if (colon) { *colon = 0; if (atoi(colon + 1) > 0 && atoi(colon + 1) < 65536) port = (unsigned short)atoi(colon + 1); }
+    }
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_INET; hints.ai_socktype = SOCK_DGRAM;
+    if (getaddrinfo(host, NULL, &hints, &res) != 0 || !res) {
+        fprintf(stderr, "  [NVNET] XLink Kai: the engine's address in RECOMP_NET_KAI is not valid; off\n");
+        return;
+    }
+    memset(&s_kai_to, 0, sizeof s_kai_to);
+    s_kai_to.sin_family = AF_INET;
+    s_kai_to.sin_addr = ((struct sockaddr_in *)res->ai_addr)->sin_addr;
+    s_kai_to.sin_port = htons(port);
+    freeaddrinfo(res);
+    s_kai = WSASocketW(AF_INET, SOCK_DGRAM, IPPROTO_UDP, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
+    if (s_kai == INVALID_SOCKET)
+        return;
+    {
+        BOOL off = FALSE;
+        DWORD got = 0;
+        WSAIoctl(s_kai, _WSAIOW(IOC_VENDOR, 12) /* SIO_UDP_CONNRESET */, &off, sizeof off, NULL, 0, &got, NULL, NULL);
+    }
+    memset(&me, 0, sizeof me);
+    me.sin_family = AF_INET;
+    me.sin_addr.s_addr = htonl(INADDR_ANY);    /* any port: the engine answers where "connect" came from */
+    if (bind(s_kai, (struct sockaddr *)&me, sizeof me) != 0) {
+        closesocket(s_kai); s_kai = INVALID_SOCKET;
+        return;
+    }
+    snprintf(s_kai_id, sizeof s_kai_id, "xboxrecomp%lu", (unsigned long)GetCurrentProcessId());
+    atexit(nvlink_close);                       /* "disconnect;" so the engine drops us at once */
+    if (!want) {                                /* the socket stays: the setting can turn it on while running */
+        fprintf(stderr, "  [NVNET] XLink Kai: off (setting)\n");
+        return;
+    }
+    s_kai_want = 1;
+    s_kai_state = NVLINK_KAI_WAITING;
+    s_kai_sent_connect = GetTickCount() - KAI_RETRY_MS;
+    fprintf(stderr, "  [NVNET] XLink Kai: looking for the engine%s\n", strcmp(host, "127.0.0.1") ? " on another PC" : " on this PC");
+    kai_tick();
+}
+
+void nvlink_kai_enable(int on)
+{
+    if (s_kai == INVALID_SOCKET)
+        return;                                 /* off at start (RECOMP_NET_KAI=0): the next start */
+    if (on && !s_kai_want) {
+        s_kai_want = 1;
+        kai_set_state(NVLINK_KAI_WAITING, "on (setting); looking for the engine");
+        s_kai_sent_connect = GetTickCount() - KAI_RETRY_MS;
+        kai_tick();
+    } else if (!on && s_kai_want) {
+        char msg[64];
+        s_kai_want = 0;
+        snprintf(msg, sizeof msg, "disconnect;%s;", s_kai_id);
+        kai_send_text(msg);
+        kai_set_state(NVLINK_KAI_OFF, "off (setting)");
+    }
+}
+
+int nvlink_kai_playing(unsigned ms)
+{
+    DWORD t = s_kai_play;
+    /* only while XLink Kai is on and connected now (F1 "On: connected"), and a Kai player is sending to us */
+    return s_kai_want && s_kai_state == NVLINK_KAI_CONNECTED && t && GetTickCount() - t < ms;
+}
+
+int nvlink_kai_status(char *arena, int n)
+{
+    if (arena && n > 0) {
+        arena[0] = 0;
+        if (s_kai != INVALID_SOCKET) {
+            EnterCriticalSection(&s_kai_lock);
+            snprintf(arena, (size_t)n, "%s", s_kai_arena);
+            LeaveCriticalSection(&s_kai_lock);
+        }
+    }
+    return s_kai == INVALID_SOCKET ? NVLINK_KAI_OFF : (int)s_kai_state;
+}
+
+void nvlink_close(void)
+{
+    if (s_kai != INVALID_SOCKET && s_kai_want && s_kai_state == NVLINK_KAI_CONNECTED) {
+        char msg[64];
+        snprintf(msg, sizeof msg, "disconnect;%s;", s_kai_id);
+        kai_send_text(msg);
+    }
+}
+
+/* A text message from the engine (not a frame). */
+static void kai_text(const char *buf, int n)
+{
+    char m[256];
+    if (n <= 0) return;
+    if (n > (int)sizeof m - 1) n = (int)sizeof m - 1;
+    memcpy(m, buf, (size_t)n); m[n] = 0;
+    if (!strncmp(m, "connected;", 10)) {
+        kai_set_state(NVLINK_KAI_CONNECTED, "connected");
+    } else if (!strncmp(m, "keepalive;", 10)) {
+        kai_send_text("keepalive;");
+    } else if (!strncmp(m, "disconnected;", 13)) {
+        kai_set_state(NVLINK_KAI_WAITING, "the engine closed the connection; reconnecting");
+        s_kai_sent_connect = GetTickCount();
+    } else if (!strncmp(m, "arena;", 6)) {
+        char *end = strchr(m + 6, ';');
+        if (end) *end = 0;
+        EnterCriticalSection(&s_kai_lock);
+        if (strcmp(s_kai_arena, m + 6) != 0) {
+            snprintf(s_kai_arena, sizeof s_kai_arena, "%s", m + 6);
+            fprintf(stderr, "  [NVNET] XLink Kai arena: %s\n", s_kai_arena[0] ? s_kai_arena : "(none)");
+        }
+        LeaveCriticalSection(&s_kai_lock);
+    }
+}
+
+static void lan_seen(const uint8_t *src)
+{
+    DWORD now = GetTickCount();
+    int i, old = 0;
+    for (i = 0; i < (int)(sizeof s_lan_seen / sizeof s_lan_seen[0]); i++) {
+        if (!memcmp(s_lan_seen[i].mac, src, 6)) { s_lan_seen[i].at = now; return; }
+        if (now - s_lan_seen[i].at > now - s_lan_seen[old].at) old = i;
+    }
+    memcpy(s_lan_seen[old].mac, src, 6);
+    s_lan_seen[old].at = now;
+}
+
+static int lan_fresh(const uint8_t *src)
+{
+    DWORD now = GetTickCount();
+    int i;
+    for (i = 0; i < (int)(sizeof s_lan_seen / sizeof s_lan_seen[0]); i++)
+        if (!memcmp(s_lan_seen[i].mac, src, 6) && s_lan_seen[i].at && now - s_lan_seen[i].at < LAN_FRESH_MS)
+            return 1;
+    return 0;
+}
+
 int nvlink_open(const uint8_t mac[6])
 {
     WSADATA wd;
@@ -426,6 +648,7 @@ int nvlink_open(const uint8_t mac[6])
     fprintf(stderr, "\n");
     if (s_ts_allowed)
         fprintf(stderr, "  [NVNET] Tailscale: %s\n", s_ts_up ? "connected, looking for peers" : "not connected, LAN only");
+    kai_open();
     return 0;
 }
 
@@ -443,6 +666,10 @@ void nvlink_send(const uint8_t *frame, int len)
         sendto(s_sock, buf, 4 + len, 0, (const struct sockaddr *)&s_dest[i], sizeof s_dest[i]);
     if (s_xemu.sin_port)
         sendto(s_sock, buf + 4, len, 0, (const struct sockaddr *)&s_xemu, sizeof s_xemu);
+    if (s_kai != INVALID_SOCKET && s_kai_want && s_kai_state == NVLINK_KAI_CONNECTED) {
+        memcpy(buf, "e;e;", 4);                 /* the same buffer: "e;e;" + the frame */
+        sendto(s_kai, buf, 4 + len, 0, (const struct sockaddr *)&s_kai_to, sizeof s_kai_to);
+    }
 }
 
 int nvlink_last_from_xemu(void) { return s_last_xemu; }
@@ -461,10 +688,39 @@ int nvlink_recv(uint8_t *frame, int max, int timeout_ms)
     int n;
 
     if (s_sock == INVALID_SOCKET) { Sleep((DWORD)timeout_ms); return 0; }
+    kai_tick();
     FD_ZERO(&rs); FD_SET(s_sock, &rs);
+    if (s_kai != INVALID_SOCKET) FD_SET(s_kai, &rs);
     tv.tv_sec = 0; tv.tv_usec = timeout_ms * 1000;
     if (select(0, &rs, NULL, NULL, &tv) <= 0)
         return 0;
+    if (s_kai != INVALID_SOCKET && FD_ISSET(s_kai, &rs)) {
+        struct sockaddr_in from;
+        int fl = sizeof from;
+        n = recvfrom(s_kai, buf, sizeof buf, 0, (struct sockaddr *)&from, &fl);
+        if (n > 0 && from.sin_addr.s_addr == s_kai_to.sin_addr.s_addr && from.sin_port == s_kai_to.sin_port) {
+            s_kai_heard = GetTickCount();
+            if (n >= 4 + 14 && !memcmp(buf, "e;e;", 4)) {
+                if (s_kai_want && s_kai_state == NVLINK_KAI_CONNECTED &&
+                    memcmp(buf + 4 + 6, s_mac, 6) != 0 &&        /* not our own */
+                    !lan_fresh((const uint8_t *)buf + 4 + 6)) {  /* not a player the LAN already brings */
+                    if (!memcmp(buf + 4, s_mac, 6)) {        /* to us, not a broadcast: playing with them */
+                        DWORD now = GetTickCount();
+                        s_kai_play = now ? now : 1u;         /* never in the future (| 1 was, by 1 ms) */
+                    }
+                    n -= 4;
+                    if (n > max) n = max;
+                    memcpy(frame, buf + 4, (size_t)n);
+                    s_last_xemu = 0;
+                    return n;
+                }
+            } else {
+                kai_text(buf, n);
+            }
+        }
+        if (!FD_ISSET(s_sock, &rs))
+            return 0;
+    }
     int off = 4;
     s_last_xemu = 0;
     {
@@ -481,6 +737,7 @@ int nvlink_recv(uint8_t *frame, int max, int timeout_ms)
     s_last_xemu = off == 0;
     if (memcmp(buf + off + 6, s_mac, 6) == 0)   /* our own, looped back */
         return 0;
+    lan_seen((const uint8_t *)buf + off + 6);
     if (n > max) n = max;
     memcpy(frame, buf + off, (size_t)n);
     return n;
@@ -494,4 +751,7 @@ void nvlink_send(const uint8_t *frame, int len) { (void)frame; (void)len; }
 int  nvlink_recv(uint8_t *frame, int max, int timeout_ms) { (void)frame; (void)max; (void)timeout_ms; return 0; }
 int  nvlink_last_from_xemu(void) { return 0; }
 void nvlink_send_xemu(const uint8_t *frame, int len) { (void)frame; (void)len; }
+int  nvlink_kai_status(char *arena, int n) { if (arena && n > 0) arena[0] = 0; return NVLINK_KAI_OFF; }
+void nvlink_kai_enable(int on) { (void)on; }
+void nvlink_close(void) { }
 #endif

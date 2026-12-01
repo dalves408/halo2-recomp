@@ -50,6 +50,8 @@
 {"en": "Not installed", "ja": "未インストール", "de": "Nicht installiert", "fr": "Non installé", "es": "No instalado", "it": "Non installato", "ko": "설치되지 않음", "zh": "未安裝"},
 {"en": "Recomp players", "ja": "Recomp プレイヤー", "de": "Recomp-Spieler", "fr": "Joueurs Recomp", "es": "Jugadores de Recomp", "it": "Giocatori Recomp", "ko": "Recomp 플레이어", "zh": "Recomp 玩家"},
 {"en": "Xbox and xemu", "ja": "Xbox と xemu", "de": "Xbox und xemu", "fr": "Xbox et xemu", "es": "Xbox y xemu", "it": "Xbox e xemu", "ko": "Xbox 및 xemu", "zh": "Xbox 與 xemu"},
+{"en": "On: connected", "ja": "オン: 接続中", "de": "Ein: verbunden", "fr": "Activé : connecté", "es": "Activado: conectado", "it": "Attivo: connesso", "ko": "켜짐: 연결됨", "zh": "開啟：已連線"},
+{"en": "On: not running", "ja": "オン: 未起動", "de": "Ein: läuft nicht", "fr": "Activé : non lancé", "es": "Activado: no se está ejecutando", "it": "Attivo: non avviato", "ko": "켜짐: 실행 안 됨", "zh": "開啟：未執行"},
 
 {"en": "Mouse aim (off in Xbox Live)", "ja": "マウスで照準 (Xbox Live ではオフ)", "de": "Mauszielen (in Xbox Live aus)", "fr": "Visée à la souris (désactivée sur Xbox Live)", "es": "Apuntar con el ratón (no en Xbox Live)", "it": "Mira col mouse (non su Xbox Live)", "ko": "마우스 조준 (Xbox Live에서는 꺼짐)", "zh": "滑鼠瞄準 (Xbox Live 中關閉)"},
 {"en": "Sensitivity", "ja": "感度", "de": "Empfindlichkeit", "fr": "Sensibilité", "es": "Sensibilidad", "it": "Sensibilità", "ko": "감도", "zh": "靈敏度"},

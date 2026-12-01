@@ -18,4 +18,15 @@ int  nvlink_recv(uint8_t *frame, int max, int timeout_ms);
 int  nvlink_last_from_xemu(void);
 void nvlink_send_xemu(const uint8_t *frame, int len);
 
+/* XLink Kai (DDS, nvnet_link.c): its state, and the arena (UTF-8, may be ""). */
+enum { NVLINK_KAI_OFF, NVLINK_KAI_WAITING, NVLINK_KAI_CONNECTED };
+int  nvlink_kai_status(char *arena, int n);
+/* The setting changed while running: connect / disconnect (off at start stays off). */
+void nvlink_kai_enable(int on);
+/* A game with someone over XLink Kai: a frame from a Kai player addressed to this console (not a
+ * broadcast) in the last `ms` while Kai is on and connected -- a System Link lobby or match joined through Kai. */
+int  nvlink_kai_playing(unsigned ms);
+/* At exit: tell XLink Kai we left. */
+void nvlink_close(void);
+
 #endif
