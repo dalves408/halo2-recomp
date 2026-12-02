@@ -1,7 +1,8 @@
 /* halo2_mappack: installs the map packs (and, if asked, the bonus videos) from the player's own Halo 2 Multiplayer
  * Map Pack disc.
  *
- *   halo2_mappack <source> <data dir> [--videos <extras dir> [--langs all|<code>,<code>...]]
+ *   halo2_mappack <source> <data dir> [--videos <extras dir> [--langs all|<code>,<code>...]] [--no-maps]
+ * (--no-maps: only the videos, for config.exe's EXTRAS form with its Maps tick off)
  *
  * <source> is the disc's image (.iso: a full Redump image or a plain XISO) or a folder holding the disc's files.
  * <data dir> is the install's data folder (SaveData in a development tree).
@@ -403,9 +404,10 @@ int wmain(int argc, wchar_t **argv)
 {
     const WCHAR *source, *data, *extras = NULL;
     char langs[64];
-    int i, k, r, missing = 0;
+    int i, k, r, missing = 0, no_maps = 0;
     if (argc < 3) {
-        printf("usage: halo2_mappack <iso or folder> <data dir> [--videos <extras dir> [--langs all|en,fr,...]]\n");
+        printf("usage: halo2_mappack <iso or folder> <data dir> [--videos <extras dir> [--langs all|en,fr,...]] "
+               "[--no-maps]\n");
         return 2;
     }
     source = argv[1];
@@ -413,6 +415,7 @@ int wmain(int argc, wchar_t **argv)
     snprintf(langs, sizeof langs, "en,%s", ui_lang_code());
     for (i = 3; i < argc; i++) {
         if (!wcscmp(argv[i], L"--videos") && i + 1 < argc) extras = argv[++i];
+        else if (!wcscmp(argv[i], L"--no-maps")) no_maps = 1;   /* only the videos (config.exe's Maps tick off) */
         else if (!wcscmp(argv[i], L"--langs") && i + 1 < argc)
             WideCharToMultiByte(CP_ACP, 0, argv[++i], -1, langs, sizeof langs, NULL, NULL);
     }
@@ -426,6 +429,7 @@ int wmain(int argc, wchar_t **argv)
     for (k = 0; k < MP_MANIFEST_COUNT; k++) {
         WCHAR dst[MAX_PATH];
         if (MP_MANIFEST[k].group == 1 && (!extras || !lang_wanted(MP_MANIFEST[k].path, langs))) continue;
+        if (MP_MANIFEST[k].group == 0 && no_maps) continue;
         dest_of(k, data, extras, dst);
         if (MP_MANIFEST[k].group == 1 && reencoded(dst)) continue;
         /* A copy already there and right is kept. ContentMeta.xbx changes once installed, and a pack downloaded
@@ -453,7 +457,7 @@ int wmain(int argc, wchar_t **argv)
     if (missing) { printf("ERROR %d files are missing or damaged (bad or incomplete dump).\n", missing); return 5; }
     g_done = g_total;
     progress();
-    write_marker(data, extras != NULL);
-    printf("OK map packs installed%s\n", extras ? ", videos copied" : "");
+    if (!no_maps) write_marker(data, extras != NULL);
+    printf("OK %s\n", no_maps ? "videos copied" : extras ? "map packs installed, videos copied" : "map packs installed");
     return 0;
 }

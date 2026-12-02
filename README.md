@@ -38,8 +38,9 @@ difference between the disc's executables and the update's.
   installed version and replaces only the program files: no disc needed, and saves,
   settings and the identity are kept. The same version offers Repair or Quit; an older
   Setup warns before downgrading.
-- **Shortcuts:** Start menu entries for the game, its settings program and Insignia Setup,
-  and an optional desktop shortcut.
+- **Shortcuts:** Start menu entries for the game and its settings program, and an optional
+  desktop shortcut. (Insignia Setup, a separate program up to 1.1.7, is the settings
+  program's XBOX LIVE tab from 1.1.8; Setup removes the old one.)
 - **Hi-res texture pack:** an optional task in Setup (unticked), or its own installer (below).
   With an older official pack (v1 or v2) installed, Setup offers the update to v3, ticked;
   unticked, the old pack is removed and the game uses its original textures.
@@ -53,10 +54,22 @@ difference between the disc's executables and the update's.
 `config.exe` beside the game (Start menu: Halo 2 Recomp Settings) and F1 in the game edit
 the same `data\settings.ini` and `data\keymap.ini`:
 
-- **VIDEO:** render scale (Native, the screen's own resolution, or 1x to 5x), fullscreen,
-  VSync, frame rate, smooth motion, anisotropic filtering, anti-aliasing, widescreen, and
-  hi-res textures on or off ("Not installed" when there is no texture pack; in the F1 menu
-  it applies at once from 1.0.5).
+- **Tabs** (from 1.1.8; one VIDEO page before): **DISPLAY** (render scale: Native, the
+  screen's own resolution, or 1x to 5x; fullscreen, VSync, frame rate, widescreen),
+  **GRAPHICS** (anti-aliasing, anisotropic filtering, hi-res textures, smooth motion, motion
+  blur), **GAMEPLAY** (field of view, centered crosshair, HUD at screen edges, language),
+  **NETWORK** (XLink Kai, System Link), **CONTROLS** and **EXTRAS**. In the F1 menu, Page Up /
+  Page Down or LB / RB switch tabs.
+  - A help box explains the selected setting; a small clock after a name marks the ones that
+    take effect at the next start.
+  - Settings that don't apply are greyed, with the reason in the help box: HUD at screen edges
+    when Widescreen is Off, field of view and mouse aim in Xbox Live and XLink Kai games, System
+    Link with Xbox consoles without a verified console identity.
+  - Both menus and RecompLauncher's settings come from one table, `lang/settings_table.json`.
+- **Hi-res textures:** on or off. Without the pack (from 1.1.8), `config.exe` (GRAPHICS:
+  DOWNLOAD AND INSTALL) or the F1 menu (the Hi-res textures row: Enter, A or a click)
+  downloads and installs it; in the game it carries on while you play and is used from the
+  next level.
 - **Anti-aliasing** (from 1.1.0): **SMAA** (the default) or Off. SMAA smooths edges after the
   frame is drawn and costs almost nothing; it replaced the FXAA and MSAA settings (MSAA 4x
   cost about 40% of the frame rate). Settings from earlier versions switch to SMAA.
@@ -81,7 +94,7 @@ the same `data\settings.ini` and `data\keymap.ini`:
   binding. On a controller, **hold Back and press Start** to open or close it.
 - F11 or Alt+Enter switches fullscreen in the game and keeps the choice. Esc asks to quit.
 - Esc and F1 pause the game only in single-player campaign (from 1.0.8). In split screen,
-  co-op, System Link and Xbox Live the game keeps running under the menu, so no one drops out;
+  System Link and Xbox Live the game keeps running under the menu, so no one drops out;
   your own player stands still while it is open.
 - **Updates:** the F1 menu and `config.exe` check this repository's latest release (at most
   once every two hours) and show an UPDATE banner when there is a newer one. Choosing it
@@ -256,8 +269,11 @@ monitor's shape), 16:9 or 16:10. It takes effect at the next start.
 
 ## Xbox Live (Insignia)
 
-Xbox Live needs the identity of a console you own. Run Insignia Setup (Start menu:
-Halo 2 Recomp Insignia Setup; built from `src/insignia_setup.c`).
+Xbox Live needs the identity of a console you own. Open `config.exe` (Start menu: Halo 2
+Recomp Settings), **XBOX LIVE** tab (from 1.1.8; up to 1.1.7 this was the separate Insignia
+Setup program). Built from `native/config/identity.c`; the same steps also run without a
+window: `config.exe --eeprom FILE --bios FILE --mcpx FILE [--hdd-key HEX | --hddinfo FILE]
+[--drive FILE] [--check]`.
 
 1. Choose your console's EEPROM.
 2. Choose your console's BIOS image and its MCPX boot ROM. This proves the EEPROM is a
@@ -287,27 +303,11 @@ copies off.
   10 seconds after a match ends. Being signed in alone, System Link and the campaign stay
   at 60. `RECOMP_HALO2_LIVE_60=1` keeps 60 fps in matches too.
 
-## System Link co-op (experimental, from 1.1.3)
+## System Link co-op (removed in 1.1.8)
 
-Two PCs can play the campaign together over System Link, each with its own Master Chief.
-Bungie cut network co-op from Halo 2 before release. The game still has the mode it would
-have used, a lockstep mode in which both machines run the whole game from shared button
-presses, and this release switches it on.
-
-1. Both PCs: **System Link** in the main menu, on the same network (or Tailscale).
-2. The host creates the game. In **GAME SETUP** they pick co-op (the lobby then says
-   **Cooperative**) with a level and difficulty.
-3. The other PC joins that game, and the host chooses **START GAME**.
-
-It is experimental. Only Cairo Station has been played so far. A run can still go out of
-sync after a few minutes, and the joined PC then drops back to the menu. Checkpoints,
-deaths, level changes and the host leaving are untested.
-
-Each co-op session writes its own log, `data\logs\coop-<date>-<time>.log`, on both PCs.
-It is written only during System Link co-op. If co-op fails, open an issue with **Report a
-problem** in `config.exe` and attach the `coop-*.log` and the game log (`halo2-*.log`) from
-**both** PCs, with roughly when it happened. To turn co-op off, set `systemlink_coop=0`
-under `[network]` in `data\settings.ini`.
+Versions 1.1.3 to 1.1.7 had an experimental System Link campaign co-op between two PCs. It
+was taken out of 1.1.8: it was not reliable enough yet, and it may come back later. 1.1.8
+plays System Link as the game always did (no campaign with another PC).
 
 ## System Link over the internet (XLink Kai)
 
@@ -335,8 +335,7 @@ and lift 10 seconds after that ends.
 
 Tested between two PCs running this recomp. Playing with Xbox consoles or xemu through
 XLink Kai is untested: they need the **Xbox and xemu** System Link setting (which needs a
-verified console identity) and Halo 2 at title update 1.5, like this recomp. Campaign co-op
-works only between PCs running this recomp, and has not been tried over XLink Kai yet.
+verified console identity) and Halo 2 at title update 1.5, like this recomp.
 
 ## Hi-res textures
 
@@ -353,11 +352,18 @@ back down, every texture's transparency matches the original.
     (v1 or v2) is removed once v3 is in place; there is no small update from v2.
   - An interrupted download resumes. `.bin` files placed beside the Setup are used instead of
     downloading.
+- **From the menus** (from 1.1.8): `config.exe` (GRAPHICS, **DOWNLOAD AND INSTALL**) or the F1
+  menu's Hi-res textures row run `halo2_texture_download.exe --install` beside the game: the
+  same parts and checks as Setup (each part's size and SHA-256; the unpacked folder against the
+  pinned manifest, file count and every file's size), downloaded into `data\Downloads`
+  (resumable), unpacked with the LZMA SDK's decoder (`installer/texture_unpack.c`, from Marvel
+  vs. Capcom 2's), swapped into `textures`, and the downloads deleted. A running game reads the
+  pack as soon as it is in.
 - **Loading** (from 1.1.0): pack files are read and their GPU textures made on two loader
   threads, and the game draws its own texture until the hi-res one is ready, so loading
   doesn't stall the game. Particle smoke (`_smoke_` files) is never loaded from a pack: soft
   smoke gains nothing from upscaling, and the upscaled one faded on NVIDIA and Intel GPUs.
-- **On or off:** Hi-res textures in the F1 menu (at once, from 1.0.5) or `config.exe` (VIDEO,
+- **On or off:** Hi-res textures in the F1 menu (at once, from 1.0.5) or `config.exe` (GRAPHICS,
   at the next start). 1.0.0 has no switch: it loads the folder whenever it is there.
 - **Building the release:** `python scripts\build_texture_pack.py --revision <n>` packs a
   folder of DDS files into the `.bin` parts (each under 2 GB, checked by extracting them
@@ -391,7 +397,10 @@ videos from it, like the game disc itself:
 
 - **In Setup:** an optional page after the game disc asks for the Map Pack disc (an image or a
   folder with its files) and whether to copy the bonus videos too (unticked).
-- **Later:** `config.exe`, **EXTRAS** page, **ADD MAP PACK DISC...**
+- **Later:** `config.exe`, **EXTRAS** page. While the packs or videos are not all installed it
+  shows a form (from 1.1.8): the disc (BROWSE, a click on the field, or drop its image on the
+  window), **Copy the bonus videos**, **Then re-encode them to H.264**, and **INSTALL** with a
+  progress bar.
 - **Maps:** the Bonus Map Pack (Containment, Warlock), Killtacular (Sanctuary, Turf) and
   Maptacular (Backwash, Elongation, Gemini, Relic, Terminal), about 430 MB, installed where the
   game's downloaded content goes. Every file is checked against its pinned SHA-256

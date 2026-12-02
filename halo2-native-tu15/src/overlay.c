@@ -1,11 +1,13 @@
 #include "overlay.h"
 #include "settings.h"
+#include "settings_ui.h"
 #include "keybinds.h"
 #include "halo_ui.h"
 #include "h2_lang.h"
 #include "h2_mouse.h"
 #include "update_check.h"
 #include "version.h"
+#include "texture_job.h"      /* installer/texture_job.c: the hi-res texture pack's download */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -19,12 +21,13 @@
 #endif
 
 /* The F1 menu: a layered window over the game, drawn like Config.exe
- * (halo_ui.c) with three pages, VIDEO, CONTROLS and EXTRAS (the Map Pack's
- * maps and bonus videos, native/config/extras.c; a video plays in this
+ * (halo_ui.c) with six tabs: DISPLAY, GRAPHICS, GAMEPLAY and NETWORK (the
+ * settings, from the table both menus share: settings_ui.h), CONTROLS and
+ * EXTRAS (the Map Pack's maps and bonus videos, native/config/extras.c; a video plays in this
  * window, and the downloader has no EXTRAS page). In single player the game
  * is paused while it is open; in any multiplayer game it keeps running
- * (game_may_pause). Keyboard: arrows, Enter, Esc or F1 to close. Pad: D-pad or
- * stick, A, B or Start. Mouse: the pointer is freed while a menu is open
+ * (game_may_pause). Keyboard: arrows, Enter, Page Up / Down for the tabs, Esc or
+ * F1 to close. Pad: D-pad or stick, A, LB / RB for the tabs, B or Start. Mouse: the pointer is freed while a menu is open
  * (mouse aim gives it up); pointing selects, left click changes or presses,
  * right click steps a setting back or clears a key, the wheel moves the
  * selection. The overlay window lets the mouse through, so the clicks arrive
@@ -41,15 +44,13 @@ extern volatile int g_audio_muted;
 extern int hitz_PadPeek(DWORD port, WORD *buttons, BYTE *lt, BYTE *rt,
                         SHORT *lx, SHORT *ly, SHORT *rx, SHORT *ry);
 
-enum { IT_SCALE, IT_FS, IT_VSYNC, IT_FPS, IT_SMOOTH, IT_MBLUR, IT_FOV, IT_CROSS, IT_ANISO, IT_AA, IT_WIDE, IT_HUDEDGE, IT_HIRES, IT_SYSLINK, IT_LANG, IT_KAI, IT_CLOSE, IT_QUIT, IT_COUNT };
-
 /* xboxrecomp-toolkit nvnet_link.c: the XLink Kai client's state (0 off, 1 waiting for the engine, 2 connected). */
 int nvlink_kai_status(char *arena, int n);
 
 /* xboxrecomp-toolkit console_id.c: an EEPROM and hard-drive key verified against the console's BIOS. */
 int xbox_ConsoleIdentityVerified(void);
-/* The System Link row is there only with a verified console identity: only that player has the
- * console key (2026-11-26). Without one the row is not drawn, skipped, and the panel keeps its size. */
+/* System Link with Xbox consoles and xemu needs a verified console identity: only that player has the
+ * console key (2026-11-26). Without one the row is greyed (settings_ui.c su_unavailable). */
 static int syslink_shown(void)
 {
     static int v = -1;
@@ -62,21 +63,24 @@ enum { MODE_NONE, MODE_QUIT, MODE_SET, MODE_BUILD };
 /* gpu/d3d11_backend.c: the first-start shader build (rc_prebuild_scan). */
 int halo2_shader_build_status(int *done, int *total);
 void halo2_shader_build_background(void);
+/* The first four pages are the table's tabs (SU_TAB_*). */
 #ifndef H2_DOWNLOADER
-enum { PAGE_VIDEO, PAGE_CONTROLS, PAGE_EXTRAS, PAGE_COUNT };
+enum { PAGE_DISPLAY, PAGE_GRAPHICS, PAGE_GAMEPLAY, PAGE_NETWORK, PAGE_CONTROLS, PAGE_EXTRAS, PAGE_COUNT };
 #else
-enum { PAGE_VIDEO, PAGE_CONTROLS, PAGE_COUNT, PAGE_EXTRAS = -100 };
+enum { PAGE_DISPLAY, PAGE_GRAPHICS, PAGE_GAMEPLAY, PAGE_NETWORK, PAGE_CONTROLS, PAGE_COUNT, PAGE_EXTRAS = -100 };
 #endif
 enum { M_AIM, M_SENS, M_INV };
 static void extras_page_shown(void);
 
-static const char *const ITEM_NAME[IT_COUNT] = {
-    "Render scale", "Fullscreen", "VSync", "Frame rate", "Smooth motion", "Motion blur", "Field of view", "Centered crosshair", "Anisotropic filter", "Anti-aliasing",
-    "Widescreen (at next start)", "HUD at screen edges", "Hi-res textures", "System Link (at next start)", "Language (at next start)",
-    "XLink Kai", "Close menu", "Quit game"
+static const char *const TABS[6] = { "DISPLAY", "GRAPHICS", "GAMEPLAY", "NETWORK", "CONTROLS", "EXTRAS" };
+static const int TAB_ICON[6] = { UI_ICON_DISPLAY, UI_ICON_GRAPHICS, UI_ICON_GAMEPLAY, UI_ICON_NETWORK,
+                                 UI_ICON_CONTROLS, UI_ICON_EXTRAS };
+/* The settings tabs' art panel titles, and the help box's text while no setting is selected. */
+static const char *const PAGE_TITLE[4] = { "Display", "Graphics", "Gameplay", "Network" };
+static const char *const PAGE_ABOUT[4] = {
+    "How the game fills your screen.", "Picture quality and smoothness.",
+    "The view, the HUD and the language.", "Playing with others over System Link.",
 };
-static const char *const TABS[3] = { "VIDEO", "CONTROLS", "EXTRAS" };
-static const char *const M_LABEL[UI_MOUSE_ROWS] = { "Mouse aim (off in Xbox Live)", "Sensitivity", "Invert" };
 
 static HWND s_game, s_hwnd;
 static WNDPROC s_oldproc;
@@ -84,7 +88,9 @@ static HANDLE s_thread;
 static volatile LONG s_mode;
 static volatile LONG s_running;
 static int s_page;
-static int s_sel;               /* -1: the tab row; else a row of the page */
+static int s_sel;               /* -1: the tab row; else a row of the page (settings tabs: the settings,
+                                 * then CLOSE MENU, QUIT GAME and UPDATE: row_close() ...) */
+static int s_ids[SU_COUNT], s_nids;   /* a settings tab's rows (settings_ui.h ids) */
 static int s_col;               /* controls page: key slot 0..KB_SLOTS-1 */
 static volatile LONG s_listen;  /* waiting for a key for the selected slot */
 static int s_set_armed;         /* "Quit game" asks once more */
@@ -100,8 +106,9 @@ static unsigned char s_mouse_prev[16];
 static RECT s_upd_r;            /* the UPDATE button, in window coordinates */
 
 /* Where the last paint put things, for the mouse (window coordinates). */
-static RECT s_tab_r[3];
-static RECT s_row_r[IT_COUNT], s_prev_r[IT_COUNT], s_next_r[IT_COUNT];   /* VIDEO page */
+static RECT s_tab_r[6];
+static RECT s_row_r[SU_COUNT], s_prev_r[SU_COUNT], s_next_r[SU_COUNT];   /* a settings tab */
+static RECT s_btn_r[2];                                                /* CLOSE MENU, QUIT GAME (every tab) */
 static UiHit s_hits[160];                                              /* CONTROLS page */
 static int s_nhits;
 static RECT s_quit_r[2];                                               /* NO, YES */
@@ -421,6 +428,12 @@ static void open_quit(void)
     fprintf(stderr, "[OVERLAY] quit prompt\n");
 }
 
+static int opt_page(void) { return s_page >= 0 && s_page < PAGE_CONTROLS; }
+static void page_ids(void) { s_nids = opt_page() ? su_tab_rows(s_page, s_ids, SU_COUNT) : 0; }
+static int row_close(void) { return s_nids; }
+static int row_quit(void) { return s_nids + 1; }
+static int row_update(void) { return s_nids + 2; }
+
 static void open_settings(void)
 {
     char root[MAX_PATH];
@@ -433,6 +446,7 @@ static void open_settings(void)
     s_col = 0;
     s_set_armed = 0;
     s_status[0] = 0;
+    page_ids();
     if (s_page == PAGE_EXTRAS)
         extras_page_shown();
     InterlockedExchange(&s_listen, 0);
@@ -443,30 +457,12 @@ static void open_settings(void)
 }
 
 static int clamp_to(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
-static int aniso_ix(int a) { return a >= 16 ? 4 : a >= 8 ? 3 : a >= 4 ? 2 : a >= 2 ? 1 : 0; }
 
-static const int ANISO_VAL[5] = { 1, 2, 4, 8, 16 };
-static const char *const ANISO_TXT[5] = { "Off", "2x", "4x", "8x", "16x" };
-static const char *const AA_TXT[2] = { "Off", "SMAA" };
-static const char *const OFFON[2] = { "Off", "On" };
-static const char *const WIDE_TXT[4] = { "Off (4:3)", "Auto (monitor)", "16:9", "16:10" };
-static const int SENS_VAL[] = { 25, 50, 75, 100, 125, 150, 200, 250, 300, 400, 500 };
-#define SENS_N ((int)(sizeof SENS_VAL / sizeof SENS_VAL[0]))
-
-static int sens_ix(int v)
-{
-    int i, best = 0;
-    for (i = 1; i < SENS_N; i++)
-        if (abs(SENS_VAL[i] - v) < abs(SENS_VAL[best] - v)) best = i;
-    return best;
-}
-
-/* The VIDEO page's last row is the UPDATE button while a new version is out. */
-#define IT_UPDATE IT_COUNT
 static int page_rows(void)
 {
     if (s_page == PAGE_EXTRAS) return 5;          /* the videos (extras.c); only installed ones are selected */
-    return s_page == PAGE_VIDEO ? IT_COUNT + update_available() : ui_controls_rows();
+    if (s_page == PAGE_CONTROLS) return ui_controls_rows();
+    return s_nids + 2 + update_available();      /* the settings, CLOSE MENU, QUIT GAME, UPDATE */
 }
 
 #ifndef H2_DOWNLOADER
@@ -500,6 +496,8 @@ static void set_page(int page)
     s_page = (page + PAGE_COUNT) % PAGE_COUNT;
     s_col = 0;
     s_status[0] = 0;
+    s_set_armed = 0;
+    page_ids();
     if (s_page == PAGE_EXTRAS) extras_page_shown();
     else if (s_sel >= page_rows()) s_sel = page_rows() - 1;
 }
@@ -511,50 +509,52 @@ static int hires_installed(void)
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-static void item_text(int item, char *out, size_t n)
+/* Why a setting can't be changed now (NULL: it can). */
+static const char *row_off(int id)
 {
-    switch (item) {
-    case IT_SCALE:
-        if (clamp_to(s_edit.resolution_scale, 0, 5) == 0) snprintf(out, n, "Native");
-        else snprintf(out, n, "%dx", clamp_to(s_edit.resolution_scale, 0, 5));
-        break;
-    case IT_FS: snprintf(out, n, "%s", OFFON[s_edit.fullscreen ? 1 : 0]); break;
-    case IT_VSYNC: snprintf(out, n, "%s", OFFON[s_edit.vsync ? 1 : 0]); break;
-    case IT_FPS: {
+    SuState st;
+    st.widescreen_ix = su_get(&s_edit, SU_WIDESCREEN);
+    st.live_rules = h2_mouse_live_rules();
+    st.identity = syslink_shown();
+    st.hires_installed = 1;             /* no pack: the row downloads it (tex_row_pressed) instead of greying */
+    return su_unavailable(id, &st);
+}
+
+static void value_text(int id, char *out, size_t n)
+{
+    switch (id) {
+    case SU_FRAME_RATE: {
         int low = 0, now = halo2_fps_current(&low);
         if (s_edit.frame_rate == 1 || s_edit.frame_rate == 2)
             snprintf(out, n, "%s fps%s", s_edit.frame_rate == 1 ? "60" : "30",
                      s_edit.frame_rate == 1 && now == 30 ? T(" (30 in Xbox Live)") : "");
         else
             snprintf(out, n, T("Auto (%d fps)"), now);
-        break;
+        return;
     }
-    case IT_SMOOTH: snprintf(out, n, "%s", OFFON[s_edit.smooth_motion ? 1 : 0]); break;
-    case IT_MBLUR: snprintf(out, n, "%s", OFFON[s_edit.motion_blur ? 1 : 0]); break;
-    case IT_FOV: snprintf(out, n, T(s_edit.fov == 70 ? "%d (default)" : "%d (70 in Xbox Live)"), s_edit.fov); break;
-    case IT_CROSS: snprintf(out, n, "%s", OFFON[s_edit.center_crosshair ? 1 : 0]); break;
-    case IT_ANISO: snprintf(out, n, "%s", ANISO_TXT[aniso_ix(s_edit.anisotropy)]); break;
-    case IT_AA: snprintf(out, n, "%s", AA_TXT[s_edit.aa ? 1 : 0]); break;
-    case IT_WIDE: snprintf(out, n, "%s", WIDE_TXT[clamp_to(s_edit.widescreen, 0, 3)]); break;
-    case IT_HUDEDGE: snprintf(out, n, "%s", OFFON[s_edit.hud_edges ? 1 : 0]); break;
-    case IT_HIRES: snprintf(out, n, "%s", !hires_installed() ? "Not installed" : OFFON[s_edit.hires_textures ? 1 : 0]); break;
-    case IT_SYSLINK: snprintf(out, n, "%s", s_edit.syslink_consoles ? "Xbox and xemu" : "Recomp players"); break;
-    case IT_LANG: snprintf(out, n, "%s", h2_lang_name[clamp_to(s_edit.language, 0, H2_LANG_COUNT - 1)]); break;
-    case IT_KAI:
+    case SU_FOV:                       /* in Xbox Live's rules: the game's own, whatever the setting */
+        snprintf(out, n, "%s", su_text(id, h2_mouse_live_rules() ? su_index_of(id, 70) : su_get(&s_edit, id)));
+        return;
+    case SU_HIRES:
+        if (!hires_installed()) {           /* the download's state, short enough for the row */
+            int st = tj_state();
+            if (st == TJ_RUNNING) tj_short(out, n);
+            else snprintf(out, n, "%s", st == TJ_FAILED ? "Retry download" : st == TJ_STOPPED ? "Resume download"
+                                                        : "Download");
+            return;
+        }
+        break;
+    case SU_XLINKKAI:
         snprintf(out, n, "%s", !s_edit.xlinkkai ? "Off"
                              : nvlink_kai_status(NULL, 0) == 2 ? "On: connected" : "On: not running");
-        break;
-    case IT_CLOSE: snprintf(out, n, "F1 / Esc"); break;
-    case IT_QUIT: snprintf(out, n, "%s", s_set_armed ? "Press again" : "Exit to Windows"); break;
-    default: out[0] = 0; break;
+        return;
     }
+    snprintf(out, n, "%s", su_text(id, su_get(&s_edit, id)));
 }
 
 static void mouse_text(int m, char *out, size_t n)
 {
-    if (m == M_AIM) snprintf(out, n, "%s", OFFON[s_edit.mouse_aim ? 1 : 0]);
-    else if (m == M_SENS) snprintf(out, n, "%d%%", SENS_VAL[sens_ix(s_edit.mouse_sens)]);
-    else snprintf(out, n, "%s", OFFON[s_edit.mouse_invert ? 1 : 0]);
+    snprintf(out, n, "%s", su_text(SU_MOUSE_AIM + m, su_get(&s_edit, SU_MOUSE_AIM + m)));
 }
 
 static void save_binds(void)
@@ -567,52 +567,26 @@ static void save_binds(void)
         snprintf(s_status, sizeof s_status, "Could not save keymap.ini.");
 }
 
+/* Step a setting: a settings tab's row, or the CONTROLS page's mouse rows. Applied and saved at once
+ * (settings.c says which ones the running game takes at its next start). */
 static void nudge(int item, int dir)
 {
-    int v;
-    if (dir == 0)
+    int id;
+    if (dir == 0 || item < 0)
         return;
     if (s_page == PAGE_CONTROLS) {
-        int m = item - kb_action_count;
-        if (m == M_AIM) s_edit.mouse_aim = !s_edit.mouse_aim;
-        else if (m == M_SENS) s_edit.mouse_sens = SENS_VAL[clamp_to(sens_ix(s_edit.mouse_sens) + dir, 0, SENS_N - 1)];
-        else if (m == M_INV) s_edit.mouse_invert = !s_edit.mouse_invert;
-        else return;
-        halo2_settings_apply(&s_edit, 1);
+        if (item < kb_action_count || item >= kb_action_count + UI_MOUSE_ROWS)
+            return;
+        id = SU_MOUSE_AIM + (item - kb_action_count);
+    } else if (opt_page() && item < s_nids) {
+        id = s_ids[item];
+    } else
         return;
-    }
-    switch (item) {
-    case IT_SCALE: s_edit.resolution_scale = clamp_to(s_edit.resolution_scale + dir, 0, 5); break;
-    case IT_FS: s_edit.fullscreen = !s_edit.fullscreen; break;
-    case IT_VSYNC: s_edit.vsync = !s_edit.vsync; break;
-    case IT_FPS: s_edit.frame_rate = (clamp_to(s_edit.frame_rate, 0, 2) + dir + 3) % 3; break;   /* Auto, 60, 30 */
-    case IT_SMOOTH: s_edit.smooth_motion = !s_edit.smooth_motion; break;   /* live, from the next frame */
-    case IT_MBLUR: s_edit.motion_blur = !s_edit.motion_blur; break;   /* live, from the next frame */
-    case IT_FOV: s_edit.fov = clamp_to(s_edit.fov + dir * 5, 60, 120); break;   /* live (h2_interp.c) */
-    case IT_CROSS: s_edit.center_crosshair = !s_edit.center_crosshair; break;   /* live (h2_interp.c) */
-    case IT_ANISO:
-        v = aniso_ix(s_edit.anisotropy) + dir;
-        s_edit.anisotropy = ANISO_VAL[clamp_to(v, 0, 4)];
-        break;
-    case IT_AA: s_edit.aa = !s_edit.aa; break;
-    case IT_WIDE: s_edit.widescreen = (clamp_to(s_edit.widescreen, 0, 3) + dir + 4) % 4; break;
-    case IT_HUDEDGE: s_edit.hud_edges = !s_edit.hud_edges; break;   /* live, from the next frame */
-    case IT_HIRES:
-        if (!hires_installed()) return;          /* nothing to switch: the texture addon is not installed */
-        s_edit.hires_textures = !s_edit.hires_textures;
-        break;
-    case IT_SYSLINK:
-        if (!syslink_shown()) return;
-        s_edit.syslink_consoles = !s_edit.syslink_consoles;   /* at the next start */
-        break;
-    case IT_LANG:
-        /* the game's text at the next start (it reads the console language once); this menu's at once */
-        s_edit.language = (clamp_to(s_edit.language, 0, H2_LANG_COUNT - 1) + dir + H2_LANG_COUNT) % H2_LANG_COUNT;
-        h2_tr_set(s_edit.language);
-        break;
-    case IT_KAI: s_edit.xlinkkai = !s_edit.xlinkkai; break;   /* live: connects or leaves at once */
-    default: return;
-    }
+    if (row_off(id) || (id == SU_HIRES && !hires_installed()))
+        return;                                  /* greyed, or no pack yet: nothing to step (the help box says why) */
+    su_set(&s_edit, id, su_step(id, su_get(&s_edit, id), dir));
+    if (id == SU_LANGUAGE)
+        h2_tr_set(s_edit.language);              /* this menu at once; the game's text at the next start */
     halo2_settings_apply(&s_edit, 1);
 }
 
@@ -635,6 +609,17 @@ static void bind_key(const char *name)
     save_binds();
 }
 
+/* QUIT GAME asks once more. */
+static void quit_press(void)
+{
+    if (!s_set_armed) {
+        s_set_armed = 1;
+        return;
+    }
+    fprintf(stderr, "[OVERLAY] quit confirmed\n");
+    TerminateProcess(GetCurrentProcess(), 0);
+}
+
 static void activate(int item)
 {
     if (s_page == PAGE_CONTROLS) {
@@ -652,18 +637,18 @@ static void activate(int item)
         return;
     }
 #endif
-    if (item == IT_UPDATE)
+    if (opt_page() && item >= 0 && item < s_nids && s_ids[item] == SU_HIRES && !hires_installed()) {
+        char root[MAX_PATH];                     /* no pack: Enter, A or a click starts or stops its download */
+        if (tj_state() == TJ_RUNNING) tj_stop();
+        else { halo2_install_root(root, sizeof root); tj_start(root); }
+        fprintf(stderr, "[TEXTURES] download %s from the F1 menu\n", tj_state() == TJ_RUNNING ? "started" : "stopping");
+    } else if (item == row_update())
         start_update();
-    else if (item == IT_CLOSE)
+    else if (item == row_close())
         close_overlay();
-    else if (item == IT_QUIT) {
-        if (!s_set_armed) {
-            s_set_armed = 1;
-            return;
-        }
-        fprintf(stderr, "[OVERLAY] quit confirmed\n");
-        TerminateProcess(GetCurrentProcess(), 0);
-    } else
+    else if (item == row_quit())
+        quit_press();
+    else
         nudge(item, 1);
 }
 
@@ -672,26 +657,29 @@ static void activate(int item)
 static void draw_settings(HDC hdc, int w, int h)
 {
     UiFonts f;
-    RECT all, band, box, foot;
+    RECT all, band, strip, box, foot;
     float sc = (float)w / 960.0f;
     int bw, bh, x, y, i;
     const char *hint;
 
-    if ((float)h / (868.0f + (syslink_shown() ? 38.0f : 0.0f)) < sc)
-        sc = (float)h / (868.0f + (syslink_shown() ? 38.0f : 0.0f));
+    if ((float)h / 868.0f < sc)
+        sc = (float)h / 868.0f;
     ui_fonts_make(&f, sc);
     bw = ui_px(&f, 960);
-    bh = ui_px(&f, 868 + (syslink_shown() ? 38 : 0));   /* + the Motion blur and HUD at screen edges rows (was 792) */   /* + the XLink Kai row (was 754) */   /* + the Language row (was 716) */   /* + the Field of view and Centered crosshair rows */   /* one Anti-aliasing row in place of FXAA and MSAA (was 680); System Link row */
+    bh = ui_px(&f, 868);
     x = (w - bw) / 2;
     y = (h - bh) / 2;
+    page_ids();
     SetRect(&all, 0, 0, w, h);
     ui_background(hdc, &all);
     SetRect(&band, x + ui_px(&f, 16), y + ui_px(&f, 16), x + bw - ui_px(&f, 16), y + ui_px(&f, 84));
-    ui_header(hdc, &f, &band, "SETTINGS", TABS, PAGE_COUNT, s_page, s_sel < 0, s_page == PAGE_CONTROLS, s_tab_r);
+    ui_header(hdc, &f, &band, "SETTINGS", NULL, 0, 0, 0, s_page == PAGE_CONTROLS, NULL);
+    SetRect(&strip, x + ui_px(&f, 32), y + ui_px(&f, 96), x + bw - ui_px(&f, 32), y + ui_px(&f, 138));
+    ui_tabs(hdc, &f, &strip, TABS, TAB_ICON, PAGE_COUNT, s_page, s_sel < 0, -1, s_tab_r);
 
 #ifndef H2_DOWNLOADER
     if (s_page == PAGE_EXTRAS) {
-        SetRect(&box, x + ui_px(&f, 48), y + ui_px(&f, 100), x + bw - ui_px(&f, 48), y + bh - ui_px(&f, 64));
+        SetRect(&box, x + ui_px(&f, 48), y + ui_px(&f, 156), x + bw - ui_px(&f, 48), y + bh - ui_px(&f, 80));
         extras_select(s_sel);
         extras_draw(hdc, &f, &box);
         hint = extras_next_video(-1, 1) >= 0
@@ -710,55 +698,75 @@ static void draw_settings(HDC hdc, int w, int h)
         c.hover_row = c.hover_col = -1;
         for (i = 0; i < UI_MOUSE_ROWS; i++) {
             mouse_text(i, vals[i], sizeof vals[i]);
-            c.opt_label[i] = M_LABEL[i];
+            c.opt_label[i] = su_rows[SU_MOUSE_AIM + i].label;
             c.opt_val[i] = vals[i];
+            c.opt_flags[i] = row_off(SU_MOUSE_AIM + i) ? UI_ROW_OFF : 0;
         }
-        SetRect(&box, x + ui_px(&f, 32), y + ui_px(&f, 100), x + bw - ui_px(&f, 32), y + bh - ui_px(&f, 64));
+        SetRect(&box, x + ui_px(&f, 32), y + ui_px(&f, 156), x + bw - ui_px(&f, 32), y + bh - ui_px(&f, 80));
         s_nhits = ui_controls(hdc, &f, &box, &c, s_hits, (int)(sizeof s_hits / sizeof s_hits[0]));
         hint = s_listen ? "Press a key, mouse button or the wheel. Esc cancels, Delete clears."
              : s_status[0] ? s_status
+             : (s_sel >= kb_action_count && row_off(SU_MOUSE_AIM)) ? row_off(SU_MOUSE_AIM)
              : "Click a key (or Enter) to change it, right-click or Delete clears it; changes apply at once. F1 or Esc closes.";
     } else {
-        RECT sec;
-        int rx0 = x + ui_px(&f, 200), rx1 = x + ui_px(&f, 760), ry = y + ui_px(&f, 130);
-        SetRect(&sec, rx0, y + ui_px(&f, 96), rx1, y + ui_px(&f, 126));
-        ui_section(hdc, &f, &sec, "Display");
-        for (i = 0; i < IT_COUNT; i++) {
+        RECT art, help;
+        int rx0 = x + ui_px(&f, 48), rx1 = x + ui_px(&f, 584), ry = y + ui_px(&f, 160), sel_id = -1;
+        const char *why = NULL;
+        for (i = 0; i < s_nids; i++) {
             RECT row;
-            char val[40];
-            int slot = i - (i > IT_SYSLINK && !syslink_shown());
-            int top = ry + slot * ui_px(&f, 38) + (i >= IT_CLOSE ? ui_px(&f, 18) : 0);
-            SetRect(&s_prev_r[i], 0, 0, 0, 0);
-            SetRect(&s_next_r[i], 0, 0, 0, 0);
-            if (i == IT_SYSLINK && !syslink_shown()) {
-                SetRect(&s_row_r[i], 0, 0, 0, 0);
-                continue;
-            }
-            SetRect(&row, rx0, top, rx1, top + ui_px(&f, 34));
+            char val[64];
+            int id = s_ids[i], top = ry + i * ui_px(&f, 50), flags = 0;
+            const char *off = row_off(id);
+            SetRect(&row, rx0, top, rx1, top + ui_px(&f, 42));
             s_row_r[i] = row;
-            item_text(i, val, sizeof val);
-            if (i >= IT_CLOSE)
-                ui_button(hdc, &f, &row, i == IT_QUIT && s_set_armed ? "QUIT GAME - PRESS AGAIN"
-                                                                     : (i == IT_CLOSE ? "CLOSE MENU" : "QUIT GAME"),
-                          i == s_sel, 0);
-            else
-                ui_option_row(hdc, &f, &row, ITEM_NAME[i], val, i == s_sel, 0, &s_prev_r[i], &s_next_r[i]);
+            value_text(id, val, sizeof val);
+            if (off) flags |= UI_ROW_OFF;
+            if (su_rows[id].next_start) flags |= UI_ROW_NEXT_START;
+            ui_setting_row(hdc, &f, &row, su_rows[id].label, val, i == s_sel, 0, flags, &s_prev_r[i], &s_next_r[i]);
+            if (i == s_sel) { sel_id = id; why = off; }
         }
-        hint = "Click or use the arrows to change a setting (widescreen and language: next start). Tabs or Page Down: "
-               "the other pages. F1 or Esc closes.";
+        SetRect(&help, rx0, y + bh - ui_px(&f, 84) - ui_px(&f, 190), rx1, y + bh - ui_px(&f, 84));
+        if (s_page == PAGE_GRAPHICS && !hires_installed() && tj_state() != TJ_IDLE) {
+            RECT bar;                            /* how far the texture pack's download is */
+            char line[200];
+            int st = tj_state();
+            tj_text(line, sizeof line);
+            SetRect(&bar, rx0, ry + 5 * ui_px(&f, 50) + ui_px(&f, 16), rx1, ry + 5 * ui_px(&f, 50) + ui_px(&f, 52));
+            ui_progress(hdc, &f, &bar, tj_permille(), line, st == TJ_FAILED ? RGB(247, 148, 29) : 0);
+        }   /* level with the art panel's foot */
+        if (sel_id >= 0)
+            ui_help_box(hdc, &f, &help, su_rows[sel_id].label,
+                        sel_id == SU_HIRES && !hires_installed()
+                        ? (tj_state() == TJ_RUNNING
+                           ? "The hi-res texture pack is downloading and installing while you play. Enter, A or a click "
+                             "stops it; the download so far is kept for next time."
+                           : "The hi-res texture pack is not installed. Enter, A or a click downloads it (3.8 GB) and "
+                             "installs it (6.8 GB) while you play; the game uses it from the next level.")
+                        : su_rows[sel_id].help, why, su_rows[sel_id].next_start);
+        else
+            ui_help_box(hdc, &f, &help, PAGE_TITLE[s_page], PAGE_ABOUT[s_page], NULL, 0);
+        SetRect(&art, x + ui_px(&f, 612), y + ui_px(&f, 156), x + bw - ui_px(&f, 48), y + bh - ui_px(&f, 84));
+        ui_art_panel(hdc, &f, &art, TAB_ICON[s_page], PAGE_TITLE[s_page]);
+        hint = "Arrows or a click change a setting. Page Up / Down or LB / RB: the other tabs. F1 or Esc closes.";
     }
-    SetRect(&foot, x + ui_px(&f, 36), y + bh - ui_px(&f, 52), x + bw - ui_px(&f, 36), y + bh - ui_px(&f, 16));
+    /* the footer: the hint (or the update banner), CLOSE MENU and QUIT GAME on every tab */
+    SetRect(&s_btn_r[1], x + bw - ui_px(&f, 36) - ui_px(&f, 170), y + bh - ui_px(&f, 64),
+            x + bw - ui_px(&f, 36), y + bh - ui_px(&f, 22));
+    SetRect(&s_btn_r[0], s_btn_r[1].left - ui_px(&f, 10) - ui_px(&f, 170), s_btn_r[1].top,
+            s_btn_r[1].left - ui_px(&f, 10), s_btn_r[1].bottom);
+    ui_button(hdc, &f, &s_btn_r[0], "CLOSE MENU", opt_page() && s_sel == row_close(), 0);
+    ui_button(hdc, &f, &s_btn_r[1], s_set_armed ? "PRESS AGAIN" : "QUIT GAME", opt_page() && s_sel == row_quit(), 0);
+    SetRect(&foot, x + ui_px(&f, 36), s_btn_r[0].top, s_btn_r[0].left - ui_px(&f, 14), s_btn_r[0].bottom);
     SetRect(&s_upd_r, 0, 0, 0, 0);
     if (!s_listen && update_available()) {
         UpdInfo u;
         char t[320];
         upd_get(&u);
-        snprintf(t, sizeof t, T("Version %s is available (you have %s). Select UPDATE, press U or click it."),
-                 u.latest, H2N_VERSION);
-        ui_update_banner(hdc, &f, &foot, t, s_page == PAGE_VIDEO && s_sel == IT_UPDATE, 0, &s_upd_r);
+        snprintf(t, sizeof t, T("Version %s is available (you have %s)."), u.latest, H2N_VERSION);
+        ui_update_banner(hdc, &f, &foot, t, opt_page() && s_sel == row_update(), 0, &s_upd_r);
     } else
         ui_text(hdc, f.fine, s_listen ? RGB(247, 148, 29) : RGB(150, 178, 210), &foot, hint,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                DT_LEFT | DT_VCENTER | DT_WORDBREAK);
     ui_fonts_free(&f);
 }
 
@@ -955,8 +963,6 @@ static void move_row(int dir)
         return;
     }
     s_sel += dir;
-    if (s_page == PAGE_VIDEO && s_sel == IT_SYSLINK && !syslink_shown())
-        s_sel += dir;                          /* the hidden System Link row */
     if (s_sel < 0) s_sel = -1;                 /* up from the first row: the tabs */
     if (s_sel >= n) s_sel = n - 1;
 }
@@ -1049,7 +1055,7 @@ static void on_key(WPARAM w)
             save_binds();
         }
     }
-    if (s_sel != IT_QUIT || s_page != PAGE_VIDEO)
+    if (!opt_page() || s_sel != row_quit())
         s_set_armed = 0;
 }
 
@@ -1133,6 +1139,8 @@ static void poll_pad(void)
         return;
     }
 
+    if (mode == MODE_SET && (press & 0x0100)) on_key(VK_PRIOR);   /* LB (the Xbox pad's black): the tab before */
+    if (mode == MODE_SET && (press & 0x0200)) on_key(VK_NEXT);    /* RB (white): the next tab */
     if (press & 0x0001) on_key(VK_UP);
     if (press & 0x0002) on_key(VK_DOWN);
     if (press & 0x0004) on_key(VK_LEFT);
@@ -1235,6 +1243,18 @@ static int on_mouse(UINT m, WPARAM w, LPARAM l)
                 s_set_armed = 0;
                 return 1;
             }
+    for (i = 0; i < 2; i++)                          /* CLOSE MENU, QUIT GAME */
+        if (PtInRect(&s_btn_r[i], p)) {
+            if (opt_page()) {
+                if (s_sel != (i ? row_quit() : row_close())) s_set_armed = 0;
+                s_sel = i ? row_quit() : row_close();   /* pointing selects */
+            }
+            if (left) {
+                if (i) quit_press();
+                else close_overlay();
+            }
+            return 1;
+        }
 #ifndef H2_DOWNLOADER
     if (s_page == PAGE_EXTRAS) {
         extras_hover(p.x, p.y);
@@ -1245,10 +1265,10 @@ static int on_mouse(UINT m, WPARAM w, LPARAM l)
         return 1;
     }
 #endif
-    if (s_page == PAGE_VIDEO) {
+    if (opt_page()) {
         if (update_available() && PtInRect(&s_upd_r, p))
-            s_sel = IT_UPDATE;                       /* pointing at UPDATE selects it */
-        for (i = 0; i < IT_COUNT; i++) {
+            s_sel = row_update();                    /* pointing at UPDATE selects it */
+        for (i = 0; i < s_nids; i++) {
             if (!PtInRect(&s_row_r[i], p))
                 continue;
             if (s_sel != i)
@@ -1257,8 +1277,8 @@ static int on_mouse(UINT m, WPARAM w, LPARAM l)
             if (left) {
                 if (PtInRect(&s_prev_r[i], p)) nudge(i, -1);
                 else if (PtInRect(&s_next_r[i], p)) nudge(i, 1);
-                else activate(i);                    /* a setting steps on; CLOSE / QUIT press */
-            } else if (right && i < IT_CLOSE)
+                else activate(i);                    /* a click on the row steps it on */
+            } else if (right)
                 nudge(i, -1);
             break;
         }
@@ -1327,6 +1347,21 @@ static LRESULT CALLBACK subclass_proc(HWND h, UINT m, WPARAM w, LPARAM l)
     return CallWindowProcA(s_oldproc, h, m, w, l);
 }
 
+/* The texture pack's download: log its changes, and have the renderer read the pack once it is in. */
+static void tex_job_watch(void)
+{
+    static int last = TJ_IDLE;
+    int st = tj_state();
+    if (st != last) {
+        char line[220];
+        extern void texpack_rescan(void);
+        tj_text(line, sizeof line);
+        fprintf(stderr, "[TEXTURES] %s\n", line);
+        if (st == TJ_DONE) texpack_rescan();
+        last = st;
+    }
+}
+
 static LRESULT CALLBACK overlay_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_TIMER) {
@@ -1347,6 +1382,7 @@ static LRESULT CALLBACK overlay_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         poll_pad();
 #ifndef H2_DOWNLOADER
         video_sound_tick();
+        tex_job_watch();
 #endif
 #ifdef RECOMP_DEBUG_TOOLS
         fps_tick();

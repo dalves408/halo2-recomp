@@ -14,7 +14,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LANGS = ['ja', 'de', 'fr', 'es', 'it', 'ko', 'zh']   # h2_lang.h's order after English
-SOURCES = ['src/overlay.c', 'src/halo_ui.c', 'src/keybinds.c', 'native/config/config.c', 'native/config/extras.c']
+SOURCES = ['src/overlay.c', 'src/settings_table.h', 'src/settings_ui.c', 'src/halo_ui.c', 'src/keybinds.c', 'native/config/config.c', 'native/config/extras.c']
 FMT = re.compile(r'%[-+ 0#]*\d*(?:\.\d+)?(?:ll|l|h)?[diuxXsc%]')
 
 

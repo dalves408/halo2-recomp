@@ -1,6 +1,8 @@
 /*
- * Insignia Setup.exe -- puts a player's own Xbox console identity and Xbox
- * Live (Insignia) account into this Halo 2 install.
+ * identity.c -- config.exe's XBOX LIVE tab (identity.h): puts a player's own
+ * Xbox console identity and Xbox Live (Insignia) account into this Halo 2
+ * install. It was Insignia Setup.exe (src/insignia_setup.c until 1.1.8); the
+ * checks, saving and recovery are the same code, config.exe draws the tab.
  *
  * Xbox Live knows a console by its EEPROM and its hard-drive key, and keeps
  * the console's accounts in a hidden area of its drive (partition 0, sectors
@@ -18,7 +20,7 @@
  * hardware: the player's own BIOS and MCPX boot ROM must unlock the EEPROM's
  * sealed section (only an EEPROM a real console wrote passes its HMAC check),
  * and the hard-drive key given must be the one sealed inside. Until then
- * Save and Recover stay disabled, and this program itself never opens a
+ * Save and Recover stay locked, and this program itself never opens a
  * network connection: Recover runs the game, whose router only lets a
  * verified identity out (console_id.c, nvnet_nat.c).
  *
@@ -40,19 +42,20 @@
 
 #include "h2_layout.h"
 #include "halo_ui.h"
+#include "identity.h"
 
 #pragma comment(lib, "comdlg32.lib")
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "bcrypt.lib")
 
-#define APP_TITLE "Halo 2 - Insignia Setup"
+#define APP_TITLE "Halo 2 Recomp - Xbox Live"
 
 enum { ID_EE_EDIT = 100, ID_EE_BROWSE, ID_EE_STATUS, ID_BIOS, ID_BIOS_STATUS, ID_KEY_EDIT, ID_KEY_SHOW,
        ID_KEY_FILE, ID_KEY_STATUS, ID_ACC_EDIT, ID_ACC_BROWSE, ID_ACC_STATUS, ID_RECOVER, ID_SAVE,
        ID_CLOSE, ID_STATUS };
 
-static HWND s_main, s_ee, s_ee_st, s_bios_st, s_key, s_key_st, s_acc, s_acc_st, s_status;
-static HWND s_btn_save, s_btn_recover;
+static HWND s_main, s_key;                  /* config.exe's window; the hard-drive key's edit box (its child) */
+static char s_ee[MAX_PATH], s_ee_st[256], s_bios_st[256], s_key_st[256], s_acc[MAX_PATH], s_acc_st[256], s_status[256];
 static char s_root[MAX_PATH];               /* the install folder */
 static uint8_t s_eeprom[256];
 static int s_ee_ok;
@@ -66,7 +69,7 @@ static int s_acc_ok;
 static char s_gamertags[256];
 static int s_cli;
 
-static void say(HWND w, const char *t) { SetWindowTextA(w, t); }
+static void say(char *w, const char *t) { snprintf(w, 256, "%s", t); }
 
 static void tell(const char *text, UINT icon)
 {
@@ -85,11 +88,10 @@ static void path_in(const char *rel, char *out, size_t n) { snprintf(out, n, "%s
 #define SK_EDIT  RGB(4, 16, 38)
 typedef struct { RECT r; const char *title; } SkPanel;
 typedef struct { SkPanel p[8]; int n; const char *title; int band_h; } Skin;
-static Skin s_skin_main, s_skin_rec;
+static Skin s_skin_rec;
 static UiFonts s_f;
 static HBRUSH s_br_panel, s_br_edit;
 static int s_show_key;                      /* the hard-drive key shown in clear */
-static int s_yoff;                          /* the main window's controls sit below its title band */
 
 static void skin_init(void)
 {
@@ -517,13 +519,11 @@ static void update_state(void)
     }
     SecureZeroMemory(t, sizeof t);
     v = verified();
-    EnableWindow(s_btn_save, v);
-    EnableWindow(s_btn_recover, v);
     if (!v) {
         say(s_status, "Locked: nothing is saved or sent until steps 1-3 are verified.");
     } else {
         t[0] = 0;
-        GetWindowTextA(s_status, t, sizeof t);
+        snprintf(t, sizeof t, "%s", s_status);
         if (!t[0] || strncmp(t, "Locked", 6) == 0)
             say(s_status, "Verified against your console's hardware. Save, then add your account.");
     }
@@ -536,7 +536,7 @@ static void bios_step(const char *bios_path, const char *mcpx_path)
     int i, r;
     if (!s_ee_ok) { say(s_bios_st, "Choose your console's EEPROM in step 1 first: the BIOS is checked against it."); return; }
     say(s_bios_st, "Checking...");
-    UpdateWindow(s_bios_st);
+    if (s_main) { InvalidateRect(s_main, NULL, FALSE); UpdateWindow(s_main); }   /* "Checking..." before the work */
     r = unlock_with_bios(bios_path, mcpx_path, &rev);
     if (r == 1) { say(s_bios_st, "Those are not a BIOS image (256 KB-1 MB) and an MCPX boot ROM (512 bytes)."); update_state(); return; }
     if (r == 2) {
@@ -925,7 +925,7 @@ static void recover(void)
     if (!verified()) { tell("Recover is locked until your identity is verified (steps 1-3).", MB_ICONWARNING); return; }
     if (!save_identity()) return;
     h2_bin_path(s_root, "halo2_recomp.exe", exe, sizeof exe);
-    if (GetFileAttributesA(exe) == INVALID_FILE_ATTRIBUTES) { tell("halo2_recomp.exe was not found beside Insignia Setup.", MB_ICONERROR); return; }
+    if (GetFileAttributesA(exe) == INVALID_FILE_ATTRIBUTES) { tell("halo2_recomp.exe was not found beside config.exe.", MB_ICONERROR); return; }
     if (!ask_recover(tag, sizeof tag, num, sizeof num)) { SecureZeroMemory(num, sizeof num); return; }
     for (i = 0; num[i]; i++) if (num[i] >= '0' && num[i] <= '9') digits++;
     if (!tag[0] || digits != 16) {
@@ -1017,7 +1017,7 @@ static void load_current(void)
     char path[MAX_PATH];
     path_data("Identity\\eeprom.bin", path, sizeof path);
     if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) { update_state(); return; }
-    SetWindowTextA(s_ee, path);
+    snprintf(s_ee, sizeof s_ee, "%s", path);
     check_eeprom(path);
     unlock_with_saved_key();
     if (s_unlocked)
@@ -1026,73 +1026,6 @@ static void load_current(void)
     path_data("Identity\\hddinfo.txt", path, sizeof path);
     if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) key_from_hddinfo(path);
     update_state();
-}
-
-/* The install folder: the one holding build-ninja\ (this program lives there). */
-static void find_root(void)
-{
-    char *sl;
-    const char *e = getenv("H2_ROOT");
-    if (e && *e) { strcpy_s(s_root, sizeof s_root, e); return; }
-    GetModuleFileNameA(NULL, s_root, sizeof s_root);
-    if ((sl = strrchr(s_root, '\\')) != NULL) *sl = 0;
-    if ((sl = strrchr(s_root, '\\')) != NULL && _stricmp(sl + 1, "build-ninja") == 0) *sl = 0;
-}
-
-/* ---- window ----------------------------------------------------------------------------------- */
-static HWND mk(const char *cls, const char *text, DWORD style, int x, int y, int w, int h, int id)
-{
-    if ((style & 0xF) == BS_GROUPBOX && cls[0] == 'B') {    /* a panel the window paints */
-        skin_panel(&s_skin_main, x, y + s_yoff, w, h, text);
-        return NULL;
-    }
-    return skin_mk(s_main, cls, text, style, x, y + s_yoff, w, h, id);
-}
-
-static void make_ui(void)
-{
-    int y = 12;
-    skin_init();
-    s_yoff = 76;
-    s_skin_main.n = 0;
-    s_skin_main.title = "INSIGNIA SETUP";
-    s_skin_main.band_h = 60;
-    skin_panel(&s_skin_main, 10, s_yoff + 4, 572, 56, NULL);
-    mk("STATIC", "Play Halo 2 on Xbox Live through Insignia with your own Xbox console's identity and account. "
-       "Your console must already be registered with Insignia. Nothing is sent anywhere until your EEPROM and "
-       "hard-drive key are verified against your console's own BIOS.", SS_LEFT, 22, y - 2, 552, 44, 0);
-    y += 54;
-    mk("BUTTON", "1. Your console's EEPROM (eeprom.bin)", BS_GROUPBOX, 10, y, 572, 86, 0);
-    s_ee = mk("EDIT", "", ES_AUTOHSCROLL | ES_READONLY, 24, y + 24, 440, 23, ID_EE_EDIT);
-    mk("BUTTON", "Browse...", BS_PUSHBUTTON | WS_TABSTOP, 474, y + 23, 96, 25, ID_EE_BROWSE);
-    s_ee_st = mk("STATIC", "Needed: the EEPROM backed up from your console.", SS_LEFT, 24, y + 56, 546, 20, ID_EE_STATUS);
-    y += 96;
-    mk("BUTTON", "2. Your console's BIOS and MCPX boot ROM (proof it is real hardware)", BS_GROUPBOX, 10, y, 572, 86, 0);
-    mk("BUTTON", "Choose BIOS + MCPX ROM...", BS_PUSHBUTTON | WS_TABSTOP, 24, y + 22, 180, 25, ID_BIOS);
-    mk("STATIC", "Read only to check the EEPROM and make Halo 2's keys; the BIOS itself is not kept.",
-       SS_LEFT, 214, y + 20, 356, 30, 0);
-    s_bios_st = mk("STATIC", "Needed: your console's BIOS and MCPX boot ROM, to prove the EEPROM is a real console's.",
-                   SS_LEFT, 24, y + 54, 546, 28, ID_BIOS_STATUS);
-    y += 96;
-    mk("BUTTON", "3. Your console's hard-drive key", BS_GROUPBOX, 10, y, 572, 86, 0);
-    s_key = mk("EDIT", "", ES_AUTOHSCROLL | ES_PASSWORD | WS_TABSTOP, 24, y + 24, 260, 23, ID_KEY_EDIT);
-    mk("BUTTON", "Show", BS_AUTOCHECKBOX | WS_TABSTOP, 292, y + 25, 60, 22, ID_KEY_SHOW);
-    mk("BUTTON", "From hddinfo.txt...", BS_PUSHBUTTON | WS_TABSTOP, 430, y + 23, 140, 25, ID_KEY_FILE);
-    s_key_st = mk("STATIC", "", SS_LEFT, 24, y + 56, 546, 20, ID_KEY_STATUS);
-    y += 96;
-    mk("BUTTON", "4. Your Xbox Live account", BS_GROUPBOX, 10, y, 572, 116, 0);
-    mk("STATIC", "Recover it from Insignia (gamertag + the 16-digit number on your insignia.live Web Dashboard), "
-       "or load it from your console's drive dump, a raw drive image or an xemu drive (.qcow2):",
-       SS_LEFT, 24, y + 20, 546, 30, 0);
-    s_acc = mk("EDIT", "", ES_AUTOHSCROLL | ES_READONLY, 24, y + 54, 440, 23, ID_ACC_EDIT);
-    mk("BUTTON", "Browse...", BS_PUSHBUTTON | WS_TABSTOP, 474, y + 53, 96, 25, ID_ACC_BROWSE);
-    s_acc_st = mk("STATIC", "Optional: an account from a drive, or recover one from Insignia.", SS_LEFT, 24, y + 86, 360, 20, ID_ACC_STATUS);
-    s_btn_recover = mk("BUTTON", "Recover from Insignia...", BS_PUSHBUTTON | WS_TABSTOP, 394, y + 82, 176, 25, ID_RECOVER);
-    y += 128;
-    skin_panel(&s_skin_main, 10, y + s_yoff - 6, 572, 40, NULL);
-    s_status = mk("STATIC", "", SS_LEFT, 22, y + 1, 354, 26, ID_STATUS);
-    s_btn_save = mk("BUTTON", "Save", BS_DEFPUSHBUTTON | WS_TABSTOP, 386, y, 92, 28, ID_SAVE);
-    mk("BUTTON", "Close", BS_PUSHBUTTON | WS_TABSTOP, 488, y, 92, 28, ID_CLOSE);
 }
 
 static int browse(const char *filter, char *path, DWORD n)
@@ -1109,72 +1042,12 @@ static int browse(const char *filter, char *path, DWORD n)
     return GetOpenFileNameA(&o);
 }
 
-static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
-{
-    char path[MAX_PATH];
-    switch (m) {
-    case WM_CREATE:
-        s_main = h;
-        make_ui();
-        load_current();
-        return 0;
-    case WM_COMMAND:
-        switch (LOWORD(w)) {
-        case ID_EE_BROWSE:
-            if (browse("EEPROM (*.bin)\0*.bin\0All files\0*.*\0", path, sizeof path)) { SetWindowTextA(s_ee, path); check_eeprom(path); }
-            return 0;
-        case ID_BIOS: {
-            char mcpx[MAX_PATH];
-            MessageBoxA(s_main, "Choose your console's BIOS image first, then its MCPX boot ROM:\n\n"
-                        "MCPX 1.0 for an Xbox 1.0 (kernels 3944, 4034, 4036, 4627)\n"
-                        "MCPX 1.1 for an Xbox 1.1-1.6 (kernels 4817 to 5838)\n\n"
-                        "They prove the EEPROM came from a real console and make Halo 2's keys. "
-                        "The BIOS and ROM are not copied or kept.", APP_TITLE, MB_ICONINFORMATION);
-            if (browse("BIOS image (*.bin)\0*.bin\0All files\0*.*\0", path, sizeof path) &&
-                browse("MCPX boot ROM (*.bin)\0*.bin\0All files\0*.*\0", mcpx, sizeof mcpx))
-                bios_step(path, mcpx);
-            return 0;
-        }
-        case ID_KEY_FILE:
-            if (browse("hddinfo.txt\0*.txt\0All files\0*.*\0", path, sizeof path)) key_from_hddinfo(path);
-            return 0;
-        case ID_KEY_EDIT:
-            if (HIWORD(w) == EN_CHANGE) update_state();
-            return 0;
-        case ID_KEY_SHOW:
-            s_show_key = !s_show_key;
-            SendMessageA(s_key, EM_SETPASSWORDCHAR, s_show_key ? 0 : (WPARAM)'*', 0);
-            InvalidateRect(s_key, NULL, TRUE);
-            InvalidateRect((HWND)l, NULL, TRUE);
-            return 0;
-        case ID_ACC_BROWSE:
-            if (browse("Drive dump or image (*.bin;*.img;*.qcow2;*.raw)\0*.bin;*.img;*.qcow2;*.raw\0All files\0*.*\0", path, sizeof path)) {
-                SetWindowTextA(s_acc, path);
-                check_accounts(path);
-            }
-            return 0;
-        case ID_RECOVER: recover(); return 0;
-        case ID_SAVE: save(); return 0;
-        case ID_CLOSE: DestroyWindow(h); return 0;
-        }
-        break;
-    case WM_DESTROY:
-        PostQuitMessage(0);
-        return 0;
-    }
-    {
-        LRESULT r;
-        if (skin_msg(h, m, w, l, &s_skin_main, &r)) return r;
-    }
-    return DefWindowProcA(h, m, w, l);
-}
-
-/* "Insignia Setup.exe" --eeprom FILE --bios FILE --mcpx FILE [--hdd-key HEX | --hddinfo FILE]
+/* config.exe --eeprom FILE --bios FILE --mcpx FILE [--hdd-key HEX | --hddinfo FILE]
  *                      [--drive FILE] [--check]
- * does what the window does, without it. --check verifies and saves nothing.
+ * does what the XBOX LIVE tab does, without a window. --check verifies and saves nothing.
  * Exit 0 verified (and saved unless --check); 3 EEPROM; 4 BIOS/MCPX; 5 key;
  * 6 save failed; 2 usage. Never touches the network. */
-static int run_args(void)
+int id_cli(void)
 {
     const char *ee = NULL, *key = NULL, *info = NULL, *drive = NULL, *bios = NULL, *mcpx = NULL;
     char t[256];
@@ -1194,66 +1067,133 @@ static int run_args(void)
         i++;
     }
     s_cli = 1;
+    if (!s_root[0]) id_find_root(s_root, sizeof s_root);
+    if (!s_key) s_key = CreateWindowExA(0, "EDIT", "", 0, 0, 0, 10, 10, NULL, NULL, GetModuleHandleA(NULL), NULL);
     {   /* stderr redirected to a file or pipe: keep it; else the calling console */
         HANDLE h = GetStdHandle(STD_ERROR_HANDLE);
         if ((h == NULL || h == INVALID_HANDLE_VALUE) && AttachConsole(ATTACH_PARENT_PROCESS))
             freopen("CONOUT$", "w", stderr);
     }
     if (!ee || !bios || !mcpx) {
-        fprintf(stderr, "usage: \"Insignia Setup.exe\" --eeprom FILE --bios FILE --mcpx FILE "
+        fprintf(stderr, "usage: config.exe --eeprom FILE --bios FILE --mcpx FILE "
                         "[--hdd-key HEX | --hddinfo FILE] [--drive FILE] [--root DIR] [--check]\n");
         return 2;
     }
     check_eeprom(ee);
-    GetWindowTextA(s_ee_st, t, sizeof t); fprintf(stderr, "EEPROM: %s\n", t);
+    snprintf(t, sizeof t, "%s", s_ee_st); fprintf(stderr, "EEPROM: %s\n", t);
     if (!s_ee_ok) return 3;
     if (key) SetWindowTextA(s_key, key);
     else if (info) key_from_hddinfo(info);
     bios_step(bios, mcpx);
-    GetWindowTextA(s_bios_st, t, sizeof t); fprintf(stderr, "BIOS: %s\n", t);
+    snprintf(t, sizeof t, "%s", s_bios_st); fprintf(stderr, "BIOS: %s\n", t);
     if (!s_unlocked || !s_have_titlekeys) return 4;
     update_state();
-    GetWindowTextA(s_key_st, t, sizeof t); fprintf(stderr, "Hard-drive key: %s\n", t);
+    snprintf(t, sizeof t, "%s", s_key_st); fprintf(stderr, "Hard-drive key: %s\n", t);
     if (!verified()) return 5;
-    if (drive) { check_accounts(drive); GetWindowTextA(s_acc_st, t, sizeof t); fprintf(stderr, "Drive: %s\n", t); }
+    if (drive) { check_accounts(drive); snprintf(t, sizeof t, "%s", s_acc_st); fprintf(stderr, "Drive: %s\n", t); }
     if (check) { fprintf(stderr, "Verified. Nothing saved (--check).\n"); return 0; }
     save();
-    GetWindowTextA(s_status, t, sizeof t);
+    snprintf(t, sizeof t, "%s", s_status);
     fprintf(stderr, "%s\n", t);
     return strncmp(t, "Saved", 5) == 0 || strncmp(t, "Identity saved", 14) == 0 ? 0 : 6;
 }
 
-int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
+/* ---- config.exe's XBOX LIVE tab (identity.h) --------------------------------------------------- */
+void id_find_root(char *root, size_t n)
 {
-    WNDCLASSA wc;
-    MSG msg;
-    RECT r = { 0, 0, 592, 530 + 76 };
-    (void)prev; (void)cmd;
-    find_root();
-    InitCommonControls();
-    memset(&wc, 0, sizeof wc);
-    wc.lpfnWndProc = wndproc;
-    wc.hInstance = inst;
-    wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
-    wc.hIcon = LoadIconA(inst, MAKEINTRESOURCEA(1));
-    wc.hbrBackground = NULL;
-    wc.lpszClassName = "Halo2InsigniaSetup";
-    RegisterClassA(&wc);
-    AdjustWindowRect(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
-    if (__argc > 1) {                          /* the controls exist (hidden) so the checks are the same code */
-        int i;
-        for (i = 1; i + 1 < __argc; i++) if (!strcmp(__argv[i], "--root")) strcpy_s(s_root, sizeof s_root, __argv[i + 1]);
-    }
-    CreateWindowExA(0, wc.lpszClassName, APP_TITLE,
-                    WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN | (__argc > 1 ? 0 : WS_VISIBLE),
-                    CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, inst, NULL);
-    if (__argc > 1)
-        return run_args();
-    ShowWindow(s_main, show);
-    while (GetMessageA(&msg, NULL, 0, 0) > 0) {
-        if (IsDialogMessageA(s_main, &msg)) continue;
-        TranslateMessage(&msg);
-        DispatchMessageA(&msg);
-    }
-    return (int)msg.wParam;
+    char *sl;
+    const char *e = getenv("H2_ROOT");
+    if (e && *e) { strcpy_s(root, n, e); return; }
+    GetModuleFileNameA(NULL, root, (DWORD)n);
+    if ((sl = strrchr(root, '\\')) != NULL) *sl = 0;
+    if ((sl = strrchr(root, '\\')) != NULL && _stricmp(sl + 1, "build-ninja") == 0) *sl = 0;
 }
+
+int id_cli_wanted(void)
+{
+    int i;
+    for (i = 1; i < __argc; i++)
+        if (!strcmp(__argv[i], "--eeprom") || !strcmp(__argv[i], "--check")) return 1;
+    return 0;
+}
+
+void id_init(HWND owner, const char *root, int key_id)
+{
+    s_main = owner;
+    snprintf(s_root, sizeof s_root, "%s", root);
+    s_key = CreateWindowExA(0, "EDIT", "", WS_CHILD | ES_AUTOHSCROLL | ES_PASSWORD | WS_TABSTOP, 0, 0, 10, 10, owner,
+                            (HMENU)(INT_PTR)key_id, GetModuleHandleA(NULL), NULL);
+    SendMessageA(s_key, EM_LIMITTEXT, 40, 0);
+    /* what each step needs, until it is done (the old window's first lines) */
+    say(s_ee_st, "Needed: the EEPROM backed up from your console.");
+    say(s_bios_st, "Needed: your console's BIOS and MCPX boot ROM, to prove the EEPROM is a real console's.");
+    say(s_acc_st, "Optional: an account from a drive, or recover one from Insignia.");
+    load_current();
+}
+
+HWND id_key_edit(void) { return s_key; }
+void id_key_changed(void) { update_state(); }
+int  id_verified(void) { return verified(); }
+int  id_key_shown(void) { return s_show_key; }
+
+const char *id_text(int which)
+{
+    switch (which) {
+    case ID_T_EEPROM: return s_ee;
+    case ID_T_EEPROM_STATUS: return s_ee_st;
+    case ID_T_BIOS_STATUS: return s_bios_st;
+    case ID_T_KEY_STATUS: return s_key_st;
+    case ID_T_DRIVE: return s_acc;
+    case ID_T_DRIVE_STATUS: return s_acc_st;
+    case ID_T_STATUS: return s_status;
+    }
+    return "";
+}
+
+void id_browse_eeprom(void)
+{
+    char path[MAX_PATH];
+    if (browse("EEPROM (*.bin)\0*.bin\0All files\0*.*\0", path, sizeof path)) {
+        snprintf(s_ee, sizeof s_ee, "%s", path);
+        check_eeprom(path);
+    }
+}
+
+void id_choose_bios(void)
+{
+    char path[MAX_PATH], mcpx[MAX_PATH];
+    MessageBoxA(s_main, "Choose your console's BIOS image first, then its MCPX boot ROM:\n\n"
+                "MCPX 1.0 for an Xbox 1.0 (kernels 3944, 4034, 4036, 4627)\n"
+                "MCPX 1.1 for an Xbox 1.1-1.6 (kernels 4817 to 5838)\n\n"
+                "They prove the EEPROM came from a real console and make Halo 2's keys. "
+                "The BIOS and ROM are not copied or kept.", APP_TITLE, MB_ICONINFORMATION);
+    if (browse("BIOS image (*.bin)\0*.bin\0All files\0*.*\0", path, sizeof path) &&
+        browse("MCPX boot ROM (*.bin)\0*.bin\0All files\0*.*\0", mcpx, sizeof mcpx))
+        bios_step(path, mcpx);
+}
+
+void id_key_from_file(void)
+{
+    char path[MAX_PATH];
+    if (browse("hddinfo.txt\0*.txt\0All files\0*.*\0", path, sizeof path)) key_from_hddinfo(path);
+}
+
+void id_toggle_show_key(void)
+{
+    s_show_key = !s_show_key;
+    SendMessageA(s_key, EM_SETPASSWORDCHAR, s_show_key ? 0 : (WPARAM)'*', 0);
+    InvalidateRect(s_key, NULL, TRUE);
+}
+
+void id_browse_drive(void)
+{
+    char path[MAX_PATH];
+    if (browse("Drive dump or image (*.bin;*.img;*.qcow2;*.raw)\0*.bin;*.img;*.qcow2;*.raw\0All files\0*.*\0",
+               path, sizeof path)) {
+        snprintf(s_acc, sizeof s_acc, "%s", path);
+        check_accounts(path);
+    }
+}
+
+void id_recover(void) { recover(); }
+void id_save(void) { save(); }

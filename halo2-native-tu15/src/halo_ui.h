@@ -34,7 +34,35 @@ void ui_header(HDC dc, const UiFonts *f, const RECT *band, const char *title,
 /* A setting: label, then "<  value  >". */
 void ui_option_row(HDC dc, const UiFonts *f, const RECT *row, const char *label, const char *value,
                    int selected, int hover, RECT *left, RECT *right);
+/* The same with flags: UI_ROW_NEXT_START draws a small clock after the label (the running game takes it at its
+ * next start); UI_ROW_OFF greys the row and leaves out its arrows (*left and *right come back empty). */
+#define UI_ROW_NEXT_START 1
+#define UI_ROW_OFF        2
+void ui_setting_row(HDC dc, const UiFonts *f, const RECT *row, const char *label, const char *value,
+                    int selected, int hover, int flags, RECT *left, RECT *right);
+void ui_next_start_mark(HDC dc, const UiFonts *f, int cx, int cy, COLORREF c);
 void ui_button(HDC dc, const UiFonts *f, const RECT *r, const char *text, int selected, int hover);
+
+/* The settings pages' art: line icons, the tab strip (evenly split, an icon before each name), a panel with the
+ * page's icon large on a dial, and the help box for the selected setting (its name, what it does, and why it
+ * can't be changed now or that it takes effect at the next start). */
+enum { UI_ICON_DISPLAY, UI_ICON_GRAPHICS, UI_ICON_GAMEPLAY, UI_ICON_NETWORK, UI_ICON_CONTROLS, UI_ICON_EXTRAS,
+       UI_ICON_LIVE };
+void ui_icon(HDC dc, int icon, int cx, int cy, int size, int width, COLORREF c);
+void ui_tabs(HDC dc, const UiFonts *f, const RECT *strip, const char *const *tabs, const int *icons, int n,
+             int active, int focused, int hover, RECT *rects);
+void ui_art_panel(HDC dc, const UiFonts *f, const RECT *r, int icon, const char *title);
+void ui_help_box(HDC dc, const UiFonts *f, const RECT *r, const char *title, const char *text, const char *why_off,
+                 int next_start);
+/* A progress bar: a dark box filled to permille/1000 (none when < 0), text in the middle (text_c 0: white). */
+void ui_progress(HDC dc, const UiFonts *f, const RECT *r, int permille, const char *text, COLORREF text_c);
+/* A panel for a job (the texture download, the Map Pack disc): a title, a line or two, a button at the bottom right
+ * (button NULL: none; its rectangle in *button_r) and, with status, a progress bar beside it (orange text if failed). */
+int ui_job_panel(HDC dc, const UiFonts *f, const RECT *r, const char *title, const char *text, const char *button,
+                 int button_sel, int button_hover, RECT *button_r, int permille, const char *status, int failed);
+/* A tick box with its label; a one-line field (a file path: shortened in the middle; placeholder: dim text). */
+void ui_checkbox(HDC dc, const UiFonts *f, const RECT *r, const char *label, int checked, int hover);
+void ui_field(HDC dc, const UiFonts *f, const RECT *r, const char *text, int placeholder, int hover);
 void ui_section(HDC dc, const UiFonts *f, const RECT *row, const char *text);
 /* The "new version" strip: highlighted text and an UPDATE button (its
  * rectangle in *button). */
@@ -54,6 +82,7 @@ typedef struct {
     int hover_row, hover_col;
     const char *opt_label[UI_MOUSE_ROWS];
     const char *opt_val[UI_MOUSE_ROWS];
+    int opt_flags[UI_MOUSE_ROWS];    /* UI_ROW_* */
 } UiControls;
 int ui_controls_rows(void);
 int ui_controls(HDC dc, const UiFonts *f, const RECT *area, const UiControls *c, UiHit *hits, int max);

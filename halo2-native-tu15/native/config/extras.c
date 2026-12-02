@@ -1,7 +1,10 @@
 /* extras.c: config.exe's EXTRAS page (extras.h).
  *
- * The Multiplayer Map Pack: which packs the game has (<data>\TDATA\4d530064\$c\4d53006400000001..4), and ADD MAP PACK
- * DISC, which runs halo2_mappack.exe (installer/halo2_mappack.c) on the player's disc image or folder.
+ * The Multiplayer Map Pack: which packs the game has (<data>\TDATA\4d530064\$c\4d53006400000001..4), and, while the
+ * packs or the videos are not all there, a form: the disc (an image or its folder: BROWSE, a click on the field, or a
+ * file dropped on the window), whether to copy the bonus videos and to re-encode them to H.264 afterwards, and INSTALL,
+ * which runs halo2_mappack.exe (installer/halo2_mappack.c) on it and then, if ticked, the re-encode, with a progress
+ * bar.
  *
  * The bonus videos, in <install>\extras as the disc has them (MPEG-1 + CRI ADX/AIX, media.c) or as the .mp4 that
  * RE-ENCODE TO H.264 makes of each (Windows' own H.264 and AAC encoders; the .sfd goes once its .mp4 is complete).
@@ -56,8 +59,11 @@ static const char *const LANGS[] = { "en", "de", "fr", "it", "sp", "jp", "ko", "
 static char s_root[MAX_PATH], s_extras[MAX_PATH], s_data[MAX_PATH];
 static HWND s_owner;
 static HBITMAP s_prev[NVID];
-static RECT s_play_r[NVID], s_add_r, s_enc_r;
-static int s_hover = -1;      /* 0..NVID-1 play, 100 add, 101 encode */
+static RECT s_play_r[NVID], s_add_r, s_enc_r, s_disc_r, s_browse_r, s_vid_r, s_rec_r, s_map_r;
+static int s_hover = -1;      /* 0..NVID-1 play, 100 install, 101 encode, 102 field, 103 browse, 104-106 the ticks */
+static char s_disc[MAX_PATH]; /* the form: the disc image or folder chosen (once: one INSTALL does all that is ticked) */
+static int s_want_maps = 1, s_want_videos = 1, s_want_encode = 1;
+static int s_ticks_set;       /* the player changed a tick; until then they follow what is missing */
 static int s_sel = -1;        /* the game page: the video selected with the keys or a pad */
 static int s_ingame;          /* extras_init_game: the F1 menu's page */
 static HWND s_game;           /* the game page: the window the player covers */
@@ -250,14 +256,62 @@ void extras_draw(HDC dc, const UiFonts *f, const RECT *area)
                                              "disc in Config.exe (EXTRAS), or download them here through Xbox Live.");
     else snprintf(t, sizeof t, "No map packs installed. Add them from your Halo 2 Multiplayer Map Pack disc, "
                                 "or download them in the game through Xbox Live.");
-    SetRect(&r, x0 + ui_px(f, 12), y, x1 - (s_ingame ? 0 : ui_px(f, 250)), y + ui_px(f, 44));
-    ui_text(dc, f->fine, RGB(190, 214, 240), &r, t, DT_LEFT | DT_WORDBREAK);
-    SetRect(&s_add_r, 0, 0, 0, 0);
-    if (!s_ingame) {
-        SetRect(&s_add_r, x1 - ui_px(f, 236), y + ui_px(f, 2), x1, y + ui_px(f, 38));
-        ui_button(dc, f, &s_add_r, busy && s_job == JOB_COPY ? "CANCEL" : "ADD MAP PACK DISC...", 0, s_hover == 100);
+    SetRectEmpty(&s_add_r); SetRectEmpty(&s_disc_r); SetRectEmpty(&s_browse_r);
+    SetRectEmpty(&s_vid_r); SetRectEmpty(&s_rec_r); SetRectEmpty(&s_map_r);
+    for (i = 0; i < NVID; i++) any |= s_vstate[i] == 0;      /* here: a video still missing */
+    if (!s_ingame && (n < 3 || any || busy)) {
+        /* The form, one step: the disc once, what to install (ticks), INSTALL. While it runs only the progress
+         * and STOP are left. */
+        RECT row, bar;
+        if (!s_ticks_set && !busy) { s_want_maps = n < 3; s_want_videos = any; }
+        SetRect(&r, x0 + ui_px(f, 12), y, x1, y + ui_px(f, 22));
+        ui_text(dc, f->fine, RGB(190, 214, 240), &r, t, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        y += ui_px(f, 28);
+        if (!busy) {
+            int tx = x0 + ui_px(f, 12);
+            SetRect(&s_browse_r, x1 - ui_px(f, 150), y, x1, y + ui_px(f, 36));
+            SetRect(&s_disc_r, x0 + ui_px(f, 12), y, s_browse_r.left - ui_px(f, 10), y + ui_px(f, 36));
+            ui_field(dc, f, &s_disc_r, s_disc[0] ? s_disc : "Your Map Pack disc: click, BROWSE, or drop its .iso here",
+                     !s_disc[0], s_hover == 102);
+            ui_button(dc, f, &s_browse_r, "BROWSE...", 0, s_hover == 103);
+            y += ui_px(f, 44);
+            SetRect(&s_map_r, tx, y, tx + ui_px(f, 210), y + ui_px(f, 28));
+            ui_checkbox(dc, f, &s_map_r, n >= 3 ? "Maps (installed)" : "Maps (about 430 MB)", s_want_maps, s_hover == 106);
+            tx = s_map_r.right + ui_px(f, 16);
+            SetRect(&s_vid_r, tx, y, tx + ui_px(f, 250), y + ui_px(f, 28));
+            ui_checkbox(dc, f, &s_vid_r, any ? "Bonus videos (about 2.8 GB)" : "Bonus videos (installed)", s_want_videos,
+                        s_hover == 104);
+            tx = s_vid_r.right + ui_px(f, 16);
+            if (s_want_videos) {
+                SetRect(&s_rec_r, tx, y, x1, y + ui_px(f, 28));
+                ui_checkbox(dc, f, &s_rec_r, "Re-encode them to H.264 (smaller)", s_want_encode, s_hover == 105);
+            }
+            y += ui_px(f, 36);
+        } else {
+            SetRect(&r, x0 + ui_px(f, 12), y, x1, y + ui_px(f, 36));
+            ui_text(dc, f->body, RGB(242, 246, 251), &r, s_disc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+            y += ui_px(f, 80);
+        }
+        SetRect(&row, x0 + ui_px(f, 12), y, x1, y + ui_px(f, 38));
+        SetRect(&s_add_r, x1 - ui_px(f, 236), y, x1, y + ui_px(f, 38));
+        ui_button(dc, f, &s_add_r, busy ? (s_job == JOB_COPY ? "STOP" : "STOP RE-ENCODING") : "INSTALL",
+                  !busy && (s_want_maps || s_want_videos), s_hover == 100);
+        SetRect(&bar, row.left, row.top, s_add_r.left - ui_px(f, 12), row.bottom);
+        if (busy || s_status[0]) {
+            char st[200];
+            EnterCriticalSection(&s_lock);
+            snprintf(st, sizeof st, "%s", s_status);
+            LeaveCriticalSection(&s_lock);
+            if (st[0]) ui_progress(dc, f, &bar, busy ? (int)(s_job_frac * 1000) : -1, st, 0);
+        }
+        y += ui_px(f, 50);
+        any = 0;
+    } else {
+        SetRect(&r, x0 + ui_px(f, 12), y, x1, y + ui_px(f, 44));
+        ui_text(dc, f->fine, RGB(190, 214, 240), &r, t, DT_LEFT | DT_WORDBREAK);
+        y += ui_px(f, 52);
+        any = 0;
     }
-    y += ui_px(f, 52);
 
     /* the videos */
     SetRect(&sec, x0, y, x1, y + ui_px(f, 30));
@@ -302,9 +356,8 @@ void extras_draw(HDC dc, const UiFonts *f, const RECT *area)
                     "To watch these, add your Map Pack disc in Config.exe (EXTRAS) and choose to copy its videos.",
                     DT_LEFT | DT_WORDBREAK);
         }
-    } else if (busy && s_job == JOB_ENCODE) {
-        SetRect(&s_enc_r, x1 - ui_px(f, 236), y + ui_px(f, 4), x1, y + ui_px(f, 40));
-        ui_button(dc, f, &s_enc_r, "STOP RE-ENCODING", 0, s_hover == 101);
+    } else if (busy) {
+        /* the form's progress bar shows the job */
     } else if (any && s_any_sfd) {
         SetRect(&s_enc_r, x1 - ui_px(f, 236), y + ui_px(f, 4), x1, y + ui_px(f, 40));
         ui_button(dc, f, &s_enc_r, "RE-ENCODE TO H.264", 0, s_hover == 101);
@@ -313,10 +366,6 @@ void extras_draw(HDC dc, const UiFonts *f, const RECT *area)
                 "The videos are kept exactly as on the disc (MPEG-1, about 2.8 GB). Re-encoding makes them about a "
                 "quarter of the size with Windows' own H.264 encoder; the originals are then removed.",
                 DT_LEFT | DT_WORDBREAK);
-    } else if (!any) {
-        SetRect(&r, x0 + ui_px(f, 12), y + ui_px(f, 4), x1, y + ui_px(f, 44));
-        ui_text(dc, f->fine, RGB(150, 178, 210), &r,
-                "To watch these, add your Map Pack disc and choose to copy its videos.", DT_LEFT | DT_WORDBREAK);
     }
 }
 
@@ -328,13 +377,19 @@ int extras_hover(int x, int y)
     for (i = 0; i < NVID; i++) if (PtInRect(&s_play_r[i], p)) h = i;
     if (PtInRect(&s_add_r, p)) h = 100;
     if (PtInRect(&s_enc_r, p)) h = 101;
+    if (PtInRect(&s_disc_r, p)) h = 102;
+    if (PtInRect(&s_browse_r, p)) h = 103;
+    if (PtInRect(&s_vid_r, p)) h = 104;
+    if (PtInRect(&s_rec_r, p)) h = 105;
+    if (PtInRect(&s_map_r, p)) h = 106;
     if (h == s_hover) return 0;
     s_hover = h;
     return 1;
 }
 
 /* ---- ADD MAP PACK DISC ------------------------------------------------------------------------------------------- */
-typedef struct { char src[MAX_PATH]; int videos; } CopyJob;
+typedef struct { char src[MAX_PATH]; int maps, videos, encode; } CopyJob;
+static DWORD WINAPI encode_thread(LPVOID arg);
 
 static DWORD WINAPI copy_thread(LPVOID arg)
 {
@@ -350,7 +405,8 @@ static DWORD WINAPI copy_thread(LPVOID arg)
 
     h2_bin_path(s_root, "halo2_mappack.exe", exe, sizeof exe);
     if (j->videos)
-        snprintf(cmd, sizeof cmd, "\"%s\" \"%s\" \"%s\" --videos \"%s\"", exe, j->src, s_data, s_extras);
+        snprintf(cmd, sizeof cmd, "\"%s\" \"%s\" \"%s\" --videos \"%s\"%s", exe, j->src, s_data, s_extras,
+                 j->maps ? "" : " --no-maps");
     else
         snprintf(cmd, sizeof cmd, "\"%s\" \"%s\" \"%s\"", exe, j->src, s_data);
     memset(&sa, 0, sizeof sa);
@@ -384,8 +440,11 @@ static DWORD WINAPI copy_thread(LPVOID arg)
         if (!strncmp(line, "PROGRESS ", 9)) {
             unsigned long long done = 0, total = 0;
             if (sscanf(line + 9, "%llu %llu", &done, &total) == 2 && total)
+            {
+                s_job_frac = (double)done / (double)total;
                 set_status("Copying from the Map Pack disc: %d%% (%llu of %llu MB)", (int)(done * 100 / total),
                            done >> 20, total >> 20);
+            }
         } else if (!strncmp(line, "ERROR ", 6)) {
             snprintf(err, sizeof err, "%s", line + 6);
         }
@@ -396,21 +455,28 @@ static DWORD WINAPI copy_thread(LPVOID arg)
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
     if (s_cancel) set_status("Copying stopped. Files already checked are kept; add the disc again to finish.");
-    else if (code == 0) set_status(j->videos ? "The map packs and videos are installed." : "The map packs are installed.");
+    else if (code == 0) set_status(!j->maps ? "The videos are copied." : j->videos ? "The map packs and videos are installed."
+                                                                     : "The map packs are installed.");
     else set_status("%s", err[0] ? err : "The Map Pack disc could not be read.");
-    free(j);
     extras_init(s_owner, s_root);    /* the previews, now there */
+    s_ticks_set = 0;                 /* the ticks follow what is still missing */
+    if (code == 0 && !s_cancel && j->videos && j->encode && any_sfd()) {
+        free(j);                     /* the form's tick: re-encode them now, in this same job */
+        s_job_frac = 0;
+        InterlockedExchange(&s_job, JOB_ENCODE);
+        PostMessageA(s_owner, WM_APP_EXTRAS, 0, 0);
+        return encode_thread(NULL);
+    }
+    free(j);
     InterlockedExchange(&s_job, JOB_NONE);
     PostMessageA(s_owner, WM_APP_EXTRAS, 0, 0);
     return 0;
 }
 
-static void add_disc(HWND owner)
+static int browse_disc(HWND owner)
 {
     OPENFILENAMEA o;
     char file[MAX_PATH] = "";
-    CopyJob *j;
-    int r;
     memset(&o, 0, sizeof o);
     o.lStructSize = sizeof o;
     o.hwndOwner = owner;
@@ -420,21 +486,34 @@ static void add_disc(HWND owner)
     o.nMaxFile = sizeof file;
     o.lpstrTitle = "Select your Halo 2 Multiplayer Map Pack disc (an image, or default.xbe in a folder of its files)";
     o.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
-    if (!GetOpenFileNameA(&o)) return;
+    if (!GetOpenFileNameA(&o)) return 0;
+    extras_set_disc(file);
+    return 1;
+}
+
+void extras_set_disc(const char *path)
+{
+    char *sl;
+    if (!path || !path[0] || extras_busy()) return;
+    snprintf(s_disc, sizeof s_disc, "%s", path);
+    sl = strrchr(s_disc, '\\');           /* default.xbe picked: the folder it is in */
+    if (sl && !_stricmp(sl + 1, "default.xbe")) *sl = 0;
+    set_status("%s", "");
+}
+
+static void install_disc(HWND owner)
+{
+    CopyJob *j;
+    if (!s_want_maps && !s_want_videos) { set_status("Tick what to install: the maps, the videos or both."); return; }
+    if (!s_disc[0] && !browse_disc(owner)) return;
     j = (CopyJob *)calloc(1, sizeof *j);
     if (!j) return;
-    snprintf(j->src, sizeof j->src, "%s", file);
-    {   /* default.xbe picked: the folder it is in */
-        char *sl = strrchr(j->src, '\\');
-        if (sl && !_stricmp(sl + 1, "default.xbe")) *sl = 0;
-    }
-    r = MessageBoxA(owner, "Also copy the bonus videos (about 2.8 GB)?\n\n"
-                           "Another Day at the Beach, Halo 2: Killtacular, the audio test, the Halo 2 announcement "
-                           "trailer and Halo E3 2000. You can re-encode them to H.264 here afterwards to save space.",
-                    "Multiplayer Map Pack", MB_YESNOCANCEL | MB_ICONQUESTION);
-    if (r == IDCANCEL) { free(j); return; }
-    j->videos = r == IDYES;
+    snprintf(j->src, sizeof j->src, "%s", s_disc);
+    j->maps = s_want_maps;
+    j->videos = s_want_videos;
+    j->encode = s_want_videos && s_want_encode;
     s_cancel = 0;
+    s_job_frac = 0;
     if (s_job_thread) { CloseHandle(s_job_thread); s_job_thread = NULL; }
     InterlockedExchange(&s_job, JOB_COPY);
     s_job_thread = CreateThread(NULL, 0, copy_thread, j, 0, NULL);
@@ -456,6 +535,7 @@ static void enc_progress(double p, void *user)
 {
     EncItem *it = (EncItem *)user;
     double all = s_enc.total ? ((double)s_enc.done + p * (double)it->bytes) / (double)s_enc.total : 0;
+    s_job_frac = all;
     set_status("Re-encoding %d of %d (%s): %d%%, all %d%%", s_enc.index + 1, s_enc.count, it->title, (int)(p * 100),
                (int)(all * 100));
 }
@@ -468,6 +548,7 @@ static DWORD WINAPI encode_thread(LPVOID arg)
     char err[200] = "";
     size_t k;
     (void)arg;
+    memset(&s_enc, 0, sizeof s_enc);
     for (i = 0; i < NVID; i++) {
         size_t nl = VIDEOS[i].per_language ? sizeof LANGS / sizeof *LANGS : 1;
         for (k = 0; k < nl && n < 16; k++) {
@@ -1040,10 +1121,17 @@ int extras_click(HWND owner, int x, int y)
     for (i = 0; i < NVID; i++)
         if (PtInRect(&s_play_r[i], p)) { s_sel = i; play(owner ? owner : s_owner, i); return 1; }
     if (PtInRect(&s_add_r, p)) {
-        if (s_job == JOB_COPY) extras_cancel();
-        else if (!extras_busy()) add_disc(owner);
+        if (extras_busy()) extras_cancel();
+        else install_disc(owner);
         return 1;
     }
+    if (PtInRect(&s_disc_r, p) || PtInRect(&s_browse_r, p)) {
+        if (!extras_busy()) browse_disc(owner);
+        return 1;
+    }
+    if (PtInRect(&s_map_r, p)) { if (!extras_busy()) { s_want_maps = !s_want_maps; s_ticks_set = 1; } return 1; }
+    if (PtInRect(&s_vid_r, p)) { if (!extras_busy()) { s_want_videos = !s_want_videos; s_ticks_set = 1; } return 1; }
+    if (PtInRect(&s_rec_r, p)) { if (!extras_busy()) s_want_encode = !s_want_encode; return 1; }
     if (PtInRect(&s_enc_r, p)) {
         if (s_job == JOB_ENCODE) extras_cancel();
         else if (!extras_busy() &&

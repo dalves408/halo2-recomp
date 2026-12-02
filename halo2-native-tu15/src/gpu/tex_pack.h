@@ -12,6 +12,8 @@
  * folder is RECOMP_TEX_PACK, or "textures" in the current directory (the
  * install folder); RECOMP_TEX_PACK=0 turns the pack off. */
 int texpack_enabled(void);
+/* The pack was installed while the game runs (texture_job.c): read the textures folder again. */
+void texpack_rescan(void);
 
 /* The hi-res textures setting (settings.c), switchable at any time: off,
  * texpack_enabled() is 0 and no lookups match. The folder is scanned the

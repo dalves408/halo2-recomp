@@ -10,7 +10,7 @@
  *   - sets the launch scripts' choices: its own window, keyboard, Direct3D 11,
  *     the network (out to the internet only for a verified console identity:
  *     console_id.c, nvnet_nat.c), the hand-over to the content downloader, and
- *     the console identity Insignia Setup saved in data\Identity.
+ *     the console identity config.exe's XBOX LIVE tab saved in data\Identity.
  * The game and downloader processes it starts inherit all of it (H2_FRAME_HWND
  * marks them), so they leave it alone.
  */
@@ -104,7 +104,7 @@ void h2_release_startup(void)
     snprintf(map, sizeof map, "downloader.xbe=%s;default.xbe=%s", p, q);
     set_default("RECOMP_LAUNCH_MAP", map);
 
-    /* The console identity, when Insignia Setup has saved a verified one. The
+    /* The console identity, when config.exe's XBOX LIVE tab has saved a verified one. The
      * game's disk caches are made with it, so it is given on every start. */
     h2_data_path(root, "Identity\\eeprom.bin", p, sizeof p);
     h2_data_path(root, "Identity\\hddinfo.txt", q, sizeof q);

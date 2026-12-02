@@ -58,6 +58,8 @@ FinishedLabel=The hi-res textures are in the game's textures folder and load whe
 
 [Files]
 Source: "{#BuildDir}\halo2_texture_download.exe"; Flags: dontcopy
+; also beside the game: config.exe and the F1 menu run it to download and install the pack later
+Source: "{#BuildDir}\halo2_texture_download.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Code]
 #include "texture_download_code.iss"

@@ -39,7 +39,7 @@ CreateUninstallRegKey=no
 DirExistsWarning=no
 ; a running game or settings program is closed so its exe can be replaced
 CloseApplications=yes
-CloseApplicationsFilter=halo2_recomp.exe,halo2_downloader.exe,config.exe,Insignia Setup.exe,Halo2 Updater.exe
+CloseApplicationsFilter=halo2_recomp.exe,halo2_downloader.exe,config.exe,Insignia Setup.exe,Halo2 Updater.exe,halo2_texture_download.exe
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -66,10 +66,11 @@ FinishedHeadingLabel=Halo 2 Recomp is ready
 Source: "{#BuildDir}\halo2_recomp.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BuildDir}\halo2_downloader.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BuildDir}\Config.exe"; DestDir: "{app}"; DestName: "config.exe"; Flags: ignoreversion
-Source: "{#BuildDir}\Insignia Setup.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BuildDir}\Halo2 Updater.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; the Multiplayer Map Pack disc's maps and videos: run by Setup and by config.exe's EXTRAS page
 Source: "{#BuildDir}\halo2_mappack.exe"; DestDir: "{app}"; Flags: ignoreversion
+; the hi-res texture pack's helper: config.exe and the F1 menu run it to download and install the pack
+Source: "{#BuildDir}\halo2_texture_download.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; controllers (SDL3, zlib license): the game needs it beside halo2_recomp.exe
 Source: "{#BuildDir}\SDL3.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\third_party\SDL3-3.4.20\LICENSE.txt"; DestDir: "{app}"; DestName: "SDL3-LICENSE.txt"; Flags: ignoreversion skipifsourcedoesntexist
@@ -87,13 +88,17 @@ Source: "patches\downloader.xbe.tu15.h2p"; DestDir: "{tmp}\patches"; Flags: igno
 Source: "{#BuildDir}\halo2_texture_download.exe"; Flags: dontcopy
 #endif
 
+[InstallDelete]
+; Insignia Setup became config.exe's XBOX LIVE tab in 1.1.8
+Type: files; Name: "{app}\Insignia Setup.exe"
+Type: files; Name: "{autoprograms}\Halo 2 Recomp Insignia Setup.lnk"
+
 [Dirs]
 Name: "{app}\data"
 
 [Icons]
 Name: "{autoprograms}\Halo 2 Recomp"; Filename: "{app}\halo2_recomp.exe"; WorkingDir: "{app}"
 Name: "{autoprograms}\Halo 2 Recomp Settings"; Filename: "{app}\config.exe"; WorkingDir: "{app}"
-Name: "{autoprograms}\Halo 2 Recomp Insignia Setup"; Filename: "{app}\Insignia Setup.exe"; WorkingDir: "{app}"
 Name: "{autodesktop}\Halo 2 Recomp"; Filename: "{app}\halo2_recomp.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Tasks]
@@ -447,7 +452,7 @@ begin
   else if (CurPageID = wpFinished) and (ImportError = '') then
     WizardForm.FinishedLabel.Caption := 'Halo 2 Recomp ' + NewVer + ' is installed.' + #13#10#13#10 +
       'Settings and controls: the Halo 2 Recomp Settings shortcut, or F1 in the game. ' +
-      'For Xbox Live through Insignia, run Halo 2 Recomp Insignia Setup first.';
+      'For Xbox Live through Insignia, open Halo 2 Recomp Settings (config.exe), XBOX LIVE tab, first.';
   if (CurPageID = wpFinished) and WantMapPack and (MapError = '') then
     WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + #13#10#13#10 +
       'The Multiplayer Map Pack maps are installed.';

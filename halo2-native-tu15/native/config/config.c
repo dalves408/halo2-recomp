@@ -13,67 +13,63 @@
 #include "keybinds.h"
 #include "../../src/h2_lang.h"
 #include "halo_ui.h"
+#include "settings_ui.h"
 #include "update_check.h"
 #include "version.h"
 #include "extras.h"
+#include "identity.h"      /* the XBOX LIVE tab (it was Insignia Setup.exe) */
+#include "texture_job.h"   /* installer/texture_job.c: the hi-res texture pack's download */
 
-/* resolution_scale 0 = Native (the window's own resolution, as in the F1 menu), 1..5 = times 640x480 */
-static const char *const SCALE_TXT[] = { "Native", "1x", "2x", "3x", "4x", "5x" };
-static const char *const OFFON[] = { "Off", "On" };
-static const char *const ANISO_TXT[] = { "Off", "2x", "4x", "8x", "16x" };
-static const int ANISO_VAL[] = { 1, 2, 4, 8, 16 };
-static const char *const AA_TXT[] = { "Off", "SMAA" };
-static const char *const WIDE_TXT[] = { "Off (4:3)", "Auto (monitor)", "16:9", "16:10" };
-static const char *const SENS_TXT[] = { "25%", "50%", "75%", "100%", "125%", "150%", "200%",
-                                        "250%", "300%", "400%", "500%" };
-static const int SENS_VAL[] = { 25, 50, 75, 100, 125, 150, 200, 250, 300, 400, 500 };
-#define SENS_N 11
-
-/* The settings as indexes into the lists above. */
-static const char *const FPS_TXT[] = { "Auto", "60 fps", "30 fps" };
-static const char *const SYSLINK_TXT[] = { "Recomp players", "Xbox and xemu" };
-/* Field of view in steps of 5 (settings.c fov, h2_interp.c): 70 is the game's own */
-static const char *const FOV_TXT[] = { "60", "65", "70 (default)", "75", "80", "85", "90", "95", "100", "105", "110",
-                                       "115", "120" };
-#define FOV_N 13
-enum { V_SCALE, V_FS, V_VSYNC, V_FPS, V_SMOOTH, V_MBLUR, V_FOV, V_CROSS, V_ANISO, V_AA, V_WIDE, V_HUDEDGE, V_HIRES, V_LANG, V_KAI, V_SYSLINK, V_COUNT };
-/* System Link stays the last row: video_rows() leaves it out without a verified identity. */
-static const char *const V_LABEL[V_COUNT] = {
-    "Render scale", "Fullscreen", "VSync", "Frame rate", "Smooth motion", "Motion blur", "Field of view (70 in Xbox Live)",
-    "Centered crosshair", "Anisotropic filter",
-    "Anti-aliasing", "Widescreen (at next start)", "HUD at screen edges", "Hi-res textures (at next start)", "Language (at next start)",
-    "XLink Kai", "System Link (at next start)",
-};
-static const char *const *const V_TXT[V_COUNT] = { SCALE_TXT, OFFON, OFFON, FPS_TXT, OFFON, OFFON, FOV_TXT, OFFON, ANISO_TXT, AA_TXT,
-                                                   WIDE_TXT, OFFON, OFFON, h2_lang_name, OFFON, SYSLINK_TXT };
-static const int V_N[V_COUNT] = { 6, 2, 2, 3, 2, 2, FOV_N, 2, 5, 2, 4, 2, 2, H2_LANG_COUNT, 2, 2 };
-static int s_v[V_COUNT];
-enum { M_AIM, M_SENS, M_INV };
-static const char *const M_LABEL[UI_MOUSE_ROWS] = { "Mouse aim (off in Xbox Live)", "Sensitivity", "Invert" };
-static const char *const *const M_TXT[UI_MOUSE_ROWS] = { OFFON, SENS_TXT, OFFON };
-static const int M_N[UI_MOUSE_ROWS] = { 2, SENS_N, 2 };
-static int s_m[UI_MOUSE_ROWS];
+/* The settings, as indexes into each row's choices (src/settings_ui.h: the table the F1 menu shares). */
+static int s_v[SU_COUNT];
 static KbMap s_map;
 
-/* The window. */
-enum { PAGE_VIDEO, PAGE_CONTROLS, PAGE_EXTRAS, PAGE_COUNT };
+/* The window. The first four pages are the table's tabs (SU_TAB_*). */
+enum { PAGE_DISPLAY, PAGE_GRAPHICS, PAGE_GAMEPLAY, PAGE_NETWORK, PAGE_LIVE, PAGE_CONTROLS, PAGE_EXTRAS, PAGE_COUNT };
 enum { B_RESET, B_SAVE, B_CANCEL, B_COUNT };
 static const char *const B_TXT[B_COUNT] = { "RESET DEFAULTS", "SAVE", "CANCEL" };
-static const char *const TABS[PAGE_COUNT] = { "VIDEO", "CONTROLS", "EXTRAS" };
-#define BASE_W 960
-#define BASE_H 880   /* Motion blur and HUD at screen edges (880); the XLink Kai row (800); the Language row (760); one Anti-aliasing row in place of FXAA and MSAA (was 680, then 640); Field of view (680);
-                      * Centered crosshair (720) */
+static const char *const TABS[PAGE_COUNT] = { "DISPLAY", "GRAPHICS", "GAMEPLAY", "NETWORK", "XBOX LIVE", "CONTROLS",
+                                              "EXTRAS" };
+static const int TAB_ICON[PAGE_COUNT] = { UI_ICON_DISPLAY, UI_ICON_GRAPHICS, UI_ICON_GAMEPLAY, UI_ICON_NETWORK,
+                                          UI_ICON_LIVE, UI_ICON_CONTROLS, UI_ICON_EXTRAS };
+/* The XBOX LIVE tab's buttons (identity.c does the work), and its hard-drive key box (a real edit control). */
+enum { IDB_EEPROM, IDB_BIOS, IDB_KEYFILE, IDB_SHOW, IDB_DRIVE, IDB_RECOVER, IDB_SAVE, IDB_COUNT };
+#define ID_KEY_EDIT 501
+static RECT s_idb_r[IDB_COUNT];
+static int s_hover_idb = -1;
+static HFONT s_key_font;
+static HBRUSH s_key_brush;
+static const char *const PAGE_TITLE[4] = { "Display", "Graphics", "Gameplay", "Network" };
+static const char *const PAGE_ABOUT[4] = {
+    "How the game fills your screen.", "Picture quality and smoothness.",
+    "The view, the HUD and the language.", "Playing with others over System Link.",
+};
+#define BASE_W 1040   /* seven tabs (XBOX LIVE, 1.1.8; was 960) */
+#define BASE_H 880
 static float s_scale = 1.0f;
-static int s_page = PAGE_CONTROLS;
+static int s_page = PAGE_DISPLAY;
+static int s_ids[SU_COUNT], s_nids;   /* a settings tab's rows */
+static int s_help_row = -1;           /* the row the help box explains: the last one pointed at */
 static int s_sel_row = -1, s_sel_col = -1, s_listen;
 static int s_hover_row = -1, s_hover_col = -1, s_hover_btn = -1, s_hover_tab = -1;
 static char s_status[320];
 static UiHit s_hits[160];
 static int s_nhits;
-static RECT s_tab_r[PAGE_COUNT], s_btn_r[B_COUNT], s_upd_r, s_report_r;
-static int s_hover_upd, s_hover_report, s_upd_state = -1;
+static RECT s_tab_r[PAGE_COUNT], s_btn_r[B_COUNT], s_upd_r, s_report_r, s_dl_r;
+static int s_hover_upd, s_hover_report, s_hover_dl, s_upd_state = -1;
 
-static int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+static int opt_page(void) { return s_page <= PAGE_NETWORK; }
+static void key_box_place(void);
+static void set_page(int page)
+{
+    s_page = page;
+    key_box_place();
+    s_nids = opt_page() ? su_tab_rows(s_page, s_ids, SU_COUNT) : 0;
+    s_sel_row = s_sel_col = -1;
+    s_help_row = -1;
+    s_status[0] = 0;
+}
+
 
 /* The install folder: the one holding build-ninja\ (this program lives there). */
 static void install_root(char *root, size_t n)
@@ -107,57 +103,21 @@ static void ini_path(char *buf, size_t n)
     }
 }
 
-static int index_of(const int *vals, int n, int v)
-{
-    int i;
-    for (i = n - 1; i >= 0; i--)
-        if (v >= vals[i]) return i;
-    return 0;
-}
-
-static int sens_ix(int v)
-{
-    int i, best = 0;
-    for (i = 1; i < SENS_N; i++)
-        if (abs(SENS_VAL[i] - v) < abs(SENS_VAL[best] - v)) best = i;
-    return best;
-}
-
 static void load_all(int defaults)
 {
     char path[MAX_PATH], root[MAX_PATH];
-    int on;
     ini_path(path, sizeof path);
-    on = !defaults && path[0];
-    s_v[V_SCALE] = clampi(on ? (int)GetPrivateProfileIntA("display", "resolution_scale", 1, path) : 1, 0, 5);
-    s_v[V_FS] = on && GetPrivateProfileIntA("display", "fullscreen", 0, path) != 0;
-    s_v[V_VSYNC] = on ? GetPrivateProfileIntA("display", "vsync", 1, path) != 0 : 1;
-    s_v[V_FPS] = clampi(on ? (int)GetPrivateProfileIntA("display", "frame_rate", 0, path) : 0, 0, 2);
-    s_v[V_SMOOTH] = on ? GetPrivateProfileIntA("display", "smooth_motion", 1, path) != 0 : 1;
-    s_v[V_MBLUR] = on && GetPrivateProfileIntA("display", "motion_blur", 0, path) != 0;
-    s_v[V_FOV] = clampi(((on ? (int)GetPrivateProfileIntA("display", "fov", 70, path) : 70) - 60 + 2) / 5, 0, FOV_N - 1);
-    s_v[V_CROSS] = on && GetPrivateProfileIntA("display", "center_crosshair", 0, path) != 0;
-    s_v[V_ANISO] = index_of(ANISO_VAL, 5, on ? (int)GetPrivateProfileIntA("display", "anisotropy", 1, path) : 1);
-    /* SMAA by default; a file from before the one setting has no "aa" key (settings.c) */
-    s_v[V_AA] = on ? GetPrivateProfileIntA("display", "aa", 1, path) != 0 : 1;
-    s_v[V_WIDE] = clampi(on ? (int)GetPrivateProfileIntA("display", "widescreen", 2, path) : 2, 0, 3);
-    s_v[V_HUDEDGE] = on && GetPrivateProfileIntA("display", "hud_edges", 0, path) != 0;
-    s_v[V_HIRES] = on ? GetPrivateProfileIntA("display", "hires_textures", 1, path) != 0 : 1;
-    s_v[V_SYSLINK] = on ? GetPrivateProfileIntA("network", "syslink_consoles", 0, path) != 0 : 0;
-    s_v[V_KAI] = on ? GetPrivateProfileIntA("network", "xlinkkai", 1, path) != 0 : 1;
-    /* the language: RESET DEFAULTS keeps it (it is the player's, not a tuning choice) */
-    if (!defaults) s_v[V_LANG] = h2_lang_load(path);
-    h2_tr_set(s_v[V_LANG]);
-    s_m[M_AIM] = on && GetPrivateProfileIntA("input", "mouse_aim", 0, path) != 0;
-    s_m[M_SENS] = sens_ix(on ? (int)GetPrivateProfileIntA("input", "mouse_sens", 100, path) : 100);
-    s_m[M_INV] = on && GetPrivateProfileIntA("input", "mouse_invert", 0, path) != 0;
+    /* RESET DEFAULTS keeps the language (it is the player's, not a tuning choice) */
+    su_load_ini(path[0] ? path : NULL, s_v, defaults || !path[0]);
+    if (!path[0] && !defaults) s_v[SU_LANGUAGE] = 0;
+    h2_tr_set(s_v[SU_LANGUAGE]);
     install_root(root, sizeof root);
     if (defaults) kb_load_defaults(root, &s_map); else kb_load(root, &s_map);
 }
 
 static int save_all(HWND owner)
 {
-    char path[MAX_PATH], dir[MAX_PATH], root[MAX_PATH], buf[16], *slash;
+    char path[MAX_PATH], dir[MAX_PATH], root[MAX_PATH], *slash;
     ini_path(path, sizeof path);
     if (!path[0]) {
         MessageBoxA(owner, "Could not find the install folder.", "Halo 2 Native", MB_ICONERROR);
@@ -165,31 +125,7 @@ static int save_all(HWND owner)
     }
     snprintf(dir, sizeof dir, "%s", path);
     if ((slash = strrchr(dir, '\\')) != NULL) { *slash = 0; CreateDirectoryA(dir, NULL); }
-    snprintf(buf, sizeof buf, "%d", s_v[V_SCALE]);
-    WritePrivateProfileStringA("display", "resolution_scale", buf, path);
-    WritePrivateProfileStringA("display", "fullscreen", s_v[V_FS] ? "1" : "0", path);
-    WritePrivateProfileStringA("display", "vsync", s_v[V_VSYNC] ? "1" : "0", path);
-    snprintf(buf, sizeof buf, "%d", s_v[V_FPS]);
-    WritePrivateProfileStringA("display", "frame_rate", buf, path);
-    WritePrivateProfileStringA("display", "smooth_motion", s_v[V_SMOOTH] ? "1" : "0", path);
-    WritePrivateProfileStringA("display", "motion_blur", s_v[V_MBLUR] ? "1" : "0", path);
-    snprintf(buf, sizeof buf, "%d", 60 + 5 * s_v[V_FOV]);
-    WritePrivateProfileStringA("display", "fov", buf, path);
-    WritePrivateProfileStringA("display", "center_crosshair", s_v[V_CROSS] ? "1" : "0", path);
-    snprintf(buf, sizeof buf, "%d", ANISO_VAL[s_v[V_ANISO]]);
-    WritePrivateProfileStringA("display", "anisotropy", buf, path);
-    WritePrivateProfileStringA("display", "aa", s_v[V_AA] ? "1" : "0", path);
-    snprintf(buf, sizeof buf, "%d", s_v[V_WIDE]);
-    WritePrivateProfileStringA("display", "widescreen", buf, path);
-    WritePrivateProfileStringA("display", "hud_edges", s_v[V_HUDEDGE] ? "1" : "0", path);
-    WritePrivateProfileStringA("display", "hires_textures", s_v[V_HIRES] ? "1" : "0", path);
-    WritePrivateProfileStringA("network", "syslink_consoles", s_v[V_SYSLINK] ? "1" : "0", path);
-    WritePrivateProfileStringA("network", "xlinkkai", s_v[V_KAI] ? "1" : "0", path);
-    h2_lang_save(path, s_v[V_LANG]);
-    WritePrivateProfileStringA("input", "mouse_aim", s_m[M_AIM] ? "1" : "0", path);
-    snprintf(buf, sizeof buf, "%d", SENS_VAL[s_m[M_SENS]]);
-    WritePrivateProfileStringA("input", "mouse_sens", buf, path);
-    WritePrivateProfileStringA("input", "mouse_invert", s_m[M_INV] ? "1" : "0", path);
+    su_save_ini(path, s_v);
     install_root(root, sizeof root);
     if (!kb_save(root, &s_map)) {
         MessageBoxA(owner, "The controls could not be saved to keymap.ini in the data folder.",
@@ -205,13 +141,13 @@ static int px(int v) { return (int)(v * s_scale + 0.5f); }
 
 static void video_row_rect(int i, RECT *r)
 {
-    int top = px(130);
-    SetRect(r, px(200), top + i * px(40), px(760), top + i * px(40) + px(34));
+    int top = px(160) + i * px(50);
+    SetRect(r, px(48), top, px(584), top + px(42));
 }
 
-/* The System Link row is there only with a verified console identity (2026-11-26): Insignia Setup
+/* System Link with Xbox consoles and xemu needs a verified console identity (2026-11-26): the XBOX LIVE tab
  * saves the identity's files, title keys included, only once the EEPROM and hard-drive key are
- * verified against the console's BIOS, and only that player has the console key. */
+ * verified against the console's BIOS, and only that player has the console key. Without it the row is greyed. */
 static int syslink_shown(void)
 {
     static int v = -1;
@@ -226,8 +162,17 @@ static int syslink_shown(void)
     return v;
 }
 
-/* Video rows shown: every row but System Link, which needs a verified identity. */
-static int video_rows(void) { return V_COUNT - (syslink_shown() ? 0 : 1); }
+static int hires_installed(void);
+/* Why a setting can't be changed (NULL: it can). The Xbox Live rules are the running game's: none here. */
+static const char *row_off(int id)
+{
+    SuState st;
+    st.widescreen_ix = s_v[SU_WIDESCREEN];
+    st.live_rules = 0;
+    st.identity = syslink_shown();
+    st.hires_installed = hires_installed();
+    return su_unavailable(id, &st);
+}
 
 /* The hi-res texture pack (the texture addon) is in <install>\textures, where the game loads it. */
 static int hires_installed(void)
@@ -240,6 +185,166 @@ static int hires_installed(void)
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+/* ---- XBOX LIVE (identity.c) ------------------------------------------------------------------------------------ */
+/* The four steps' panels: 2 x 2 under the intro. */
+static void live_panel(int i, int w, RECT *r)
+{
+    int col = i & 1, row = i >> 1, cw = (w - px(64) - px(16)) / 2;
+    int x = px(32) + col * (cw + px(16)), y = px(206) + row * px(220);
+    SetRect(r, x, y, x + cw, y + px(206));
+}
+
+/* Where the hard-drive key's edit box sits: inside step 3's field. */
+static void key_box_rect(int w, RECT *field, RECT *edit)
+{
+    RECT p;
+    live_panel(2, w, &p);
+    SetRect(field, p.left + px(16), p.top + px(44), p.left + px(16) + px(300), p.top + px(80));
+    SetRect(edit, field->left + px(10), field->top + px(9), field->right - px(10), field->bottom - px(8));
+}
+
+static void key_box_place(void)
+{
+    HWND e = id_key_edit(), main;
+    RECT cr, field, edit;
+    if (!e) return;
+    main = GetParent(e);
+    GetClientRect(main, &cr);
+    key_box_rect(cr.right, &field, &edit);
+    if (s_key_font) DeleteObject(s_key_font);
+    s_key_font = CreateFontA(-px(13), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, 0,
+                             CLEARTYPE_QUALITY, FIXED_PITCH, "Consolas");
+    SendMessageA(e, WM_SETFONT, (WPARAM)s_key_font, FALSE);
+    SetWindowPos(e, NULL, edit.left, edit.top, edit.right - edit.left, edit.bottom - edit.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE | (s_page == PAGE_LIVE && !extras_playing() ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+}
+
+/* A status line in the colour of what it says: done, still needed, or wrong. */
+static COLORREF status_color(const char *t)
+{
+    if (!strncmp(t, "OK", 2) || !strncmp(t, "Saved", 5) || !strncmp(t, "Verified", 8) || !strncmp(t, "Account Recovery", 16))
+        return RGB(120, 222, 150);
+    if (!strncmp(t, "Needed", 6) || !strncmp(t, "Optional", 8) || !strncmp(t, "Not checked", 11) || !strncmp(t, "Locked", 6)
+        || !strncmp(t, "Checking", 8) || !t[0])
+        return RGB(150, 178, 210);
+    return RGB(247, 148, 29);
+}
+
+static void live_title(HDC dc, const UiFonts *f, const RECT *p, const char *t)
+{
+    RECT r;
+    ui_chamfer(dc, p, px(12), RGB(5, 20, 46), RGB(38, 92, 156));
+    SetRect(&r, p->left + px(16), p->top + px(8), p->right - px(16), p->top + px(36));
+    ui_text(dc, f->head, RGB(130, 206, 255), &r, t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+}
+
+static void live_status(HDC dc, const UiFonts *f, int x0, int y0, int x1, int y1, const char *t)
+{
+    RECT r;
+    SetRect(&r, x0, y0, x1, y1);
+    ui_text(dc, f->fine, status_color(t), &r, t, DT_LEFT | DT_TOP | DT_WORDBREAK);
+}
+
+static void draw_live(HDC dc, const UiFonts *f, int w, int h)
+{
+    RECT r, p, field, edit;
+    int v = id_verified();
+    (void)h;
+    SetRect(&r, px(36), px(150), w - px(36), px(198));
+    ui_text(dc, f->fine, RGB(190, 214, 240), &r,
+            "Play Halo 2 on Xbox Live through Insignia with your own Xbox console's identity and account. Your console "
+            "must already be registered with Insignia. Nothing is sent anywhere until your EEPROM and hard-drive key are "
+            "verified against your console's own BIOS.", DT_LEFT | DT_WORDBREAK);
+    /* 1. EEPROM */
+    live_panel(0, w, &p);
+    live_title(dc, f, &p, "1. Your console's EEPROM");
+    SetRect(&s_idb_r[IDB_EEPROM], p.right - px(16) - px(120), p.top + px(44), p.right - px(16), p.top + px(80));
+    SetRect(&field, p.left + px(16), p.top + px(44), s_idb_r[IDB_EEPROM].left - px(10), p.top + px(80));
+    ui_field(dc, f, &field, id_text(ID_T_EEPROM)[0] ? id_text(ID_T_EEPROM) : "eeprom.bin backed up from your console",
+             !id_text(ID_T_EEPROM)[0], 0);
+    ui_button(dc, f, &s_idb_r[IDB_EEPROM], "BROWSE...", 0, s_hover_idb == IDB_EEPROM);
+    live_status(dc, f, p.left + px(16), p.top + px(92), p.right - px(16), p.bottom - px(10), id_text(ID_T_EEPROM_STATUS));
+    /* 2. BIOS + MCPX ROM */
+    live_panel(1, w, &p);
+    live_title(dc, f, &p, "2. Your console's BIOS and MCPX boot ROM");
+    SetRect(&r, p.left + px(16), p.top + px(40), p.right - px(16), p.top + px(76));
+    ui_text(dc, f->fine, RGB(190, 214, 240), &r, "Proof the EEPROM is a real console's. Read only to check it and make "
+            "Halo 2's keys; the BIOS and ROM are not copied or kept.", DT_LEFT | DT_WORDBREAK);
+    SetRect(&s_idb_r[IDB_BIOS], p.left + px(16), p.top + px(80), p.left + px(16) + px(280), p.top + px(116));
+    ui_button(dc, f, &s_idb_r[IDB_BIOS], "CHOOSE BIOS + MCPX ROM...", 0, s_hover_idb == IDB_BIOS);
+    live_status(dc, f, p.left + px(16), p.top + px(126), p.right - px(16), p.bottom - px(10), id_text(ID_T_BIOS_STATUS));
+    /* 3. hard-drive key: the edit box sits in the field */
+    live_panel(2, w, &p);
+    live_title(dc, f, &p, "3. Your console's hard-drive key");
+    key_box_rect(w, &field, &edit);
+    ui_field(dc, f, &field, "", 0, 0);
+    SetRect(&s_idb_r[IDB_SHOW], field.right + px(12), field.top + px(4), field.right + px(100), field.bottom - px(4));
+    ui_checkbox(dc, f, &s_idb_r[IDB_SHOW], "Show", id_key_shown(), s_hover_idb == IDB_SHOW);
+    SetRect(&s_idb_r[IDB_KEYFILE], p.left + px(16), p.top + px(90), p.left + px(16) + px(230), p.top + px(126));
+    ui_button(dc, f, &s_idb_r[IDB_KEYFILE], "FROM HDDINFO.TXT...", 0, s_hover_idb == IDB_KEYFILE);
+    SetRect(&r, s_idb_r[IDB_KEYFILE].right + px(14), p.top + px(90), p.right - px(16), p.top + px(126));
+    ui_text(dc, f->fine, RGB(150, 178, 210), &r, "32 hex digits. Your BIOS fills it in when the EEPROM holds it.",
+            DT_LEFT | DT_VCENTER | DT_WORDBREAK);
+    live_status(dc, f, p.left + px(16), p.top + px(136), p.right - px(16), p.bottom - px(10), id_text(ID_T_KEY_STATUS));
+    /* 4. account */
+    live_panel(3, w, &p);
+    live_title(dc, f, &p, "4. Your Xbox Live account");
+    SetRect(&r, p.left + px(16), p.top + px(38), p.right - px(16), p.top + px(84));
+    ui_text(dc, f->fine, RGB(190, 214, 240), &r, "Recover it from Insignia (your gamertag and the 16-digit number on your "
+            "insignia.live Web Dashboard), or load it from your console's drive: a dump, a raw image or an xemu .qcow2.",
+            DT_LEFT | DT_WORDBREAK);
+    SetRect(&s_idb_r[IDB_DRIVE], p.right - px(16) - px(120), p.top + px(88), p.right - px(16), p.top + px(122));
+    SetRect(&field, p.left + px(16), p.top + px(88), s_idb_r[IDB_DRIVE].left - px(10), p.top + px(122));
+    ui_field(dc, f, &field, id_text(ID_T_DRIVE)[0] ? id_text(ID_T_DRIVE) : "A drive dump or image (optional)",
+             !id_text(ID_T_DRIVE)[0], 0);
+    ui_button(dc, f, &s_idb_r[IDB_DRIVE], "BROWSE...", 0, s_hover_idb == IDB_DRIVE);
+    SetRect(&s_idb_r[IDB_RECOVER], p.right - px(16) - px(260), p.bottom - px(48), p.right - px(16), p.bottom - px(12));
+    ui_button(dc, f, &s_idb_r[IDB_RECOVER], v ? "RECOVER FROM INSIGNIA..." : "RECOVER (LOCKED)", 0,
+              v && s_hover_idb == IDB_RECOVER);
+    live_status(dc, f, p.left + px(16), p.top + px(130), s_idb_r[IDB_RECOVER].left - px(12), p.bottom - px(8),
+                id_text(ID_T_DRIVE_STATUS));
+    /* save */
+    live_panel(2, w, &p);
+    SetRect(&s_idb_r[IDB_SAVE], w - px(32) - px(240), p.bottom + px(16), w - px(32), p.bottom + px(56));
+    ui_button(dc, f, &s_idb_r[IDB_SAVE], v ? "SAVE IDENTITY" : "SAVE (LOCKED)", v, v && s_hover_idb == IDB_SAVE);
+    SetRect(&r, px(36), p.bottom + px(16), s_idb_r[IDB_SAVE].left - px(16), p.bottom + px(56));
+    ui_text(dc, f->body, status_color(id_text(ID_T_STATUS)), &r, id_text(ID_T_STATUS),
+            DT_LEFT | DT_VCENTER | DT_WORDBREAK);
+}
+
+static int live_click(int x, int y)
+{
+    POINT pt;
+    RECT field, edit, cr;
+    int i;
+    pt.x = x; pt.y = y;
+    GetClientRect(GetParent(id_key_edit()), &cr);
+    key_box_rect(cr.right, &field, &edit);
+    if (PtInRect(&field, pt)) { SetFocus(id_key_edit()); return 1; }
+    for (i = 0; i < IDB_COUNT; i++) {
+        if (!PtInRect(&s_idb_r[i], pt)) continue;
+        switch (i) {
+        case IDB_EEPROM: id_browse_eeprom(); break;
+        case IDB_BIOS: id_choose_bios(); break;
+        case IDB_KEYFILE: id_key_from_file(); break;
+        case IDB_SHOW: id_toggle_show_key(); break;
+        case IDB_DRIVE: id_browse_drive(); break;
+        case IDB_RECOVER: id_recover(); break;
+        case IDB_SAVE: id_save(); break;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+/* The settings tabs' footer: how changes reach a running game, and this version. */
+static const char *version_note(void)
+{
+    static char t[256];
+    snprintf(t, sizeof t, T("A running game takes changes made here at its next start. Version %s."), H2N_VERSION);
+    return t;
+}
+
 static void draw(HDC dc, int w, int h)
 {
     UiFonts f;
@@ -249,14 +354,15 @@ static void draw(HDC dc, int w, int h)
     SetRect(&r, 0, 0, w, h);
     ui_background(dc, &r);
     SetRect(&band, px(16), px(16), w - px(16), px(84));
-    ui_header(dc, &f, &band, "SETTINGS", TABS, PAGE_COUNT, s_page, 0, s_page == PAGE_CONTROLS, s_tab_r);
+    ui_header(dc, &f, &band, "SETTINGS", NULL, 0, 0, 0, s_page == PAGE_CONTROLS, NULL);
+    {
+        RECT strip;
+        SetRect(&strip, px(32), px(96), w - px(32), px(138));
+        ui_tabs(dc, &f, &strip, TABS, TAB_ICON, PAGE_COUNT, s_page, 0, s_hover_tab, s_tab_r);
+    }
     /* Report a problem: in the title band, on both pages (left of the wield legend) */
     SetRect(&s_report_r, band.right - px(150) - px(200), band.top + px(14), band.right - px(150), band.bottom - px(14));
     ui_button(dc, &f, &s_report_r, "REPORT A PROBLEM", 0, s_hover_report);
-    if (s_hover_tab >= 0 && s_hover_tab != s_page) {
-        RECT t = s_tab_r[s_hover_tab];
-        ui_text(dc, f.head, RGB(130, 206, 255), &t, TABS[s_hover_tab], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    }
     s_nhits = 0;
     if (s_page == PAGE_CONTROLS) {
         UiControls c;
@@ -266,37 +372,55 @@ static void draw(HDC dc, int w, int h)
         c.sel_row = s_sel_row; c.sel_col = s_sel_col; c.listening = s_listen;
         c.hover_row = s_hover_row; c.hover_col = s_hover_col;
         for (i = 0; i < UI_MOUSE_ROWS; i++) {
-            c.opt_label[i] = M_LABEL[i];
-            c.opt_val[i] = M_TXT[i][s_m[i]];
+            c.opt_label[i] = su_rows[SU_MOUSE_AIM + i].label;
+            c.opt_val[i] = su_text(SU_MOUSE_AIM + i, s_v[SU_MOUSE_AIM + i]);
         }
-        SetRect(&area, px(32), px(100), w - px(32), h - px(76));
+        SetRect(&area, px(32), px(156), w - px(32), h - px(76));
         s_nhits = ui_controls(dc, &f, &area, &c, s_hits, (int)(sizeof s_hits / sizeof s_hits[0]));
     } else if (s_page == PAGE_EXTRAS) {
         RECT area;
-        SetRect(&area, px(32), px(96), w - px(32), h - px(72));
+        SetRect(&area, px(32), px(156), w - px(32), h - px(76));
         extras_draw(dc, &f, &area);
+    } else if (s_page == PAGE_LIVE) {
+        draw_live(dc, &f, w, h);
     } else {
-        RECT note, sec;
-        SetRect(&sec, px(200), px(96), px(760), px(126));
-        ui_section(dc, &f, &sec, "Display");
-        for (i = 0; i < video_rows(); i++) {
+        RECT help, art;
+        int show = s_hover_row >= 0 ? s_hover_row : s_help_row;
+        for (i = 0; i < s_nids; i++) {
             RECT row, l, rr;
+            int id = s_ids[i], flags = 0;
+            const char *off = row_off(id);
             video_row_rect(i, &row);
-            ui_option_row(dc, &f, &row, V_LABEL[i],
-                          i == V_HIRES && !hires_installed() ? "Not installed" : V_TXT[i][s_v[i]],
-                          0, s_hover_row == i, &l, &rr);
+            if (off) flags |= UI_ROW_OFF;
+            if (su_rows[id].next_start) flags |= UI_ROW_NEXT_START;
+            ui_setting_row(dc, &f, &row, su_rows[id].label,
+                           id == SU_HIRES && !hires_installed() ? "Not installed" : su_text(id, s_v[id]),
+                           0, s_hover_row == i, flags, &l, &rr);
+            if (off) continue;                 /* greyed: no arrows */
             s_hits[s_nhits].row = i; s_hits[s_nhits].col = UI_HIT_PREV; s_hits[s_nhits++].r = l;
             s_hits[s_nhits].row = i; s_hits[s_nhits].col = UI_HIT_NEXT; s_hits[s_nhits++].r = rr;
         }
-        SetRect(&note, px(212), px(130) + video_rows() * px(40) + px(16), px(760), h - px(80));
-        {
-            char t[1024];
-            snprintf(t, sizeof t, T("Frame rate Auto plays at 60 fps and drops to 30 if this PC can't keep up.\n"
-                                    "Smooth motion draws in-between frames so the game's 30 updates a second move at 60.\n"
-                                    "Also in the game's F1 menu; a running game takes changes made here at its next\n"
-                                    "start. Saved in the data folder. Halo 2 Native version %s."), H2N_VERSION);
-            ui_text(dc, f.fine, RGB(150, 178, 210), &note, t, DT_LEFT | DT_WORDBREAK);
+        SetRect(&help, px(48), h - px(84) - px(190), px(584), h - px(84));   /* level with the art panel's foot */
+        SetRectEmpty(&s_dl_r);
+        if (s_page == PAGE_GRAPHICS && !hires_installed()) {
+            RECT jp;                       /* no pack: download and install it from here */
+            char line[200];
+            int st = tj_state();
+            tj_text(line, sizeof line);
+            SetRect(&jp, px(48), px(160) + 5 * px(50) + px(14), px(584), help.top - px(14));
+            ui_job_panel(dc, &f, &jp, "Hi-res texture pack",
+                         "Not installed. Sharper textures for the whole game: a 3.8 GB download, 6.8 GB in the game "
+                         "folder. If it stops, the next run resumes the download. The game's F1 menu can do the same.",
+                         st == TJ_RUNNING ? "STOP" : "DOWNLOAD AND INSTALL", st != TJ_RUNNING, s_hover_dl, &s_dl_r,
+                         tj_permille(), st == TJ_IDLE ? NULL : line, st == TJ_FAILED);
         }
+        if (show >= 0 && show < s_nids) {
+            int id = s_ids[show];
+            ui_help_box(dc, &f, &help, su_rows[id].label, su_rows[id].help, row_off(id), su_rows[id].next_start);
+        } else
+            ui_help_box(dc, &f, &help, PAGE_TITLE[s_page], PAGE_ABOUT[s_page], NULL, 0);
+        SetRect(&art, px(612), px(156), w - px(48), h - px(84));
+        ui_art_panel(dc, &f, &art, TAB_ICON[s_page], PAGE_TITLE[s_page]);
     }
     /* footer */
     {
@@ -329,8 +453,9 @@ static void draw(HDC dc, int w, int h)
                             : (s_page == PAGE_CONTROLS
                                ? "Click a box, then press a key or mouse button. Right-click a box to clear it."
                                : s_page == PAGE_EXTRAS ? "Your Map Pack disc's maps and bonus videos."
-                               : "Click the arrows to change a setting.")),
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                               : s_page == PAGE_LIVE ? "Keys and the recovery number are never shown or logged."
+                               : version_note())),
+                DT_LEFT | DT_VCENTER | DT_WORDBREAK);
     }
     ui_fonts_free(&f);
 }
@@ -349,16 +474,17 @@ static int hit(int x, int y, int *row, int *col)
 
 static void step_option(int row, int dir)
 {
-    if (s_page == PAGE_VIDEO && row >= 0 && row < video_rows()) {
-        if (row == V_HIRES && !hires_installed())
-            return;                 /* nothing to switch: the texture addon is not installed */
-        s_v[row] = (s_v[row] + dir + V_N[row]) % V_N[row];
-        if (row == V_LANG) h2_tr_set(s_v[V_LANG]);   /* this window at once; the game at its next start */
-    } else if (s_page == PAGE_CONTROLS && row >= kb_action_count) {
-        int m = row - kb_action_count;
-        if (m == M_SENS) s_m[m] = clampi(s_m[m] + dir, 0, SENS_N - 1);
-        else s_m[m] = (s_m[m] + dir + M_N[m]) % M_N[m];
-    }
+    int id;
+    if (opt_page() && row >= 0 && row < s_nids) {
+        id = s_ids[row];
+    } else if (s_page == PAGE_CONTROLS && row >= kb_action_count && row < kb_action_count + UI_MOUSE_ROWS) {
+        id = SU_MOUSE_AIM + (row - kb_action_count);
+    } else
+        return;
+    if (row_off(id))
+        return;                     /* greyed: nothing to change (the help box says why) */
+    s_v[id] = su_step(id, s_v[id], dir);
+    if (id == SU_LANGUAGE) h2_tr_set(s_v[SU_LANGUAGE]);   /* this window at once; the game at its next start */
 }
 
 static void bind_key(const char *name)
@@ -498,9 +624,45 @@ static void do_report(HWND h)
 
 static void refresh(HWND h) { InvalidateRect(h, NULL, FALSE); }
 
-/* A copy from the Map Pack disc or a re-encode still running: stop it first? */
+/* The texture pack's download: repaint its progress, and say when it is in. */
+static void tex_job_tick(HWND h)
+{
+    int st = tj_state();
+    if (st == TJ_RUNNING) { if (s_page == PAGE_GRAPHICS) refresh(h); return; }
+    KillTimer(h, 7);
+    if (st == TJ_DONE)
+        snprintf(s_status, sizeof s_status, "%s", hires_installed()
+                 ? T("The hi-res texture pack is installed. The game uses it the next time it starts.")
+                 : T("The pack was installed, but no textures were found in the game folder."));
+    else if (st == TJ_FAILED || st == TJ_STOPPED)
+        tj_text(s_status, sizeof s_status);
+    refresh(h);
+}
+
+static void tex_job_toggle(HWND h)
+{
+    char root[MAX_PATH];
+    if (tj_state() == TJ_RUNNING) {
+        tj_stop();
+        snprintf(s_status, sizeof s_status, "%s", T("Stopping. The download so far is kept."));
+    } else {
+        install_root(root, sizeof root);
+        tj_start(root);
+        SetTimer(h, 7, 250, NULL);
+        snprintf(s_status, sizeof s_status, "%s",
+                 T("Downloading the hi-res texture pack. You can keep changing settings meanwhile."));
+    }
+    refresh(h);
+}
+
+/* A copy from the Map Pack disc, a re-encode or the texture download still running: stop it first? */
 static int ok_to_close(HWND h)
 {
+    if (tj_state() == TJ_RUNNING
+        && MessageBoxA(h, "The hi-res texture pack is still downloading or installing. Close anyway?\n\n"
+                          "The download so far is kept; the next run resumes it.", "Halo 2 Recomp",
+                       MB_YESNO | MB_ICONQUESTION) != IDYES)
+        return 0;
     if (!extras_busy()) return 1;
     if (MessageBoxA(h, "The Map Pack disc is still being copied, or the videos re-encoded. Stop it and close?",
                     "Halo 2 Recomp", MB_YESNO | MB_ICONQUESTION) != IDYES)
@@ -515,14 +677,26 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_CREATE: {
         char root[MAX_PATH];
         load_all(0);
+        set_page(PAGE_DISPLAY);
         install_root(root, sizeof root);
         upd_start(root);                  /* quiet; at most once every 2 hours */
         extras_init(h, root);
+        id_init(h, root, ID_KEY_EDIT);    /* the XBOX LIVE tab: what Insignia Setup saved */
+        if (!h2_dev_layout()) {           /* Insignia Setup.exe is this tab from 1.1.8: an update by the updater
+                                           * (the ZIP) leaves the old one behind, Setup deletes it */
+            char old[MAX_PATH];
+            h2_bin_path(root, "Insignia Setup.exe", old, sizeof old);
+            DeleteFileA(old);
+        }
+        s_key_brush = CreateSolidBrush(RGB(4, 16, 36));
+        key_box_place();
+        DragAcceptFiles(h, TRUE);         /* a Map Pack disc image dropped on the window: the EXTRAS form's disc */
         SetTimer(h, 1, 500, NULL);
         return 0;
     }
     case WM_TIMER: {
         UpdInfo u;
+        if (w == 7) { tex_job_tick(h); return 0; }
         upd_get(&u);
         if (u.state != s_upd_state) { s_upd_state = u.state; refresh(h); }
         if (u.state != UPD_CHECKING) KillTimer(h, 1);
@@ -556,18 +730,26 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (extras_playing()) { extras_player_mouse(0); return 0; }
         p.x = x; p.y = y;
         hit(x, y, &row, &col);
-        if (s_page == PAGE_VIDEO && row < 0)
-            for (i = 0; i < video_rows(); i++) {
+        if (opt_page() && row < 0)
+            for (i = 0; i < s_nids; i++) {
                 RECT r;
                 video_row_rect(i, &r);
                 if (PtInRect(&r, p)) row = i;
             }
+        if (opt_page() && row >= 0) s_help_row = row;
         for (i = 0; i < B_COUNT; i++) if (PtInRect(&s_btn_r[i], p)) b = i;
         for (i = 0; i < PAGE_COUNT; i++) if (PtInRect(&s_tab_r[i], p)) t = i;
         if (s_page == PAGE_EXTRAS && extras_hover(x, y)) refresh(h);
+        if (s_page == PAGE_LIVE) {
+            int hb = -1;
+            for (i = 0; i < IDB_COUNT; i++) if (PtInRect(&s_idb_r[i], p)) hb = i;
+            if (hb != s_hover_idb) { s_hover_idb = hb; refresh(h); }
+        }
         if (row != s_hover_row || col != s_hover_col || b != s_hover_btn || t != s_hover_tab ||
-            PtInRect(&s_upd_r, p) != s_hover_upd || PtInRect(&s_report_r, p) != s_hover_report) {
+            PtInRect(&s_upd_r, p) != s_hover_upd || PtInRect(&s_report_r, p) != s_hover_report ||
+            PtInRect(&s_dl_r, p) != s_hover_dl) {
             s_hover_row = row; s_hover_col = col; s_hover_btn = b; s_hover_tab = t;
+            s_hover_dl = PtInRect(&s_dl_r, p);
             s_hover_upd = PtInRect(&s_upd_r, p);
             s_hover_report = PtInRect(&s_report_r, p);
             refresh(h);
@@ -597,6 +779,10 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
             return m == WM_XBUTTONDOWN ? TRUE : 0;
         }
         p.x = x; p.y = y;
+        if (m == WM_LBUTTONDOWN && PtInRect(&s_dl_r, p)) {
+            tex_job_toggle(h);
+            return 0;
+        }
         if (m == WM_LBUTTONDOWN && PtInRect(&s_report_r, p)) {
             do_report(h);
             refresh(h);
@@ -617,7 +803,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (m == WM_LBUTTONDOWN) {
             for (i = 0; i < PAGE_COUNT; i++)
                 if (PtInRect(&s_tab_r[i], p) && s_page != i) {
-                    s_page = i; s_sel_row = s_sel_col = -1; s_status[0] = 0;
+                    set_page(i);
                     refresh(h);
                     return 0;
                 }
@@ -636,6 +822,11 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
                     refresh(h);
                     return 0;
                 }
+        }
+        if (m == WM_LBUTTONDOWN && s_page == PAGE_LIVE && live_click(x, y)) {
+            s_status[0] = 0;
+            refresh(h);
+            return 0;
         }
         if (m == WM_LBUTTONDOWN && s_page == PAGE_EXTRAS) {
             s_status[0] = 0;
@@ -687,7 +878,29 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         s_scale = HIWORD(w) / 96.0f;
         SetWindowPos(h, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top,
                      SWP_NOZORDER | SWP_NOACTIVATE);
+        key_box_place();
         refresh(h);
+        return 0;
+    }
+    case WM_COMMAND:
+        if (LOWORD(w) == ID_KEY_EDIT && HIWORD(w) == EN_CHANGE) { id_key_changed(); refresh(h); }
+        return 0;
+    case WM_CTLCOLOREDIT:
+        if ((HWND)l == id_key_edit()) {       /* the key box, in the field's colours */
+            SetTextColor((HDC)w, RGB(242, 246, 251));
+            SetBkColor((HDC)w, RGB(4, 16, 36));
+            return (LRESULT)s_key_brush;
+        }
+        break;
+    case WM_DROPFILES: {
+        char path[MAX_PATH];
+        if (DragQueryFileA((HDROP)w, 0, path, sizeof path) && !extras_busy() && !extras_playing()) {
+            extras_set_disc(path);
+            if (s_page != PAGE_EXTRAS) set_page(PAGE_EXTRAS);
+            s_status[0] = 0;
+            refresh(h);
+        }
+        DragFinish((HDROP)w);
         return 0;
     }
     case WM_APP_EXTRAS:              /* a copy or re-encode moved on */
@@ -713,8 +926,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     MSG msg;
     RECT r;
     HDC dc;
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     (void)prev; (void)cmd;
+    if (id_cli_wanted())
+        return id_cli();                  /* the old Insignia Setup command line: --eeprom --bios --mcpx ... */
     SetProcessDPIAware();
     dc = GetDC(NULL);
     s_scale = GetDeviceCaps(dc, LOGPIXELSY) / 96.0f;
@@ -728,7 +943,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     wc.hIcon = LoadIconA(inst, MAKEINTRESOURCEA(1));          /* res/halo2.ico */
     wc.lpszClassName = "Halo2NativeConfig";
     RegisterClassA(&wc);
-    SetRect(&r, 0, 0, px(BASE_W), px(BASE_H + (syslink_shown() ? 40 : 0)));   /* the System Link row */
+    SetRect(&r, 0, 0, px(BASE_W), px(BASE_H));
     AdjustWindowRect(&r, style, FALSE);
     w = CreateWindowExA(0, "Halo2NativeConfig", "Halo 2 Native - Settings", style,
                         CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top,

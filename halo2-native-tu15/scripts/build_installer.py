@@ -26,7 +26,7 @@ BUILD = ROOT / 'build-release'
 INSTALLER = ROOT / 'installer'
 OUTPUT = INSTALLER / 'Output'
 SMALL_SIZES = (55, 64, 80, 96, 128)
-PROGRAMS = ('halo2_recomp', 'halo2_downloader', 'Config', 'Insignia Setup', 'Halo2 Updater', 'halo2_import',
+PROGRAMS = ('halo2_recomp', 'halo2_downloader', 'Config', 'Halo2 Updater', 'halo2_import',
             'halo2_mappack', 'halo2_texture_download')
 
 # The Halo 2 manuals' palette (src/halo_ui.c)

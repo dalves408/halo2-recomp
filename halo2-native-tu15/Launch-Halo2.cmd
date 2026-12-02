@@ -4,7 +4,7 @@ pushd "%~dp0" || exit /b 1
 rem The updater (F1 / Config.exe) starts this launcher again after an update.
 set "H2_LAUNCHER=%~f0"
 
-rem The console identity, when Insignia Setup saved one. Halo 2 makes its disk
+rem The console identity, when config.exe's XBOX LIVE tab saved one. Halo 2 makes its disk
 rem caches with it, so every launcher gives it, or the next launch with the other
 rem identity shows the "disc is dirty or damaged" error. Nothing secret is printed.
 set "ID=SaveData\Identity"

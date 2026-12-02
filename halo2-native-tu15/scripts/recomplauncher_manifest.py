@@ -27,8 +27,8 @@ PROGRAMS = {
     'halo2_downloader.exe': 'halo2_downloader.exe',
     'halo2_import.exe': 'halo2_import.exe',
     'halo2_mappack.exe': 'halo2_mappack.exe',   # the Map Pack disc's maps and videos (config.exe EXTRAS)
+    'halo2_texture_download.exe': 'halo2_texture_download.exe',   # the hi-res texture pack (config.exe, F1 menu)
     'config.exe': 'Config.exe',
-    'Insignia Setup.exe': 'Insignia Setup.exe',
     'Halo2 Updater.exe': 'Halo2 Updater.exe',
     'SDL3.dll': 'SDL3.dll',
 }
@@ -45,44 +45,26 @@ def manifest():
             row['help'] = help_text
         return row
 
-    toggle = [('Off', 0), ('On', 1)]
-    # the same settings as config.exe and the F1 menu (src/settings.c: [display] and [input] in settings.ini)
-    settings = [
-        setting('scale', 'Render scale', 'display/resolution_scale', [('1x', 1), ('2x', 2), ('3x', 3), ('4x', 4), ('5x', 5)], 1,
-                'Draws the game sharper; higher needs a faster graphics card.'),
-        setting('fullscreen', 'Fullscreen', 'display/fullscreen', toggle, 0, 'Big Picture mode always starts fullscreen.'),
-        setting('vsync', 'VSync', 'display/vsync', toggle, 1),
-        setting('anisotropy', 'Anisotropic filter', 'display/anisotropy', [('Off', 1), ('2x', 2), ('4x', 4), ('8x', 8), ('16x', 16)], 1),
-        setting('fxaa', 'FXAA', 'display/fxaa', toggle, 0),
-        setting('msaa', 'MSAA', 'display/msaa', [('Off', 1), ('2x', 2), ('4x', 4), ('8x', 8)], 1),
-        setting('widescreen', 'Widescreen', 'display/widescreen',
-                [('Off (4:3)', 0), ('Auto (monitor)', 1), ('16:9', 2), ('16:10', 3)], 2,
-                'Widens the 3D view; the HUD and menus keep their shape. Takes effect at the next start.'),
-        setting('fov', 'Field of view', 'display/fov',
-                [(('%d (default)' % v) if v == 70 else str(v), v) for v in range(60, 125, 5)], 70,
-                "How much the player sees around the crosshair; 70 is the game's own. Zoom keeps its ratio. Always 70 in Xbox Live."),
-        setting('center-crosshair', 'Centered crosshair', 'display/center_crosshair', toggle, 0,
-                'Puts the crosshair in the middle of the screen; the view turns to match, so shots still land on it.'),
-        setting('hud-edges', 'HUD at screen edges', 'display/hud_edges', toggle, 0,
-                'In widescreen, moves the HUD pieces at the sides (motion sensor, shield, weapon and grenade panels) '
-                'out to the edges of the screen during play. Off keeps the HUD in the middle 4:3, as the game drew it.'),
-        setting('motion-blur', 'Motion blur', 'display/motion_blur', toggle, 0,
-                "Blurs the 3D view along the camera's movement when you turn or move quickly. The HUD stays sharp."),
-        setting('language', 'Language', 'display/language',
-                [('English', 'en'), ('日本語', 'ja'), ('Deutsch', 'de'), ('Français', 'fr'), ('Español', 'es'),
-                 ('Italiano', 'it'), ('한국어', 'ko'), ('繁體中文', 'zh')], 'en',
-                "The game's text (from the disc, in all eight languages) and the F1 menu's. Takes effect at the next "
-                'start.'),
-        setting('xlinkkai', 'XLink Kai', 'network/xlinkkai', toggle, 1,
-                'System Link over the internet through XLink Kai: used only while XLink Kai runs on this PC. '
-                'Join the Halo 2 arena in XLink Kai, then System Link in the game.'),
-        setting('mouse-aim', 'Mouse aim', 'input/mouse_aim', toggle, 0,
-                'The mouse turns the player. Off in Xbox Live (controller only there).'),
-        setting('mouse-sens', 'Mouse sensitivity', 'input/mouse_sens',
-                [('25%', 25), ('50%', 50), ('75%', 75), ('100%', 100), ('125%', 125), ('150%', 150), ('200%', 200),
-                 ('250%', 250), ('300%', 300), ('400%', 400), ('500%', 500)], 100),
-        setting('mouse-invert', 'Invert mouse', 'input/mouse_invert', toggle, 0),
-    ]
+    # The same settings as config.exe and the F1 menu, from the table both menus are built from
+    # (lang/settings_table.json; src/settings_ui.c). Rows marked "launcher": false stay in the game's own menus.
+    table = json.loads((ROOT / 'lang' / 'settings_table.json').read_text(encoding='utf-8'))
+    language = [('English', 'en'), ('日本語', 'ja'), ('Deutsch', 'de'), ('Français', 'fr'), ('Español', 'es'),
+                ('Italiano', 'it'), ('한국어', 'ko'), ('繁體中文', 'zh')]     # src/h2_lang.c's names and codes
+    settings = []
+    for row in table['settings']:
+        if row.get('launcher', True) is False:
+            continue
+        if row['choices'] == 'toggle':
+            choices = [('Off', 0), ('On', 1)]
+        elif row['choices'] == 'language':
+            choices = language
+        else:
+            choices = [(name, value) for name, value in row['choices']]
+        help_text = row.get('launcher_help', row['help'])
+        if row.get('next_start'):
+            help_text += ' Takes effect at the next start.'
+        settings.append(setting(row['id'], row.get('launcher_label', row['label']), row['ini'], choices,
+                                row['default'], help_text))
     return {
         '$schema': 'https://recomplauncher.com/schema/recomplauncher.json',
         'format': 1,
@@ -138,7 +120,7 @@ def manifest():
             {'id': 'open-saves', 'label': 'Open the save folder', 'open': 'saves'},
             {'id': 'open-data', 'label': 'Open the settings folder', 'open': 'data',
              'help': 'settings.ini and keymap.ini (also set by config.exe and F1 in the game), and the console identity '
-                     'Insignia Setup saves (Identity).'},
+                     'config.exe\'s XBOX LIVE tab saves (Identity).'},
             {'id': 'open-logs', 'label': 'Open the logs folder', 'open': 'logs',
              'help': 'One log per run, the last three kept. Attach the newest to a problem report.'},
             {'id': 'open-downloads', 'label': 'Open the downloaded content folder', 'open': 'downloads',

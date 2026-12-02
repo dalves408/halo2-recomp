@@ -12,6 +12,8 @@ void extras_draw(HDC dc, const UiFonts *f, const RECT *area);
 int  extras_hover(int x, int y);
 /* 1 when the click was the page's */
 int  extras_click(HWND owner, int x, int y);
+/* The form's disc: an image or default.xbe (its folder is used), chosen by BROWSE or dropped on the window. */
+void extras_set_disc(const char *path);
 /* the footer's status line while a job runs or after it ("" otherwise) */
 const char *extras_status(void);
 /* 1 while copying or re-encoding; extras_cancel asks the job to stop and waits for it */

@@ -159,16 +159,13 @@ static void coop_init(void)
     if (s_init) return;
     s_init = 1;
 #ifdef H2_RELEASE
-    /* Player builds (1.1.3 on, experimental): on unless settings.ini [network] systemlink_coop=0. None of the
-     * development switches below (environment, flag files, the template rewrite) exist here. */
-    {
-        extern void halo2_settings_ini_path(char *buf, size_t n);
-        halo2_settings_ini_path(p, sizeof p);
-        s_on = GetPrivateProfileIntA("network", "systemlink_coop", 1, p) != 0;
-        coop_log("[COOP] System Link co-op %s (settings.ini [network] systemlink_coop)\n", s_on ? "on" : "off");
-        (void)e; (void)f;
-        return;
-    }
+    /* Player builds: off (1.1.8). It was on in 1.1.3 to 1.1.7, as an experiment; it stays in development builds
+     * (build_coop.cmd, RECOMP_COOP_SYNC). Off, every hook passes the game's own rule through: no campaign with
+     * another PC, as on the Xbox. None of the development switches below exist here. */
+    s_on = 0;
+    coop_log("[COOP] System Link co-op is not in this build\n");
+    (void)e; (void)f; (void)p;
+    return;
 #endif
     e = getenv("RECOMP_COOP_SYNC");  s_on = e && e[0] == '1';
     e = getenv("RECOMP_COOP_DUMP");  s_dump = e && e[0] == '1';

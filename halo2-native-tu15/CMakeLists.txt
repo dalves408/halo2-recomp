@@ -98,6 +98,8 @@ set(GAME_SOURCES
     src/gpu/vsh_hlsl.c
     src/settings.c
     src/overlay.c
+    src/settings_ui.c
+    installer/texture_job.c
     src/perf_counters.c
     src/perf_sampler.c
     # Add game-specific sources here, e.g.:
@@ -171,6 +173,7 @@ endif()
 # Include paths for generated recomp headers
 target_include_directories(${PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/installer
     ${CMAKE_CURRENT_SOURCE_DIR}/src/recomp
     ${XBOXRECOMP_DIR}/include
     ${XBOXRECOMP_DIR}/src
@@ -256,21 +259,19 @@ endif()
 
 # Halo 2 Native 1.5 settings editor (Video tab). Same ini as the F1 overlay.
 add_executable(halo2_config WIN32 native/config/config.c native/config/extras.c native/config/media.c
-    src/keybinds.c src/halo_ui.c src/h2_lang.c src/update_check.c res/config.rc)
-target_include_directories(halo2_config PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    src/keybinds.c src/halo_ui.c src/h2_lang.c src/settings_ui.c src/update_check.c installer/texture_job.c
+    native/config/identity.c res/config.rc)
+target_include_directories(halo2_config PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/installer)
 set_target_properties(halo2_config PROPERTIES OUTPUT_NAME "Config")
-target_link_libraries(halo2_config PRIVATE user32 gdi32 comctl32 shell32 winhttp version advapi32
+target_link_libraries(halo2_config PRIVATE user32 gdi32 comctl32 shell32 winhttp version advapi32 bcrypt
     comdlg32 winmm mfplat mfreadwrite mfuuid ole32)
 add_custom_command(TARGET halo2_config POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "$<TARGET_FILE:halo2_config>"
         "$<TARGET_FILE_DIR:${PROJECT_NAME}>")
 
-# "Insignia Setup.exe": the player's console identity (verified against their
-# own BIOS) and Xbox Live account, into SaveData\Identity. No network of its own.
-add_executable(halo2_insignia_setup WIN32 src/insignia_setup.c src/halo_ui.c src/h2_lang.c src/keybinds.c res/tools.rc)
-set_target_properties(halo2_insignia_setup PROPERTIES OUTPUT_NAME "Insignia Setup")
-target_link_libraries(halo2_insignia_setup PRIVATE user32 gdi32 comctl32 comdlg32 bcrypt)
+# The console identity and Xbox Live account (it was "Insignia Setup.exe") are config.exe's XBOX LIVE tab
+# (native/config/identity.c) from 1.1.8.
 
 # "Halo2 Updater.exe": installs a newer GitHub release, started from the F1 menu or
 # Config.exe (src/update_check.c). It runs from a copy in SaveData\Update.
@@ -292,10 +293,56 @@ add_executable(halo2_mappack installer/halo2_mappack.c res/tools.rc)
 target_compile_definitions(halo2_mappack PRIVATE UNICODE _UNICODE)
 target_link_libraries(halo2_mappack PRIVATE bcrypt shell32)
 
-# halo2_texture_download.exe: the Setups' download helper for the hi-res texture pack's .bin parts (resumable, checked
-# against the pinned size and SHA-256). Not installed; Setup runs it from its temp folder.
-add_executable(halo2_texture_download installer/texture_download.c res/tools.rc)
+# halo2_texture_download.exe: the hi-res texture pack's helper (from Marvel vs. Capcom 2's). Setup runs it from its
+# temp folder to download the pack's .bin parts (resumable, checked against the pinned size and SHA-256), and it ships
+# beside the game, where config.exe and the F1 menu run it with --install to download, unpack and install the pack
+# (installer/texture_unpack.c; the LZMA SDK's decoder, third_party/lzma, public domain).
+set(LZMA_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/lzma)
+add_executable(halo2_texture_download installer/texture_download.c installer/texture_unpack.c
+    ${LZMA_DIR}/7zArcIn.c ${LZMA_DIR}/7zBuf.c ${LZMA_DIR}/7zCrc.c ${LZMA_DIR}/7zCrcOpt.c ${LZMA_DIR}/7zDec.c
+    ${LZMA_DIR}/7zStream.c ${LZMA_DIR}/7zAlloc.c ${LZMA_DIR}/7zFile.c ${LZMA_DIR}/LzmaDec.c ${LZMA_DIR}/Lzma2Dec.c
+    ${LZMA_DIR}/CpuArch.c ${LZMA_DIR}/Bcj2.c ${LZMA_DIR}/Bra.c ${LZMA_DIR}/Bra86.c ${LZMA_DIR}/BraIA64.c
+    ${LZMA_DIR}/Delta.c res/tools.rc)
+target_include_directories(halo2_texture_download PRIVATE ${LZMA_DIR} ${CMAKE_CURRENT_BINARY_DIR}/generated)
+target_compile_definitions(halo2_texture_download PRIVATE Z7_NO_METHODS_FILTERS)
 target_link_libraries(halo2_texture_download PRIVATE winhttp bcrypt shell32)
+
+# The texture pack this build installs, from installer/texture_payload.iss (written by scripts/build_texture_pack.py),
+# as generated/texture_payload.h for the helper's --install: every part's URL, SHA-256 and size.
+file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/installer/texture_payload.iss _tp_lines REGEX "^#define ")
+foreach(_tp_line IN LISTS _tp_lines)
+    if(_tp_line MATCHES "^#define ([A-Za-z0-9]+) (.*)$")
+        set(_TP_${CMAKE_MATCH_1} "${CMAKE_MATCH_2}")
+    endif()
+endforeach()
+set(_tp_urls "")
+set(_tp_shas "")
+set(_tp_bytes "")
+foreach(_i RANGE 1 ${_TP_TexturePartCount})
+    string(APPEND _tp_urls "L${_TP_TextureURL${_i}}, ")
+    string(APPEND _tp_shas "L${_TP_TextureSHA256${_i}}, ")
+    string(APPEND _tp_bytes "${_TP_TextureBytes${_i}}ull, ")
+endforeach()
+if(NOT DEFINED _TP_TextureOlderManifests)
+    set(_TP_TextureOlderManifests "\"\"")
+endif()
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/texture_payload.h.new
+"/* Generated by CMakeLists.txt from installer/texture_payload.iss; do not edit. */
+#pragma once
+#define TP_PARTS ${_TP_TexturePartCount}
+static const wchar_t *const TP_URLS[TP_PARTS] = { ${_tp_urls}};
+static const wchar_t *const TP_SHAS[TP_PARTS] = { ${_tp_shas}};
+static const unsigned long long TP_BYTES[TP_PARTS] = { ${_tp_bytes}};
+#define TP_DOWNLOAD_BYTES ${_TP_TextureDownloadBytes}ull
+#define TP_EXTRACTED_BYTES ${_TP_TextureExtractedBytes}ull
+#define TP_FILE_COUNT ${_TP_TextureFileCount}u
+#define TP_MANIFEST_SHA256 L${_TP_TextureManifestSHA256}
+#define TP_OLDER_MANIFESTS L${_TP_TextureOlderManifests}
+#define TP_DISPLAY_VERSION ${_TP_TextureDisplayVersion}
+")
+configure_file(${CMAKE_CURRENT_BINARY_DIR}/generated/texture_payload.h.new
+               ${CMAKE_CURRENT_BINARY_DIR}/generated/texture_payload.h COPYONLY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/installer/texture_payload.iss)
 
 # ── The disc's content downloader (Downloader.xbe) ──────────────
 # Halo 2 starts it with XLaunchNewImage for "download content"; it is its own
@@ -316,6 +363,7 @@ if(RECOMP_DEBUG_TOOLS)
     target_link_libraries(halo2_downloader PRIVATE windowscodecs ole32)
 endif()
 target_include_directories(halo2_downloader PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/installer
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/downloader
     ${XBOXRECOMP_DIR}/include

@@ -10,11 +10,11 @@ rem The updater (F1 / Config.exe) starts this launcher again after an update.
 set "H2_LAUNCHER=%~f0"
 
 set "ID=SaveData\Identity"
-if not exist "%ID%\eeprom.bin" (echo No console identity: run build-ninja\"Insignia Setup.exe" first. & popd & exit /b 1)
-if not exist "%ID%\hddinfo.txt" (echo No %ID%\hddinfo.txt: run build-ninja\"Insignia Setup.exe" first. & popd & exit /b 1)
-rem Insignia Setup verified the EEPROM and hard-drive key against the console's own
+if not exist "%ID%\eeprom.bin" (echo No console identity: set it up in build-ninja\Config.exe, XBOX LIVE tab, first. & popd & exit /b 1)
+if not exist "%ID%\hddinfo.txt" (echo No %ID%\hddinfo.txt: set it up in build-ninja\Config.exe, XBOX LIVE tab, first. & popd & exit /b 1)
+rem config.exe's XBOX LIVE tab verified the EEPROM and hard-drive key against the console's own
 rem BIOS; the game checks them again with this key before anything reaches the internet.
-if not exist "%ID%\eepromkey.bin" (echo Your console identity is not verified yet: run build-ninja\"Insignia Setup.exe" first. & popd & exit /b 1)
+if not exist "%ID%\eepromkey.bin" (echo Your console identity is not verified yet: set it up in build-ninja\Config.exe, XBOX LIVE tab, first. & popd & exit /b 1)
 set "RECOMP_XBOX_EEPROM_KEY_FILE=%CD%\%ID%\eepromkey.bin"
 set "RECOMP_XBOX_EEPROM=%CD%\%ID%\eeprom.bin"
 rem The hard-drive key: the XboxHDKey line of hddinfo.txt, 32 hex digits. Not echoed.

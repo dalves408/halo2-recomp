@@ -8,7 +8,7 @@
  *                                          <tree>\game\, <tree>\SaveData\
  *
  * The program tells the two apart by the folder it runs from (build-ninja or
- * not), so the game, Config.exe, Insignia Setup and the updater agree without
+ * not), so the game, Config.exe (and its XBOX LIVE tab) and the updater agree without
  * a build switch. The install is portable: nothing outside its folder.
  */
 #ifndef H2_LAYOUT_H

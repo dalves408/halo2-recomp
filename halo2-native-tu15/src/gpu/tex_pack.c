@@ -284,10 +284,20 @@ static void texpack_init(void)
     fflush(stderr);
 }
 
+/* The pack was just installed (the F1 menu's download, installer/texture_job.c): read the folder again, on the
+ * thread that uses the list, before its next texture. Only when no pack was found at start, so nothing from an
+ * earlier list is in use. Textures already made stay as they are; new ones (the next level or menu) come from it. */
+static volatile LONG s_rescan;
+void texpack_rescan(void) { InterlockedExchange(&s_rescan, 1); }
+
 int texpack_enabled(void)
 {
     if (!s_active)
         return 0;
+    if (s_rescan && InterlockedExchange(&s_rescan, 0) && s_init && !s_nfiles) {
+        fprintf(stderr, "[TEXPACK] the pack was installed: reading it\n");
+        texpack_init();
+    }
     if (!s_init)
         texpack_init();
     return s_enabled;

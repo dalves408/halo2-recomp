@@ -66,6 +66,7 @@ static volatile LONG s_live_menu;   /* the player went into the Xbox Live menus 
 static volatile LONG s_active;      /* mouse aim working now: on, and not in Xbox Live */
 static DWORD s_last_turn;
 static volatile LONG s_play_tick;   /* GetTickCount of the last control update: in play */
+static volatile LONG s_live_rules;  /* refresh(): Xbox Live's rules apply now */
 
 /* In play: the control update turned a player in the last 300 ms (it runs
  * every frame while anyone controls a unit). Menus, intros, cutscenes and
@@ -86,6 +87,7 @@ static void refresh(void)
      * player sends to this console until 10 s after the last. */
     int kai_game = nvlink_kai_playing(10000);
     int live = s_live_menu || live_match || kai_game;
+    InterlockedExchange(&s_live_rules, live);
     /* Xbox Live is played with the 4:3 view, stretched (settings.c): from the
      * main menu's XBOX LIVE choice (its Quickmatch / Optimatch screen, parties
      * and matches) until Campaign, Split Screen or System Link is chosen --
@@ -114,6 +116,8 @@ static void refresh(void)
     was_live = s_on && live;
     xbox_InputSetMouseKeys(active && in_play());
 }
+
+int h2_mouse_live_rules(void) { return (int)s_live_rules; }
 
 void h2_mouse_pad_begin(void)
 {
