@@ -8881,9 +8881,12 @@ static void vsh_conv_key(const Nv2aXVsBatch *b, uint8_t conv[16])
  * laid out for the game's 4:3 view. With the wider 3D view (g_h2_wide_fov, settings.c) the grid ended before
  * the screen's sides toward the horizon, and the flat base colour drawn under it showed as curved grey-blue
  * bands at both edges. The grid's sideways scale is widened by the same factor (0 = unchanged; it rides in
- * the unused wideinfo.w so the constant cache sees it). RECOMP_H2_WATER_WIDEN=<factor> overrides it (1 = off). */
+ * the unused wideinfo.w so the constant cache sees it). RECOMP_H2_WATER_WIDEN=<factor> overrides it (1 = off).
+ * Rivers and streams use the same kind of program on a mesh already in world space: c[170] = (1, 1, 1),
+ * c[171] = 0 (Delta Halo's river, 4908 indices). Scaling that shifted the whole river sideways, so it showed
+ * as a raised sheet of water across the cliffs (GitHub issue #20); a draw with no grid scale is left alone. */
 extern float g_h2_wide_fov;
-static float water_widen(const Vsh *v)
+static float water_widen(const Vsh *v, const float (*k)[4])
 {
     static float forced = -1.0f;
     float f;
@@ -8893,6 +8896,8 @@ static float water_widen(const Vsh *v)
     }
     if (!v->water)
         return 0.0f;
+    if (k[170][0] == 1.0f && k[170][1] == 1.0f && k[170][2] == 1.0f)
+        return 0.0f;                            /* a world-space water mesh, not the camera grid */
     f = forced > 0.0f ? forced : g_h2_wide_fov;
     return f > 1.0001f ? f : 0.0f;
 }
@@ -8908,6 +8913,9 @@ static float water_widen(const Vsh *v)
 static volatile LONG s_hud_edges, s_motion_blur;
 void halo2_gpu_set_hud_edges(int on) { InterlockedExchange(&s_hud_edges, on != 0); }
 void halo2_gpu_set_motion_blur(int on) { InterlockedExchange(&s_motion_blur, on != 0); }
+/* nearer than this many world units stays sharp (h2_interp.c blur_near_update: the vehicle in third person) */
+static volatile float s_blur_near = 0.25f;
+void halo2_gpu_set_blur_near(float units) { s_blur_near = units > 0.25f && units < 64.0f ? units : 0.25f; }
 extern unsigned halo2_play_updates(void);   /* h2_mouse.c: control updates so far */
 
 /* In play for the HUD, decided once a frame: the control update ran within the last 300 ms of frame time, where
@@ -9218,7 +9226,7 @@ static void blur_apply(void)
     c.opt[0] = 0.5f; c.opt[1] = 24.0f;
     /* nearer than a quarter of a world unit stays sharp: the w row is about 16384 per unit in Halo 2, and the
      * first-person weapon is drawn with its w row scaled down (about 0.15), so it lands far nearer than any wall */
-    c.opt[2] = 0.25f * sqrtf(s_cam.m[3][0] * s_cam.m[3][0] + s_cam.m[3][1] * s_cam.m[3][1] + s_cam.m[3][2] * s_cam.m[3][2]);
+    c.opt[2] = s_blur_near * sqrtf(s_cam.m[3][0] * s_cam.m[3][0] + s_cam.m[3][1] * s_cam.m[3][1] + s_cam.m[3][2] * s_cam.m[3][2]);
     /* a copy of the picture so far, to sample while drawing over it */
     ID3D11Texture2D_GetDesc(s_cur->tex, &td);
     if (!s_blur_copy || td.Width != s_blur_w || td.Height != s_blur_h || td.Format != s_blur_fmt) {
@@ -9807,7 +9815,7 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
             s_hud_new_scene = 1;
         if (wideinfo[1] > 0.5f && wideinfo[2] < 0.5f)
             wideinfo[1] = hud_anchor(b, v);     /* 1 centred, 2 left edge, 3 right edge */
-        wideinfo[3] = water_widen(v);
+        wideinfo[3] = water_widen(v, (const float (*)[4])b->consts);
         viewinfo[0] = s_cur ? (float)s_cur->pw : 0.0f;
         viewinfo[1] = s_cur ? (float)s_cur->ph : 0.0f;
         viewinfo[2] = zeta_max();

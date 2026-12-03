@@ -1688,15 +1688,19 @@ static int point_cluster(const float p[3])
     return result;
 }
 
-/* Is this camera at a local player's eyes (within 1.5 units of a body)? */
-static int camera_at_a_body(const float *pos)
+/* The squared distance from a point to the nearest local player's body (-1: none found). With vehicles set,
+ * a seated body counts at its vehicle (its own position is in the vehicle's frame) and *seated says so. */
+static float nearest_body_dist2(const float *pos, int vehicles, int *seated)
 {
     uint32_t hdr = MEM32(PLAYERS_ARRAY_PTR), max, data, objs, i;
+    float best = -1.0f;
+    if (seated)
+        *seated = 0;
     if (hdr < 0x80000000u || hdr >= GUEST_HIGH_END || MEM32(hdr + 0x2C) != DATA_ARRAY_SIG)
-        return 0;
+        return -1.0f;
     objs = MEM32(OBJECT_ARRAY_PTR);
     if (objs < 0x80000000u || objs >= GUEST_HIGH_END || MEM32(objs + 0x2C) != DATA_ARRAY_SIG)
-        return 0;
+        return -1.0f;
     max = MEM32(hdr + ARRAY_MAX) & 0xFFFFu;
     data = MEM32(hdr + ARRAY_DATA);
     for (i = 0; i < max && i < 16; i++) {
@@ -1712,10 +1716,58 @@ static int camera_at_a_body(const float *pos)
         obj = MEM32(e + 8);
         if (obj < 0x80000000u || obj >= GUEST_HIGH_END)
             continue;
-        if (dist2(guest_floats(obj + OBJECT_POSITION), pos) < 2.25f)
-            return 1;
+        {   /* a seated body's position is its vehicle's frame: use the outermost parent's (handle at +0x14) */
+            uint32_t hops, par;
+            float d;
+            for (hops = 0; vehicles && hops < 4; hops++) {
+                uint32_t pe, pd;
+                par = MEM32(obj + 0x14);
+                if (par == 0xFFFFFFFFu || (par & 0xFFFFu) >= (MEM32(objs + ARRAY_MAX) & 0xFFFFu))
+                    break;
+                pe = MEM32(objs + ARRAY_DATA) + (par & 0xFFFFu) * 12u;
+                if ((MEM32(pe) & 0xFFFFu) != (par >> 16))
+                    break;
+                pd = MEM32(pe + 8);
+                if (pd < 0x80000000u || pd >= GUEST_HIGH_END)
+                    break;
+                obj = pd;
+            }
+            d = dist2(guest_floats(obj + OBJECT_POSITION), pos);
+            if (best < 0.0f || d < best) {
+                best = d;
+                if (seated)
+                    *seated = hops > 0;
+            }
+        }
     }
-    return 0;
+    return best;
+}
+
+/* Is this camera at a local player's eyes (within 1.5 units of a body)? */
+static int camera_at_a_body(const float *pos)
+{
+    float d = nearest_body_dist2(pos, 0, NULL);
+    return d >= 0.0f && d < 2.25f;
+}
+
+/* Motion blur in third person (GitHub issue #20): the blur takes only the camera's movement, so a vehicle
+ * the camera follows smeared as if it stood still while the camera swung round it. In a vehicle,
+ * everything nearer than the vehicle plus 4 units (the vehicle and its rider) is kept sharp; a body's
+ * own third-person camera keeps the body plus 2 units. At the eyes the first-person default (a quarter
+ * unit) stays, and so do cameras far from every body (cutscenes). */
+extern void halo2_gpu_set_blur_near(float units);
+static int blur_near_update(const float *pos)   /* returns 1 when the camera follows a vehicle the player rides */
+{
+    int seated;
+    float d = nearest_body_dist2(pos, 1, &seated), sharp = 0.25f;
+    if (d >= 0.0f && d < 20.0f * 20.0f) {
+        if (seated)
+            sharp = sqrtf(d) + 4.0f;
+        else if (!camera_at_a_body(pos))
+            sharp = sqrtf(d) + 2.0f;
+    }
+    halo2_gpu_set_blur_near(sharp);
+    return seated && d >= 0.0f && d < 20.0f * 20.0f;
 }
 
 static void camera_probe_measure(float z)
@@ -2056,12 +2108,68 @@ static void view_adjust(uint32_t camera, uint32_t camera2)
 /* Entry of the main view's renderer sub_0002B9F0 (patch 13): it copies its camera from eax into
  * the render camera and builds the view matrices from there, and a second matrix from its second
  * argument (eax when that is 0). Blending the source makes every copy agree. */
+/* The camera behind a vehicle the player rides (GitHub issue #20). The game moves it on every frame, but
+ * unevenly: measured on a Ghost at 60 fps it stepped about 0.11 and 0.065 units on alternate frames while
+ * the blended vehicle moved evenly, so the vehicle wobbled a few pixels on screen while turning (with
+ * smoothing off too). Shown here: the mean of this frame's camera and the last one (half a frame later,
+ * even steps). Restored after the draw like the blended camera. */
+static float s_vcam_prev[CAM_FLOATS];
+static uint32_t s_vcam_frame;
+static int s_vehcam_rule = 1;       /* RECOMP_HALO2_INTERP_VEHCAM=0 turns it off (test) */
+/* 1: left as the game has it; 2: the even camera is written (s_cam_shown, restored after the draw) */
+static int vehicle_camera_even(uint32_t va)
+{
+    float raw[CAM_FLOATS], prev[CAM_FLOATS], d;
+    int k, have;
+    memcpy(raw, guest_floats(va), sizeof raw);
+    for (k = 0; k < CAM_FLOATS; k++)
+        if (!isfinite(raw[k]))
+            return 1;
+    memcpy(prev, s_vcam_prev, sizeof prev);
+    have = s_vcam_frame && s_frame - s_vcam_frame == 1 && dist2(raw, prev) < 2.0f * 2.0f &&
+           raw[3] * prev[3] + raw[4] * prev[4] + raw[5] * prev[5] > 0.9f && raw[9] == prev[9];
+    s_vcam_frame = s_frame;
+    memcpy(s_vcam_prev, raw, sizeof raw);
+    if (!have)
+        return 1;                                   /* first frame behind it, or a jump: as the game has it */
+    memcpy(s_cam_shown, raw, sizeof raw);
+    for (k = 0; k < 9; k++)
+        s_cam_shown[k] = (raw[k] + prev[k]) * 0.5f;
+    normalize3(s_cam_shown + 3);                    /* forward */
+    d = s_cam_shown[6] * s_cam_shown[3] + s_cam_shown[7] * s_cam_shown[4] + s_cam_shown[8] * s_cam_shown[5];
+    for (k = 0; k < 3; k++)                         /* up, square to forward */
+        s_cam_shown[6 + k] -= d * s_cam_shown[3 + k];
+    normalize3(s_cam_shown + 6);
+    memcpy(s_cam_raw, raw, sizeof raw);
+    memcpy(guest_floats(va), s_cam_shown, sizeof s_cam_shown);
+    s_cam_va = va;
+    s_cam_moved = 1;
+    return 2;
+}
+
 void h2_interp_view_render(uint32_t camera, uint32_t camera2)
 {
+    int seated = 0;
     view_adjust(camera, camera2);   /* field of view (settings) */
+    if (camera >= 0x10000u && camera < GUEST_HIGH_END)
+        seated = blur_near_update(guest_floats(camera));
     phase_probe('V');
     if (s_on <= 0 || s_probe > 0 || s_trackonly || camera < 0x10000u || camera >= GUEST_HIGH_END)
         return;
+    if (s_vehcam_rule == 1) {
+        const char *e = getenv("RECOMP_HALO2_INTERP_VEHCAM");
+        s_vehcam_rule = e && *e == '0' ? 0 : 2;
+    }
+    if (seated && s_vehcam_rule) {
+        if (vehicle_camera_even(camera) == 2) {
+            if (camera2 && camera2 != camera && camera2 >= 0x10000u && camera2 < GUEST_HIGH_END &&
+                !memcmp(guest_floats(camera2), s_cam_raw, CAM_FLOATS * 4)) {
+                memcpy(guest_floats(camera2), s_cam_shown, sizeof s_cam_shown);
+                s_cam_va2 = camera2;
+            }
+        }
+        return;
+    }
     if (camera2 && camera2 != camera && camera2 >= 0x10000u && camera2 < GUEST_HIGH_END &&
         !memcmp(guest_floats(camera2), guest_floats(camera), CAM_FLOATS * 4)) {
         blend_camera_at(camera);
