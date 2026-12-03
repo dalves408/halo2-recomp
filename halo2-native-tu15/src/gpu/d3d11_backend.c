@@ -1474,6 +1474,7 @@ typedef struct {
     int msaa_dirty;
     uint64_t zserial;               /* s_wserial at the last draw with this depth bound */
     uint32_t bound_gen;             /* s_gen of that draw */
+    uint32_t used_pitch, used_w, used_h; /* guest pitch and logical size it was last bound with */
 } Depth;
 
 static Surf s_surf[MAX_SURF];
@@ -3946,6 +3947,7 @@ static Depth *get_depth(uint32_t va, const Surf *surf)
     if (d && d->scale_epoch == gpu_scale_epoch() && d->w >= w && d->h >= h && same_layout &&
         d->msaa_count == msaa_depth_samples()) {
         depth_record_use(d, surf);
+        d->used_pitch = pitch; d->used_w = surf->w; d->used_h = surf->h;
         return d;
     }
     if (!d && !empty && s_ndepth == MAX_SURF) {
@@ -3997,6 +3999,7 @@ static Depth *get_depth(uint32_t va, const Surf *surf)
         d = empty ? empty : &s_depth[s_ndepth++];
     }
     *d = replacement;
+    d->used_pitch = pitch; d->used_w = surf->w; d->used_h = surf->h;
     return d;
 }
 
@@ -4100,6 +4103,15 @@ static int depth_guest_size_matches(const Depth *d, const Nv2aTexture *t)
     return 0;
 }
 
+/* A smaller surface drawn last into a bigger depth buffer at the same address (the buffer is kept, the
+ * draw uses its top-left corner): Halo 2's second light of a room draws a 192..320 square shadow map
+ * where the first light's 512 one lives, and samples it with its own size and pitch. */
+static int depth_texture_is_last_use(const Depth *d, const Nv2aTexture *t)
+{
+    return d->used_pitch && t->pitch == d->used_pitch &&
+           t->width == d->used_w && t->height == d->used_h;
+}
+
 static Depth *check_depth_texture(const Nv2aTexture *t, int cube, unsigned levels,
                                   unsigned initialized)
 {
@@ -4113,7 +4125,8 @@ static Depth *check_depth_texture(const Nv2aTexture *t, int cube, unsigned level
     overlap = overlapping_depth(t, cube, &ambiguous);
     if (!d || !d->srv || cube || levels > 1 || ambiguous || overlap != d ||
         d->format != 2 || d->surface_type != 1 ||
-        !depth_guest_size_matches(d, t) || t->pitch != d->pitch ||
+        !((depth_guest_size_matches(d, t) && t->pitch == d->pitch) ||
+          depth_texture_is_last_use(d, t)) ||
         t->pitch < t->width * 4) {
         s_st.depth_rejected++;
         if (!warned++) {
@@ -6626,6 +6639,21 @@ static ID3D11ShaderResourceView *get_texture(const Nv2aTexture *t, int cube, uns
                             s_depth[i].logical_w[1], s_depth[i].logical_h[1], s_depth[i].initialized, 10);
                 if (v) {
                     static int noted;
+                    uint32_t pw, ph;
+                    /* The map fills only the top-left of a bigger buffer (a smaller map drawn into the
+                     * buffer of a bigger one, depth_texture_is_last_use): texel coordinates scale to it. */
+                    if (gpu_scale_surface_size_for(gpu_scale_value(), t->width, t->height, 1, 1, &pw, &ph) &&
+                        pw <= s_depth[i].w && ph <= s_depth[i].h) {
+                        *tw = (float)t->width * (float)s_depth[i].w / (float)pw;
+                        *th = (float)t->height * (float)s_depth[i].h / (float)ph;
+                        if (pw < s_depth[i].w || ph < s_depth[i].h) {
+                            static int noted_part;
+                            if (!noted_part++)
+                                fprintf(stderr, "[GPU-D3D11] shadow map %08X %ux%u uses %ux%u of its depth buffer"
+                                                " %ux%u\n", t->offset, t->width, t->height, pw, ph,
+                                        s_depth[i].w, s_depth[i].h);
+                        }
+                    }
                     if (!noted++)
                         fprintf(stderr, "[GPU-D3D11] shadow map %08X %ux%u sampled through its depth view"
                                         " (surface %ux%u, compare %u)\n", t->offset, t->width, t->height,
@@ -8168,7 +8196,17 @@ static ID3D11RasterizerState *batch_rs(const Nv2aXBatch *b)
                !rs->depth_write && rs->blend_enable;
     }
     s_rs_bias_active = bias;
-    if (!b->cull || !rs->cull_enable)
+    /* Depth-only vertex-program draws (the dynamic lights' shadow maps) cull as the title asks. Halo 2 culls
+     * front faces there; drawn unculled, the floor under a light came into its map at the near plane (depth
+     * about 0) and lay as fixed dark diamonds on the lit floor (GitHub issue #15). The vertex-program path
+     * gives a strip's triangles one winding, so its faces cull right. RECOMP_GPU_SHADOW_CULL=0: off (test). */
+    static int shadow_cull = -1;
+    if (shadow_cull < 0) {
+        const char *e = getenv("RECOMP_GPU_SHADOW_CULL");
+        shadow_cull = !(e && e[0] == '0');
+    }
+    if (!(b->cull || (shadow_cull && s_prep_vsh && rs->color_mask == 0 && rs->depth_write)) ||
+        !rs->cull_enable)
         return bias ? s_rs_bias : s_rs;
     if (rs->cull_face == 0x408u)
         return NULL;
@@ -8554,8 +8592,14 @@ static int xdraw_prepare_impl(const Nv2aSurface *s, const Nv2aXBatch *b)
     c.surf[0] = (float)s_cur->w; c.surf[1] = (float)s_cur->h;
     c.surf[2] = 1.0f / s_cur->w; c.surf[3] = 1.0f / s_cur->h;
     depth_consts(rs, c.depth);
-    if (key.wbuffer && s_rs_bias_active)
-        c.depth[3] = 64.0f / 16777215.0f;   /* the raster bias does not reach SV_Depth */
+    if (key.wbuffer && s_rs_bias_active) {   /* the raster bias does not reach SV_Depth */
+        static float rel = -1.0f;            /* RECOMP_GPU_WBIAS_REL=<fraction of the depth> */
+        if (rel < 0.0f) {
+            const char *e = getenv("RECOMP_GPU_WBIAS_REL");
+            rel = e && *e ? (float)atof(e) : 1.0f / 65536.0f;
+        }
+        c.depth[3] = rel;
+    }
     set_alpha_test(rs, c.alpha);
     c.fogc[0] = b->fogc[0]; c.fogc[1] = b->fogc[1]; c.fogc[2] = b->fogc[2];
     for (st = 0; st < 8; st++) {

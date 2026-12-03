@@ -286,7 +286,11 @@ size_t gpu_rc_hlsl(const GpuRcKey *k, char *out, size_t cap)
             "    else if (wz < i.tA.w || i.tB.w < wz) discard;\n"
             "  }\n"
             "  od = (wz - depth.x) * depth.y;\n"
-            "  if (depth.w > 0.0) od -= depth.w + max(abs(ddx(od)), abs(ddy(od)));\n"
+            /* The decal bias (depth.w: a fraction of the depth, 2..64 units of 2^24): enough
+             * for a light pass over the same surface to land on it, little enough near the
+             * camera that a face's eyes and teeth stay behind its lids and lips (issue #15,
+             * Cortana; a fixed 64 units plus a pixel's slope put them in front). */
+            "  if (depth.w > 0.0) od -= clamp(od * depth.w, 2.0 / 16777215.0, 64.0 / 16777215.0);\n"
             "  od = saturate(od);\n"
             "  if (!window_allows(i.p.xy)) discard;\n");
     else
