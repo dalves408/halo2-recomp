@@ -8882,11 +8882,12 @@ static void vsh_conv_key(const Nv2aXVsBatch *b, uint8_t conv[16])
  * the screen's sides toward the horizon, and the flat base colour drawn under it showed as curved grey-blue
  * bands at both edges. The grid's sideways scale is widened by the same factor (0 = unchanged; it rides in
  * the unused wideinfo.w so the constant cache sees it). RECOMP_H2_WATER_WIDEN=<factor> overrides it (1 = off).
- * Rivers and streams use the same kind of program on a mesh already in world space: c[170] = (1, 1, 1),
- * c[171] = 0 (Delta Halo's river, 4908 indices). Scaling that shifted the whole river sideways, so it showed
- * as a raised sheet of water across the cliffs (GitHub issue #20); a draw with no grid scale is left alone. */
+ * Rivers and streams use the same kind of program on their own mesh (Delta Halo's river: 4908 indices). Scaling
+ * that shifted the whole river sideways, so it showed as a raised sheet of water across the cliffs (GitHub issue
+ * #20). c[170] does not tell them apart (1, 1, 1 for both), so only the grid's own sizes are widened; each water
+ * draw's shape is logged once ([WATER] draw) for other levels. */
 extern float g_h2_wide_fov;
-static float water_widen(const Vsh *v, const float (*k)[4])
+static float water_widen(const Vsh *v, uint32_t nindices, const float (*k)[4])
 {
     static float forced = -1.0f;
     float f;
@@ -8896,8 +8897,21 @@ static float water_widen(const Vsh *v, const float (*k)[4])
     }
     if (!v->water)
         return 0.0f;
-    if (k[170][0] == 1.0f && k[170][1] == 1.0f && k[170][2] == 1.0f)
-        return 0.0f;                            /* a world-space water mesh, not the camera grid */
+    {
+        static uint64_t seen[32];
+        static int nseen;
+        uint64_t key = v->hash ^ ((uint64_t)nindices << 40);
+        int i;
+        for (i = 0; i < nseen && seen[i] != key; i++) {}
+        if (i == nseen && nseen < 32) {
+            seen[nseen++] = key;
+            fprintf(stderr, "[WATER] draw program %016llX indices %u c170 %g %g %g c171 %g %g %g%c",
+                    (unsigned long long)v->hash, (unsigned)nindices, k[170][0], k[170][1], k[170][2],
+                    k[171][0], k[171][1], k[171][2], 10);
+        }
+    }
+    if (nindices != 8064 && nindices != 8568)
+        return 0.0f;                            /* not the camera grid (a river or stream mesh) */
     f = forced > 0.0f ? forced : g_h2_wide_fov;
     return f > 1.0001f ? f : 0.0f;
 }
@@ -9815,7 +9829,7 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
             s_hud_new_scene = 1;
         if (wideinfo[1] > 0.5f && wideinfo[2] < 0.5f)
             wideinfo[1] = hud_anchor(b, v);     /* 1 centred, 2 left edge, 3 right edge */
-        wideinfo[3] = water_widen(v, (const float (*)[4])b->consts);
+        wideinfo[3] = water_widen(v, b->nindices, (const float (*)[4])b->consts);
         viewinfo[0] = s_cur ? (float)s_cur->pw : 0.0f;
         viewinfo[1] = s_cur ? (float)s_cur->ph : 0.0f;
         viewinfo[2] = zeta_max();
