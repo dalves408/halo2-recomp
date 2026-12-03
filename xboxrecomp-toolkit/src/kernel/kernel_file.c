@@ -107,6 +107,11 @@ static DWORD xbox_access_to_win32(ACCESS_MASK Access)
 }
 
 /* Convert Xbox share access to Win32 */
+/* Set by a title's diagnostic build (Halo 2's Delete capture): files in the cache folder are opened sharing
+ * reads too, so another reader can copy a file the title holds open with no sharing (its checkpoints). 0: as
+ * the title asked. */
+int xbox_cache_share_read;
+
 static DWORD xbox_share_to_win32(ULONG Share)
 {
     DWORD result = 0;
@@ -414,7 +419,10 @@ NTSTATUS __stdcall xbox_NtCreateFile(
         if (FileAttributes & XBOX_FILE_ATTRIBUTE_READONLY)
             flags_and_attrs |= FILE_ATTRIBUTE_READONLY;
         DWORD access = xbox_access_to_win32(DesiredAccess);
+        DWORD share = xbox_share_to_win32(ShareAccess);
         WIN32_FILE_ATTRIBUTE_DATA fad;
+        if (xbox_cache_share_read && xbox_PathInCacheFolder(win_path))
+            share |= FILE_SHARE_READ;               /* see xbox_cache_share_read */
         /* A create of a file that is already in the cache folder overwrites
          * it. The cache is the title's scratch copy of disc files (Halo 2's
          * fonts on Z:): a first run stopped half way leaves some behind, the
@@ -440,7 +448,7 @@ NTSTATUS __stdcall xbox_NtCreateFile(
                  && (fad.nFileSizeHigh || fad.nFileSizeLow);
         h = INVALID_HANDLE_VALUE;
         if (defer) {
-            h = CreateFileW(win_path, access, xbox_share_to_win32(ShareAccess),
+            h = CreateFileW(win_path, access, share,
                 NULL, OPEN_EXISTING, flags_and_attrs, NULL);
             if (h != INVALID_HANDLE_VALUE)
                 overwrite_take(h);          /* a stale mark; see below */
@@ -451,7 +459,7 @@ NTSTATUS __stdcall xbox_NtCreateFile(
         }
         if (h == INVALID_HANDLE_VALUE) {    /* not deferred, or it vanished */
             h = CreateFileW(win_path, access,
-                xbox_share_to_win32(ShareAccess), NULL,
+                share, NULL,
                 xbox_disposition_to_win32(CreateDisposition), flags_and_attrs, NULL);
             /* A HANDLE value is reused once closed, and a pending handle
              * closed by DuplicateHandle(DUPLICATE_CLOSE_SOURCE) never went

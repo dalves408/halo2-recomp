@@ -712,6 +712,12 @@ int main(void)
             return 0;
     }
 #endif
+#ifdef H2_BUGCAPTURE
+    {   /* the Delete capture copies the checkpoint files (data\Cache\savegame*.bin) while the game holds them */
+        extern int xbox_cache_share_read;
+        xbox_cache_share_read = 1;
+    }
+#endif
 
 #ifndef H2_DOWNLOADER
     {   /* The process the player started is only the window (h2_frame.c): the

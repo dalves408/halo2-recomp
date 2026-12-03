@@ -63,5 +63,13 @@ int  gpu_present_capture_count(void);           /* frames stored so far; -1 when
 int  gpu_present_capture_frame(int i, const uint8_t **bgra, uint32_t *w, uint32_t *h, int *route,
                                uint64_t *frame_id, double *ms, uint32_t *src_w, uint32_t *src_h);
 void gpu_present_capture_free(void);
+/* History: keep the last `frames` of every `every`-th present (scaled to max_w), in a ring, for a bug capture to
+ * save what was on screen BEFORE the key was pressed. Freeze it while saving it (no frame is added or freed),
+ * thaw it after. Frames come back oldest first. */
+void gpu_present_history_start(int frames, int every, uint32_t max_w);
+void gpu_present_history_freeze(int frozen);
+int  gpu_present_history_count(void);
+int  gpu_present_history_frame(int i, const uint8_t **bgra, uint32_t *w, uint32_t *h, int *route,
+                               uint64_t *frame_id, double *ms);
 #endif
 #endif

@@ -75,8 +75,15 @@ static int s_cap_max, s_cap_taken;
 static uint32_t s_cap_max_w = 480;
 static ID3D11Texture2D *s_cap_stage[CAP_SLOTS];
 static uint32_t s_cap_stage_w, s_cap_stage_h;
-static struct { int used, route; uint64_t frame_id; double ms; uint32_t src_w, src_h; } s_cap_meta[CAP_SLOTS];
+static struct { int used, route, hist; uint64_t frame_id; double ms; uint32_t src_w, src_h; } s_cap_meta[CAP_SLOTS];
 static unsigned s_cap_slot;
+/* the history ring (gpu_present_history_start) */
+static CapFrame *s_hist;
+static int s_hist_n, s_hist_every = 4;
+static volatile LONG s_hist_on, s_hist_frozen;
+static LONG64 s_hist_pos;                           /* frames stored since the start */
+static uint32_t s_hist_max_w = 400;
+static unsigned s_present_no;
 
 static double cap_now_ms(void)
 {
@@ -131,6 +138,93 @@ void gpu_present_capture_free(void)
     InterlockedExchange(&s_cap_stored, -1);
 }
 
+/* Box-scale a mapped staging copy into cf (at most max_w across). 1 when stored. */
+static int cap_scale(const D3D11_MAPPED_SUBRESOURCE *mp, uint32_t max_w, CapFrame *cf);
+
+/* A history frame: into the ring, over its oldest (none while it is frozen). */
+static void hist_store_slot(unsigned slot)
+{
+    D3D11_MAPPED_SUBRESOURCE m;
+    CapFrame *cf;
+    if (!s_hist || InterlockedCompareExchange(&s_hist_frozen, 0, 0))
+        return;
+    if (FAILED(ID3D11DeviceContext_Map(s_ctx, (ID3D11Resource *)s_cap_stage[slot], 0, D3D11_MAP_READ, 0, &m)))
+        return;
+    cf = &s_hist[s_hist_pos % s_hist_n];
+    free(cf->bgra);
+    cf->bgra = NULL;
+    if (cap_scale(&m, s_hist_max_w, cf)) {
+        cf->route = s_cap_meta[slot].route;
+        cf->frame_id = s_cap_meta[slot].frame_id;
+        cf->ms = s_cap_meta[slot].ms;
+        cf->src_w = s_cap_meta[slot].src_w;
+        cf->src_h = s_cap_meta[slot].src_h;
+        s_hist_pos++;
+    }
+    ID3D11DeviceContext_Unmap(s_ctx, (ID3D11Resource *)s_cap_stage[slot], 0);
+}
+
+void gpu_present_history_start(int frames, int every, uint32_t max_w)
+{
+    if (frames <= 0 || s_hist)
+        return;
+    s_hist = (CapFrame *)calloc((size_t)frames, sizeof *s_hist);
+    if (!s_hist)
+        return;
+    s_hist_n = frames;
+    s_hist_every = every > 0 ? every : 1;
+    s_hist_max_w = max_w ? max_w : 400;
+    s_hist_pos = 0;
+    InterlockedExchange(&s_hist_on, 1);
+}
+
+void gpu_present_history_freeze(int frozen) { InterlockedExchange(&s_hist_frozen, frozen ? 1 : 0); }
+
+int gpu_present_history_count(void)
+{
+    return !s_hist ? 0 : (int)(s_hist_pos < s_hist_n ? s_hist_pos : s_hist_n);
+}
+
+int gpu_present_history_frame(int i, const uint8_t **bgra, uint32_t *w, uint32_t *h, int *route,
+                              uint64_t *frame_id, double *ms)
+{
+    int n = gpu_present_history_count();
+    CapFrame *cf;
+    if (i < 0 || i >= n)
+        return 0;
+    cf = &s_hist[(s_hist_pos - n + i) % s_hist_n];
+    if (!cf->bgra)
+        return 0;
+    *bgra = cf->bgra; *w = cf->w; *h = cf->h; *route = cf->route; *frame_id = cf->frame_id; *ms = cf->ms;
+    return 1;
+}
+
+static int cap_scale(const D3D11_MAPPED_SUBRESOURCE *mp, uint32_t max_w, CapFrame *cf)
+{
+    D3D11_MAPPED_SUBRESOURCE m = *mp;
+    uint32_t f, dw, dh, x, y, sx, sy;
+    f = (s_cap_stage_w + max_w - 1) / max_w;
+    if (f < 1) f = 1;
+    dw = s_cap_stage_w / f; dh = s_cap_stage_h / f;
+    cf->bgra = (uint8_t *)malloc((size_t)dw * dh * 4);
+    if (!cf->bgra)
+        return 0;
+    for (y = 0; y < dh; y++)
+        for (x = 0; x < dw; x++) {
+            uint32_t acc[3] = { 0, 0, 0 };
+            for (sy = 0; sy < f; sy++) {
+                const uint8_t *p = (const uint8_t *)m.pData + (size_t)(y * f + sy) * m.RowPitch + (size_t)x * f * 4;
+                for (sx = 0; sx < f; sx++, p += 4) { acc[0] += p[0]; acc[1] += p[1]; acc[2] += p[2]; }
+            }
+            cf->bgra[((size_t)y * dw + x) * 4 + 0] = (uint8_t)(acc[0] / (f * f));
+            cf->bgra[((size_t)y * dw + x) * 4 + 1] = (uint8_t)(acc[1] / (f * f));
+            cf->bgra[((size_t)y * dw + x) * 4 + 2] = (uint8_t)(acc[2] / (f * f));
+            cf->bgra[((size_t)y * dw + x) * 4 + 3] = 255;
+        }
+    cf->w = dw; cf->h = dh;
+    return 1;
+}
+
 /* Map a staging slot copied two presents ago and store it, box-scaled down. */
 static void cap_store_slot(unsigned slot)
 {
@@ -141,6 +235,10 @@ static void cap_store_slot(unsigned slot)
     if (!s_cap_meta[slot].used)
         return;
     s_cap_meta[slot].used = 0;
+    if (s_cap_meta[slot].hist) {
+        hist_store_slot(slot);
+        return;
+    }
     if (!s_cap || n < 0 || n >= s_cap_max)
         return;
     if (FAILED(ID3D11DeviceContext_Map(s_ctx, (ID3D11Resource *)s_cap_stage[slot], 0, D3D11_MAP_READ, 0, &m)))
@@ -179,7 +277,15 @@ static void cap_present(int route, uint64_t frame_id, uint32_t src_w, uint32_t s
 {
     ID3D11Resource *back = NULL;
     unsigned i, slot;
-    if (!InterlockedCompareExchange(&s_cap_want, 0, 0) || !s_rtv)
+    int want = (int)InterlockedCompareExchange(&s_cap_want, 0, 0), take_hist, pending = 0;
+    if (!s_rtv)
+        return;
+    s_present_no++;
+    take_hist = s_hist && InterlockedCompareExchange(&s_hist_on, 0, 0) && !InterlockedCompareExchange(&s_hist_frozen, 0, 0)
+                && s_present_no % (unsigned)s_hist_every == 0;
+    for (i = 0; i < CAP_SLOTS; i++)
+        pending |= s_cap_meta[i].used;
+    if (!want && !take_hist && !pending)
         return;
     if (s_cap_stage_w != s_bw || s_cap_stage_h != s_bh) {
         D3D11_TEXTURE2D_DESC td;
@@ -201,25 +307,26 @@ static void cap_present(int route, uint64_t frame_id, uint32_t src_w, uint32_t s
     }
     slot = s_cap_slot % CAP_SLOTS;
     cap_store_slot(slot);                           /* copied CAP_SLOTS presents ago */
-    if (s_cap_taken < s_cap_max) {
+    if ((want && s_cap_taken < s_cap_max) || (!want && take_hist)) {
         ID3D11RenderTargetView_GetResource(s_rtv, &back);
         if (back) {
             ID3D11DeviceContext_CopyResource(s_ctx, (ID3D11Resource *)s_cap_stage[slot], back);
             ID3D11Resource_Release(back);
             s_cap_meta[slot].used = 1;
+            s_cap_meta[slot].hist = !want;
             s_cap_meta[slot].route = route;
             s_cap_meta[slot].frame_id = frame_id;
             s_cap_meta[slot].ms = cap_now_ms();
             s_cap_meta[slot].src_w = src_w;
             s_cap_meta[slot].src_h = src_h;
-            s_cap_taken++;
+            if (want) s_cap_taken++;
         }
     }
     s_cap_slot++;
-    if (s_cap_taken >= s_cap_max) {
-        int pending = 0;
+    if (want && s_cap_taken >= s_cap_max) {
+        pending = 0;
         for (i = 0; i < CAP_SLOTS; i++)
-            pending |= s_cap_meta[i].used;
+            pending |= s_cap_meta[i].used && !s_cap_meta[i].hist;
         if (!pending)
             InterlockedExchange(&s_cap_want, 0);    /* all stored */
     }
