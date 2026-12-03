@@ -83,6 +83,7 @@ set(GAME_SOURCES
     src/h2_lang.c
     src/update_check.c
     src/h2_release.c
+    src/h2_first_setup.c
     src/h2_diag.c
     src/h2_coop.c
     src/h2_content.c
@@ -351,7 +352,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_S
 # Generated code: analysis-downloader/run-pipeline.ps1 -> src/downloader/gen.
 file(GLOB DOWNLOADER_GEN_SOURCES CONFIGURE_DEPENDS "src/downloader/gen/*.c")
 set(DOWNLOADER_SOURCES ${GAME_SOURCES})
-list(REMOVE_ITEM DOWNLOADER_SOURCES src/recomp_manual.c src/h2_switch_cases.c src/h2_account.c src/h2_coop.c)
+list(REMOVE_ITEM DOWNLOADER_SOURCES src/recomp_manual.c src/h2_switch_cases.c src/h2_account.c src/h2_coop.c src/h2_first_setup.c)
 list(APPEND DOWNLOADER_SOURCES src/downloader/manual.c)
 add_executable(halo2_downloader ${DOWNLOADER_SOURCES} ${DOWNLOADER_GEN_SOURCES} res/halo2.rc)
 target_compile_definitions(halo2_downloader PRIVATE H2_DOWNLOADER=1 RECOMP_ABI_CHECK=1)

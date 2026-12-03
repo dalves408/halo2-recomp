@@ -124,6 +124,7 @@ static int s_noise_rule;            /* a node changed only by float noise has no
 static int s_livepos_rule;          /* every-frame nodes: the game's axes, the blend's position (no carry) */
 static int s_trackonly;             /* test: RECOMP_HALO2_INTERP_TRACKONLY=1 watches, writes nothing */
 static int s_camslot_rule;          /* a view keeps the slot of the nearest camera; RECOMP_HALO2_INTERP_CAMSLOT=0 off */
+static int s_cluster_rule;          /* a blended camera stays in the real one's cluster; RECOMP_HALO2_INTERP_CLUSTER=0 off */
 static int s_camtick_rule;          /* a camera change with a new tick keeps blending; RECOMP_HALO2_INTERP_CAMTICK=0 off */
 /* Test switches read in per-object / per-frame code, read once (interp_enabled): a getenv()
  * for every object every frame cost time in normal play. NULL when unset. */
@@ -201,6 +202,7 @@ static int interp_enabled(void)
         s_livepos_rule = !(getenv("RECOMP_HALO2_INTERP_LIVEPOS") && getenv("RECOMP_HALO2_INTERP_LIVEPOS")[0] == '0');
         s_trackonly = getenv("RECOMP_HALO2_INTERP_TRACKONLY") && getenv("RECOMP_HALO2_INTERP_TRACKONLY")[0] == '1';
         s_camslot_rule = !(getenv("RECOMP_HALO2_INTERP_CAMSLOT") && getenv("RECOMP_HALO2_INTERP_CAMSLOT")[0] == '0');
+        s_cluster_rule = !(getenv("RECOMP_HALO2_INTERP_CLUSTER") && getenv("RECOMP_HALO2_INTERP_CLUSTER")[0] == '0');
         s_camtick_rule = !(getenv("RECOMP_HALO2_INTERP_CAMTICK") && getenv("RECOMP_HALO2_INTERP_CAMTICK")[0] == '0');
         s_env_livelog = getenv("RECOMP_HALO2_INTERP_LIVELOG");
         s_env_everylog = getenv("RECOMP_HALO2_INTERP_EVERYLOG");
@@ -1640,7 +1642,51 @@ static uint32_t s_cam_frame;    /* frame of the copies counted in s_cam_index */
 static int s_cam_index;
 static int s_cam_moved;
 static float s_cam_raw[CAM_FLOATS], s_cam_shown[CAM_FLOATS];
-static unsigned s_dbg_cam_blends, s_dbg_cam_fp, s_dbg_cam_cuts;
+static unsigned s_dbg_cam_blends, s_dbg_cam_fp, s_dbg_cam_cuts, s_dbg_cam_held;
+
+/* Which cluster of the level a point is in, as the game finds it (retail 0x11BED0 location from point, TU 1.5
+ * 0x11E600; its leaf walk 0x14A280, 1.5 0x14CDB0, read here instead of called): the structure bsp's bsp3d (1.5
+ * 0x4ECC0C -> +4 nodes of 8 bytes: a plane index and two 24-bit children, bit 23 of a child marks a leaf; +0xC
+ * planes of 16 bytes: normal, distance) from node 0 down to a leaf, then the leaf's cluster (1.5 0x4ECC18 -> +0x30
+ * leaves of 8 bytes, the cluster index first). -1: outside the level; -2: no level or not readable.
+ * Smooth motion keeps a blended camera in the real camera's cluster (blend_camera_at): an in-between position in
+ * another cluster, or outside the level, drew part of a tunnel as sky for a frame (GitHub issue #15, a vehicle's
+ * camera along tunnel walls). */
+#define G_BSP_INDEX  0x474C24u          /* the structure bsp loaded (short; -1 none) */
+#define G_BSP3D      0x4ECC0Cu
+#define G_BSP_LEAVES 0x4ECC18u
+static int point_cluster(const float p[3])
+{
+    int result = -2;
+    __try {
+        uint32_t bsp, nodes, planes, leaves_view, leaves;
+        int32_t index = 0;
+        int steps = 0;
+        if ((int16_t)MEM16(G_BSP_INDEX) == -1)
+            return -2;
+        bsp = MEM32(G_BSP3D);
+        leaves_view = MEM32(G_BSP_LEAVES);
+        if (bsp < 0x10000u || bsp >= GUEST_HIGH_END || leaves_view < 0x10000u || leaves_view >= GUEST_HIGH_END)
+            return -2;
+        nodes = MEM32(bsp + 4);
+        planes = MEM32(bsp + 0xC);
+        leaves = MEM32(leaves_view + 0x30);
+        if (nodes < 0x10000u || planes < 0x10000u || leaves < 0x10000u)
+            return -2;
+        do {
+            uint32_t node = nodes + (uint32_t)(index & 0x7FFFFF) * 8u;
+            uint32_t pl = planes + (uint32_t)((int32_t)(int16_t)MEM16(node) * 16);
+            float d = getf(pl + 8) * p[2] + getf(pl + 4) * p[1] + getf(pl) * p[0] - getf(pl + 12);
+            index = (int32_t)MEM32(node + 1 + (d >= 0.0f ? 3u : 0u)) >> 8;   /* the child: 24 bits, sign kept */
+        } while (!(index & 0x800000) && ++steps < 8192);
+        if (steps >= 8192)
+            return -2;
+        result = index == -1 ? -1 : (int)(int16_t)MEM16(leaves + (uint32_t)(index & 0x7FFFFF) * 8u);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        result = -2;
+    }
+    return result;
+}
 
 /* Is this camera at a local player's eyes (within 1.5 units of a body)? */
 static int camera_at_a_body(const float *pos)
@@ -1869,6 +1915,19 @@ static void blend_camera_at(uint32_t va)
     if (a_pos >= 0)
         for (k = 0; k < 3; k++)
             s_cam_shown[k] = c->pos.prev[k] + (c->pos.cur[k] - c->pos.prev[k]) * a_pos;
+    if (a_pos >= 0 && s_cluster_rule) {     /* the blended position in another cluster, or outside: the real one */
+        int cr = point_cluster(raw), cb = point_cluster(s_cam_shown);
+        static int said;
+        if (!said && cr != -2) {
+            said = 1;
+            fprintf(stderr, "[INTERP] camera cluster lookup: camera in cluster %d, blended position in %d\n", cr, cb);
+        }
+        if (cr != -2 && cb != cr) {
+            memcpy(s_cam_shown, raw, 3 * sizeof(float));
+            a_pos = -1.0f;
+            s_dbg_cam_held++;
+        }
+    }
     if (a_rot >= 0) {
         for (k = 3; k < CAM_FLOATS; k++)
             s_cam_shown[k] = c->rot.prev[k - 3] + (c->rot.cur[k - 3] - c->rot.prev[k - 3]) * a_rot;
@@ -2334,15 +2393,15 @@ void h2_interp_render_end(void)
     probe_restore();
     if (++s_dbg_frames % 600 == 0) {
         fprintf(stderr, "[INTERP] last 600 frames: %u object frames, %u blended, %u restored, %u kept by the game,"
-                        " %u snaps, %u every-frame nodes, %u every-frame-only changes (%u by the skipped-frame rule, %u second poses in a tick, %u timed from their tick, %u mid-frame updates, %u noise-only node changes), %u new, %u changed, %u changed late, rejected %u/%u/%u/%u; camera %u blended, %u at a body, %u cuts; first person %u blended, %u cuts; particles %u, %u blended; %.1f us a frame\n",
+                        " %u snaps, %u every-frame nodes, %u every-frame-only changes (%u by the skipped-frame rule, %u second poses in a tick, %u timed from their tick, %u mid-frame updates, %u noise-only node changes), %u new, %u changed, %u changed late, rejected %u/%u/%u/%u; camera %u blended, %u at a body, %u cuts, %u held in its cluster; first person %u blended, %u cuts; particles %u, %u blended; %.1f us a frame\n",
                 s_dbg_objects, s_dbg_blended, s_dbg_restored, s_dbg_kept, s_dbg_snap, s_dbg_everyframe, s_dbg_live_only, s_dbg_every_kept, s_dbg_same_tick, s_dbg_late_seen, s_dbg_midframe, s_dbg_noise, s_dbg_new, s_dbg_changed, s_dbg_late, s_dbg_rej[0], s_dbg_rej[1], s_dbg_rej[2], s_dbg_rej[3],
-                s_dbg_cam_blends, s_dbg_cam_fp, s_dbg_cam_cuts, s_dbg_fp, s_dbg_fp_cuts, s_dbg_points, s_dbg_points_blended, s_dbg_cost * 1e6 / 600.0);
+                s_dbg_cam_blends, s_dbg_cam_fp, s_dbg_cam_cuts, s_dbg_cam_held, s_dbg_fp, s_dbg_fp_cuts, s_dbg_points, s_dbg_points_blended, s_dbg_cost * 1e6 / 600.0);
         s_dbg_points = s_dbg_points_blended = 0;
         clip_note_reset();
         s_dbg_cost = 0;
         s_dbg_objects = s_dbg_blended = s_dbg_restored = s_dbg_kept = s_dbg_snap = s_dbg_new = s_dbg_changed = s_dbg_late = s_dbg_everyframe = s_dbg_live_only = s_dbg_every_kept = s_dbg_same_tick = s_dbg_late_seen = s_dbg_midframe = s_dbg_noise = 0;
         memset(s_dbg_rej, 0, sizeof s_dbg_rej);
-        s_dbg_cam_blends = s_dbg_cam_fp = s_dbg_cam_cuts = s_dbg_fp = s_dbg_fp_cuts = 0;
+        s_dbg_cam_blends = s_dbg_cam_fp = s_dbg_cam_cuts = s_dbg_cam_held = s_dbg_fp = s_dbg_fp_cuts = 0;
     }
 }
 

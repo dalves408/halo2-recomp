@@ -17,6 +17,8 @@ typedef struct {
 } UpdInfo;
 
 void upd_start(const char *root);       /* once per program start */
+/* 1 when RecompLauncher looks after this install: no update check, no self-update */
+int  upd_launcher_managed(const char *root);
 void upd_get(UpdInfo *out);
 /* Copies the updater out of build-ninja\ and starts it: it waits for this
  * process to end, installs the zip and runs `relaunch` (a full path). The

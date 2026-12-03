@@ -705,6 +705,13 @@ int main(void)
 
     h2_release_startup();          /* an installed game started from its exe (src/h2_release.c) */
     h2_diag_start_log();           /* data\logs\halo2-<date>-<time>.log, [BUILD] (src/h2_diag.c) */
+#ifndef H2_DOWNLOADER
+    {   /* the release ZIP unpacked on its own: no game files yet, so ask for the disc (src/h2_first_setup.c) */
+        extern int h2_first_setup(void);
+        if (!h2_first_setup())
+            return 0;
+    }
+#endif
 
 #ifndef H2_DOWNLOADER
     {   /* The process the player started is only the window (h2_frame.c): the

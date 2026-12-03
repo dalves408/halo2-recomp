@@ -8,6 +8,10 @@
  *
  * Testing: RECOMP_UPDATE_REPO=owner/name checks another repository;
  * RECOMP_UPDATE_FAKE=1.2.3 shows that version as available (no download).
+ *
+ * An install RecompLauncher looks after is updated by RecompLauncher only (its SDK: no self-update under the
+ * launcher): started by it (RECOMPLAUNCHER=1), or a folder it installed (the recompdata folder it makes beside the
+ * game, so Config.exe opened by hand there leaves it alone too), there is no check and no update.
  */
 #include <windows.h>
 #include <winhttp.h>
@@ -155,6 +159,19 @@ static DWORD WINAPI check_thread(LPVOID arg)
     return 0;
 }
 
+/* RecompLauncher installs and updates this copy (see the top) */
+int upd_launcher_managed(const char *root)
+{
+    const char *e = getenv("RECOMPLAUNCHER");
+    char p[MAX_PATH];
+    DWORD attr;
+    if (e && !strcmp(e, "1")) return 1;
+    if (!root || !*root) return 0;
+    snprintf(p, sizeof p, "%s\\recompdata", root);
+    attr = GetFileAttributesA(p);
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
+}
+
 void upd_start(const char *root)
 {
     static char repo[128];
@@ -164,6 +181,7 @@ void upd_start(const char *root)
 
     lock_init();
     if (InterlockedExchange(&s_started, 1)) return;
+    if (upd_launcher_managed(root)) { store(UPD_OFF, NULL, NULL); return; }
     h2_data_path(root, "update.ini", s_ini, sizeof s_ini);
     if ((e = getenv("RECOMP_UPDATE_FAKE")) != NULL && *e) {
         store(UPD_AVAILABLE, e, "");
@@ -204,6 +222,7 @@ int upd_launch(const char *root, const char *relaunch)
     STARTUPINFOA si;
     PROCESS_INFORMATION pi;
 
+    if (upd_launcher_managed(root)) return 0;
     upd_get(&u);
     if (u.state != UPD_AVAILABLE || !u.url[0]) return 0;
     /* The updater runs from SaveData\Update so build-ninja\ can be replaced. */

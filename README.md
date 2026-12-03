@@ -1,11 +1,16 @@
 ﻿# Halo 2 static recompilation (Xbox to native Windows x64)
 
+<a href="https://recomplauncher.com/game/halo2-recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+[![Install With Decomp Buddy](https://decompbuddy.com/install-button.svg)](https://decompbuddy.com/games/halo-2-halo-2-recomp-xbox?install)
+
 A static recompilation of the original Xbox Halo 2 into a native Windows x64 program,
 built on the xboxrecomp toolkit. The x86 game code is lifted to C, and a reimplemented
 Xbox kernel, NV2A GPU (Direct3D 11 backend), APU and USB stack run it on a PC.
 
-**Version 1.1.0** is out: get `Halo2-Recomp-Setup-1.1.0.exe` from
-[Releases](https://github.com/dalves408/halo2-recomp/releases/latest). The optional
+**Version 1.1.9** is out: get `Halo2-Recomp-Setup-1.1.9.exe` (an installer) or
+`Halo2-Recomp-v1.1.9-Windows-x64.zip` (unpack and play) from
+[Releases](https://github.com/dalves408/halo2-recomp/releases/latest), or install it with
+RecompLauncher or Decomp Buddy (badges above). The optional
 [hi-res texture pack v3](https://github.com/dalves408/halo2-recomp/releases/tag/textures-3) is a
 separate download (below).
 
@@ -14,6 +19,15 @@ recompiled C (`src/recomp/gen/`) is generated from your copy of `default.xbe` an
 committed.
 
 ## Installing
+
+Three ways, all from the same release. All you need is your Halo 2 disc (below).
+
+- **ZIP:** unpack `Halo2-Recomp-v<version>-Windows-x64.zip` into a folder you can write to (not
+  Program Files) and start `halo2_recomp.exe`. The first time (from 1.1.9), it asks for the disc
+  image, or `default.xbe` in a folder of the disc's files, and sets up the game files with a
+  progress window, as Setup does. Decomp Buddy installs this ZIP.
+- **RecompLauncher:** asks for the disc on its setup screen (see below).
+- **Setup:** an installer with Start menu shortcuts, described here.
 
 Download `Halo2-Recomp-Setup-<version>.exe` from the latest release and run it. All you need
 is **your Halo 2 disc** (USA, Europe): a disc image (`.iso`/`.xiso`, a full Redump image or a
@@ -44,10 +58,13 @@ difference between the disc's executables and the update's.
 - **Hi-res texture pack:** an optional task in Setup (unticked), or its own installer (below).
   With an older official pack (v1 or v2) installed, Setup offers the update to v3, ticked;
   unticked, the old pack is removed and the game uses its original textures.
-- **RecompLauncher:** the release also has `Halo2-Recomp-v<version>-Windows-x64.zip` for
+- **RecompLauncher:** the release ZIP carries `recomplauncher.json` for
   [RecompLauncher](https://recomplauncher.com/sdk) (level 3). It asks only for the
   disc, imports it with `halo2_import.exe --prepare` (title update 1.5 included), and uses the
-  same `data\settings.ini`. Its Big Picture mode always starts the game fullscreen.
+  same `data\settings.ini`. The game files stay in `game_files` (`keeps_copy`), so a new release
+  needs no disc again. RecompLauncher installs every update itself: started by it, or in a folder
+  it installed, the game's own update check is off. Its Big Picture mode always starts the game
+  fullscreen.
 
 ## Settings
 

@@ -70,15 +70,19 @@ def manifest():
         'format': 1,
         'name': 'Halo 2',
         'repo': 'dalves408/halo2-recomp',
-        'game': {
-            'kind': 'iso_or_folder',
+        # The player's copy: the disc, as an image or a folder (the SDK's named input "game"; the old top-level
+        # "game" block is deprecated).
+        'inputs': [{
+            'id': 'game',
+            'role': 'game',
             'label': 'Your Halo 2 (USA, Europe) Xbox disc image, or the folder with its files (the one that holds default.xbe).',
+            'help': 'A full Redump image or a trimmed XISO. Title update 1.5 is made from it.',
+            'formats': [{'type': 'file', 'extensions': ['iso', 'xiso']}, {'type': 'folder'}],
             'check': {'file': 'default.xbe', 'xdvdfs': 'default.xbe'},
-        },
+        }, {
         # The Halo 2 Multiplayer Map Pack disc, optional: halo2_import hands it to halo2_mappack after the game files
         # (maps into data\TDATA, the bonus videos into extras when the tick below is on). Left empty, the
         # --mappack= argument is left out (SETUP-INPUTS.md: an argument with an unavailable input is omitted).
-        'inputs': [{
             'id': 'dlc1',
             'label': 'Halo 2 Multiplayer Map Pack disc (optional): its image, or the folder with its files. Adds '
                      'Bonus, Killtacular and Maptacular, and the bonus videos if you tick them below.',
@@ -88,9 +92,14 @@ def manifest():
             'check': {'file': 'default.xbe', 'xdvdfs': 'default.xbe'},
         }],
         'start': {'program': ['halo2_recomp.exe']},
+        # The game files are the same for every release, so the step run after an update finds them in place
+        # ("progress 1 Already built") and needs no disc: keeps_copy leaves --game= out when no copy is picked, and
+        # halo2_import then only checks game_files (its .halo2-prepared stamp, written last).
         'prepare': {
             'program': ['halo2_import.exe'],
-            'args': ['--prepare', '{game}', '{install}/game_files', '--mappack={input:dlc1}'],
+            'args': ['--prepare', '--game={input:game}', '{install}/game_files', '--mappack={input:dlc1}'],
+            'done': ['{install}/game_files/.halo2-prepared'],
+            'keeps_copy': True,
             'label': 'Game files from your disc (brought to title update 1.5), and the Map Pack disc if given',
             'options': [{
                 'id': 'mappack_videos',
@@ -109,6 +118,7 @@ def manifest():
         'settings': settings,
         'saves': [DATA + '/UDATA'],
         'folders': {
+            'game': [{'path': '{install}/game_files'}],     # what prepare keeps from the disc (keeps_copy)
             'saves': [{'path': DATA + '/UDATA'}],
             'data': [{'path': DATA}],
             # The game's own log, one file per run, the last three kept (src/h2_diag.c). The launcher puts the newest
@@ -125,11 +135,9 @@ def manifest():
              'help': 'One log per run, the last three kept. Attach the newest to a problem report.'},
             {'id': 'open-downloads', 'label': 'Open the downloaded content folder', 'open': 'downloads',
              'help': 'Map packs and other content the game downloaded from Xbox Live (Insignia).'},
-            {'id': 'clear-update-downloads', 'label': 'Delete saved update downloads', 'clear': 'data/Update',
-             'help': 'What the in-game updater left behind. The installed game stays.'},
         ],
         'exit_codes': {
-            '2': 'The disc image or folder could not be found.',
+            '2': 'The disc image or folder could not be found (or the game files need your disc again).',
             '3': 'That file is not an Xbox disc image.',
             '4': 'That is not the supported Halo 2 disc (USA, Europe).',
             '5': 'The disc image is damaged or incomplete.',
@@ -140,6 +148,7 @@ def manifest():
             '9': 'The Map Pack disc image is damaged or incomplete.',
         },
         'looks': {'graphics': 'd3d11', 'lines': 480},
+        'system': {'windows': {'version': '10', 'graphics': {'d3d11': '11_0'}}},
     }
 
 

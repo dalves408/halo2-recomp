@@ -3,6 +3,8 @@
  *
  *   halo2_import <source> <dest_dir> [--update <title update>]
  *   halo2_import --prepare <source> <dest_dir> [--mappack=<disc>] [--mappack-videos]   (RecompLauncher setup)
+ *   halo2_import --prepare [--game=<source>] <dest_dir> [...]   (the same; without --game=, only a complete folder
+ *                                                                already there passes: RecompLauncher's keeps_copy)
  *
  * <source> is an Xbox disc image (.iso: a full Redump image or a plain XISO) or a folder holding the disc's files
  * (the one with default.xbe). A folder that already has title update 1.5 applied is a complete source on its own.
@@ -796,6 +798,10 @@ static int sdk_prepare_game(const WCHAR *source, const WCHAR *destination)
             return 0;
         }
     }
+    if (!source || !*source) {      /* run again without the player's copy (keeps_copy): it is needed after all */
+        printf("ERROR The game files are missing or changed, and no disc was given.\n");
+        return 2;
+    }
     puts("progress 0.02 Checking your Xbox game source");
     fflush(stdout);
     remove_tree(stage);
@@ -899,29 +905,59 @@ static int sdk_mappack(const WCHAR *disc, const WCHAR *destination, int videos)
     return code == 6 ? 6 : code == 5 ? 9 : 8;
 }
 
+/* RecompLauncher's "wrong-input <id> <reason>": Easy Setup goes back to that pick and shows the reason. */
+static void wrong_input(int code)
+{
+    static const char *const game[] = {
+        NULL, NULL,
+        "Pick your Halo 2 disc image, or the folder with its files: none was found there.",
+        "That file is not an Xbox disc image. Pick your Halo 2 disc image (.iso or .xiso).",
+        "That is not the supported Halo 2 disc (USA, Europe), or the folder has no default.xbe.",
+        "The disc image is damaged or incomplete. Make a new dump of your disc and pick it.",
+        NULL,
+        "Title update 1.5 could not be made from this disc's files: the image may be damaged.",
+    };
+    if (code >= 2 && code <= 7 && game[code])
+        printf("wrong-input game %s\n", game[code]);
+    else if (code == 8)
+        printf("wrong-input dlc1 That is not the Halo 2 Multiplayer Map Pack disc, or it could not be read.\n");
+    else if (code == 9)
+        printf("wrong-input dlc1 The Map Pack disc image is damaged or incomplete.\n");
+    fflush(stdout);
+}
+
 static int sdk_prepare(const WCHAR *source, const WCHAR *destination, const WCHAR *mappack, int videos)
 {
     int r;
     g_sdk_span = mappack && *mappack ? 0.6 : 1.0;
     r = sdk_prepare_game(source, destination);
-    if (r || !mappack || !*mappack) return r;
-    return sdk_mappack(mappack, destination, videos);
+    if (!r && mappack && *mappack)
+        r = sdk_mappack(mappack, destination, videos);
+    if (r)
+        wrong_input(r);
+    return r;
 }
 
 int wmain(int argc, wchar_t **argv)
 {
-    if (argc >= 4 && !wcscmp(argv[1], L"--prepare")) {
-        const WCHAR *mappack = NULL;
-        int i, videos = 0;
-        for (i = 4; i < argc; i++) {
+    /* --prepare <source> <dest>, or --prepare [--game=<source>] <dest>: RecompLauncher leaves --game= out when it
+     * runs the step again without the player's copy (keeps_copy); then only a complete folder already there passes. */
+    if (argc >= 3 && !wcscmp(argv[1], L"--prepare")) {
+        const WCHAR *mappack = NULL, *game = NULL, *pos[2] = { NULL, NULL };
+        int i, npos = 0, videos = 0;
+        for (i = 2; i < argc; i++) {
             if (!wcsncmp(argv[i], L"--mappack=", 10)) mappack = argv[i] + 10;
             else if (!wcscmp(argv[i], L"--mappack-videos")) videos = 1;
+            else if (!wcsncmp(argv[i], L"--game=", 7)) game = argv[i] + 7;
+            else if (wcsncmp(argv[i], L"--", 2) && npos < 2) pos[npos++] = argv[i];
         }
-        return sdk_prepare(argv[2], argv[3], mappack, videos);
+        if (npos == 2) return sdk_prepare(pos[0], pos[1], mappack, videos);
+        if (npos == 1) return sdk_prepare(game, pos[0], mappack, videos);
     }
     if (argc == 3) return run_import(argv[1], argv[2], NULL, argv[2]);
     if (argc == 5 && !wcscmp(argv[3], L"--update")) return run_import(argv[1], argv[2], argv[4], argv[2]);
     printf("usage: halo2_import <iso or folder> <dest folder> [--update <title update folder>]\n"
-           "       halo2_import --prepare <iso or folder> <dest folder> [--mappack=<disc>] [--mappack-videos]\n");
+           "       halo2_import --prepare <iso or folder> <dest folder> [--mappack=<disc>] [--mappack-videos]\n"
+           "       halo2_import --prepare [--game=<iso or folder>] <dest folder> [--mappack=<disc>] [--mappack-videos]\n");
     return 2;
 }
