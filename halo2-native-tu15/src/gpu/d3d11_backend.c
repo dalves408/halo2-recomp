@@ -8903,12 +8903,38 @@ static float water_widen(const Vsh *v)
  * its vertices' x range on the game's 640-wide screen, a piece in the left third keeps its squeezed shape but moves
  * out to the screen's left edge, one in the right third to the right edge, the rest stay centred. A whole draw moves
  * together, so a panel and a line of text never come apart. Menus, the pause menu and cutscenes are not play
- * (h2_mouse.c halo2_in_play), so they keep the centred layout; markers, zoom overlays and the objective box keep
+ * (hud_in_play below), so they keep the centred layout; markers, zoom overlays and the objective box keep
  * their own handling (WIDE_*). The side rides in wideinfo.y: 1 centred, 2 left, 3 right. */
 static volatile LONG s_hud_edges, s_motion_blur;
 void halo2_gpu_set_hud_edges(int on) { InterlockedExchange(&s_hud_edges, on != 0); }
 void halo2_gpu_set_motion_blur(int on) { InterlockedExchange(&s_motion_blur, on != 0); }
-extern int halo2_in_play(void);         /* h2_mouse.c: the control update ran in the last 300 ms */
+extern unsigned halo2_play_updates(void);   /* h2_mouse.c: control updates so far */
+
+/* In play for the HUD, decided once a frame: the control update ran within the last 300 ms of frame time, where
+ * a frame counts for at most 50 ms. Near checkpoints and loading zones the game stalls and then draws frames
+ * without a control update; by the clock they came out of play and the whole HUD flashed to the centre (GitHub
+ * issue #11). A menu or cutscene, drawn at the usual rate, still counts after about 300 ms. */
+static int hud_in_play(void)
+{
+    static uint32_t gen;
+    static unsigned updates;
+    static DWORD last;
+    static unsigned idle_ms = 1000;
+    static int play;
+    if (gen != s_gen) {
+        unsigned u = halo2_play_updates();
+        DWORD now = GetTickCount(), dt = last ? now - last : 0;
+        gen = s_gen;
+        last = now;
+        if (u != updates)
+            idle_ms = 0;
+        else if (idle_ms < 1000)
+            idle_ms += dt < 50 ? dt : 50;
+        updates = u;
+        play = idle_ms < 300;
+    }
+    return play;
+}
 
 /* the x range of a pass-through 2D draw on the game's 640-wide screen; 0 when it can't be read */
 static int hud_x_range(const Nv2aXVsBatch *b, const Vsh *v, float *plo, float *phi)
@@ -8962,18 +8988,57 @@ static int hud_draw_narrow(const Nv2aXVsBatch *b, const Vsh *v)
     return hud_x_range(b, v, &lo, &hi) && hi - lo <= 640.0f * 0.6f;
 }
 
+/* Two rules keep text whole (GitHub issue #16, 1.1.8 split the pause menu's and the pickup messages' text):
+ *   - a menu over play: once a full-width 2D draw comes after HUD pieces were moved this frame (the pause menu's and
+ *     the quit prompt's dimmed backdrop), nothing more moves this frame -- the game counts the pause menu as play;
+ *   - a run: a draw that starts where the previous one ended (or overlaps it) goes to the same side, so a line of
+ *     text drawn in several batches, and the icon after it, stay together. */
+static uint32_t s_hud_gen;
+static int s_hud_menu, s_hud_moved;
+/* a 3D draw on the screen after HUD pieces were moved: the game drew the whole scene again in the same frame (it
+ * does while loading, "Loading... done"), so its HUD starts over -- not a menu over the first one */
+static int s_hud_new_scene;
+static float s_hud_prev_lo, s_hud_prev_hi, s_hud_prev_side;
+
 static float hud_anchor(const Nv2aXVsBatch *b, const Vsh *v)
 {
-    float lo, hi;
-    if (!s_hud_edges || !halo2_in_play() || !hud_x_range(b, v, &lo, &hi))
+    float lo, hi, side;
+    if (s_hud_gen != s_gen) {           /* a new frame */
+        s_hud_gen = s_gen;
+        s_hud_menu = s_hud_moved = 0;
+        s_hud_prev_side = 0.0f;
+    }
+    if (s_hud_new_scene) {
+        s_hud_new_scene = 0;
+        s_hud_menu = s_hud_moved = 0;
+        s_hud_prev_side = 0.0f;
+    }
+    if (!s_hud_edges || !hud_in_play())
         return 1.0f;
-    if (hi - lo > 640.0f * 0.6f)
-        return 1.0f;                    /* a wide piece (a bar, a fade): stays centred */
+    if (!hud_x_range(b, v, &lo, &hi))
+        return 1.0f;
+    if (hi - lo > 640.0f * 0.6f) {      /* a wide piece (a bar, a fade, a menu's backdrop): stays centred */
+        if (s_hud_moved)
+            s_hud_menu = 1;
+        s_hud_prev_side = 0.0f;
+        return 1.0f;
+    }
+    if (s_hud_menu)
+        return 1.0f;
     if ((lo + hi) * 0.5f < 640.0f / 3.0f)
-        return 2.0f;
-    if ((lo + hi) * 0.5f > 640.0f * 2.0f / 3.0f)
-        return 3.0f;
-    return 1.0f;
+        side = 2.0f;
+    else if ((lo + hi) * 0.5f > 640.0f * 2.0f / 3.0f)
+        side = 3.0f;
+    else
+        side = 1.0f;
+    if (s_hud_prev_side > 0.0f && lo >= s_hud_prev_lo - 8.0f && lo <= s_hud_prev_hi + 24.0f)
+        side = s_hud_prev_side;         /* the same run as the draw before */
+    s_hud_prev_lo = lo;
+    s_hud_prev_hi = hi;
+    s_hud_prev_side = side;
+    if (side != 1.0f)
+        s_hud_moved = 1;
+    return side;
 }
 
 /* Motion blur (settings.c motion_blur, GitHub issue #12): a camera blur on the 3D view, drawn once a frame just
@@ -9737,6 +9802,9 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
                       ? 1.0f : 0.0f;
         wideinfo[2] = s_ui_squeeze < 0.999f && s_cur && s_cur->w == 640 && s_cur->h == 480
                       ? (float)s_draw_wide_kind : 0.0f;
+        if (s_hud_moved && s_hud_gen == s_gen && wideinfo[1] < 0.5f && s_cur && s_cur->w == 640 && s_cur->h == 480
+                && b->xb.state && b->xb.state->depth_test_enable && b->xb.state->depth_write)
+            s_hud_new_scene = 1;
         if (wideinfo[1] > 0.5f && wideinfo[2] < 0.5f)
             wideinfo[1] = hud_anchor(b, v);     /* 1 centred, 2 left edge, 3 right edge */
         wideinfo[3] = water_widen(v);

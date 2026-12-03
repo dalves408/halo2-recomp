@@ -72,7 +72,9 @@ static volatile LONG s_live_rules;  /* refresh(): Xbox Live's rules apply now */
  * every frame while anyone controls a unit). Menus, intros, cutscenes and
  * the pause menu are not. */
 static int in_play(void) { return GetTickCount() - (DWORD)s_play_tick < 300; }
-int halo2_in_play(void) { return in_play(); }   /* gpu/d3d11_backend.c: the HUD at the screen's edges only in play */
+int halo2_in_play(void) { return in_play(); }   /* for other files: a player is in control */
+static volatile LONG s_play_updates;  /* control updates so far (gpu/d3d11_backend.c: did one run since a frame) */
+unsigned halo2_play_updates(void) { return (unsigned)s_play_updates; }
 
 /* Called by the pad poll (overrides/xinput_device.c) for port 0, before the
  * keyboard is read (begin) and after the state is complete (end). With mouse
@@ -158,6 +160,7 @@ void sub_0018A300_enter(void)
     if (MEM32(esp) != TURN_FROM_CONTROL_UPDATE)
         return;
     InterlockedExchange(&s_play_tick, (LONG)GetTickCount());   /* a player is in control */
+    InterlockedIncrement(&s_play_updates);
     if (!s_active || g_eax != 0)
         return;
     now = GetTickCount();
