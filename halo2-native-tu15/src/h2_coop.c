@@ -337,10 +337,88 @@ void h2_coop_sync_build(uint32_t view, uint32_t update)
  * update's simulate flag (+4): the receiving PC's copy always says "don't simulate", so it never advances and the
  * desync check stops it the first tick the host simulates. Carry the flag in bit 30 of the 32-bit tick. */
 #define SYNC_FLAG_BIT 0x40000000u
+/* Restart and revert from the pause menu (main_globals.reset_map 0x556DFE, revert 0x556DFF) are set by one PC's
+ * menu, outside any game tick, and the main loop acts on them at the top of the next frame, before that frame's
+ * ticks. On the host the first update built after it is marked (bit 29 restart, bit 28 revert); the joining PC,
+ * once that update is its next tick, holds its ticks, sets the same flag, lets its own main loop act on it, and
+ * then runs the tick: both worlds restart between the same two ticks. Flags a game tick sets (the revert after
+ * every player died, a script's restart) are set on both PCs by the simulation itself and pass through. The joining
+ * PC's own pause-menu restart / revert is dropped: only the host decides. */
+#define SYNC_RESTART_BIT 0x20000000u
+#define SYNC_REVERT_BIT  0x10000000u
+#define SYNC_TICK_MASK   0x0FFFFFFFu
+static const uint32_t s_action_flag[2] = { 0x556DFE, 0x556DFF };   /* restart, revert */
+static uint8_t s_flag_at_tick[2];        /* the flag as a game tick began */
+static int s_flag_from_tick[2];          /* a game tick set it: the simulation's own request, on both PCs */
+static int32_t s_mark_tick = -1;          /* host: the update tick to mark, and with what */
+static uint32_t s_mark_bits;
+static int32_t s_pend_tick = -1;          /* client: the marked update tick still to act on */
+static uint32_t s_pend_bits;
+static int s_pend_set;                    /* client: flag set for the pending tick, waiting for the main loop */
+static int s_pend_done[2];                /* client: the main loop acted on it */
+static void action_tick_begin(void)
+{
+    int k;
+    for (k = 0; k < 2; k++) s_flag_at_tick[k] = MEM8(s_action_flag[k]);
+}
+static void action_tick_end(void)
+{
+    int k;
+    for (k = 0; k < 2; k++)
+        if (!s_flag_at_tick[k] && MEM8(s_action_flag[k])) s_flag_from_tick[k] = 1;
+}
+/* sub_0012E5A0 (k 0, about to restart) / sub_0012E540 (k 1, about to revert): 1 = drop the request */
+int h2_coop_main_action(int k)
+{
+    uint32_t world = MEM32(0x4DC04C), type;
+    const char *what = k ? "revert" : "restart";
+    if (!s_init || !s_on || !world || k < 0 || k > 1) return 0;
+    type = MEM32(world + 8);
+    if (type != 2 && type != 3) return 0;
+    if (s_flag_from_tick[k]) {
+        s_flag_from_tick[k] = 0;
+        coop_log("[COOP] %s requested by the game (both PCs), next update tick %d\n", what, (int)MEM32(world + 0x28));
+        return 0;
+    }
+    if (type == 2) {
+        s_mark_tick = (int32_t)MEM32(world + 0x28);
+        s_mark_bits = k ? SYNC_REVERT_BIT : SYNC_RESTART_BIT;
+        coop_log("[COOP] host: %s from the pause menu, marking update tick %d for the joining PC\n", what, (int)s_mark_tick);
+        return 0;
+    }
+    if (s_pend_set && (s_pend_bits & (k ? SYNC_REVERT_BIT : SYNC_RESTART_BIT))) {
+        s_pend_done[k] = 1;
+        coop_log("[COOP] client: %s with the host before update tick %d\n", what, (int)s_pend_tick);
+        return 0;
+    }
+    coop_log("[COOP] client: %s from this PC's pause menu dropped (only the host can %s)\n", what, what);
+    return 1;
+}
+/* client, from the ticks-available query: 1 = no ticks this frame */
+static int client_action_hold(uint32_t world)
+{
+    int k;
+    if (s_pend_tick < 0 || (int32_t)MEM32(world + 0x28) != s_pend_tick) return 0;
+    if (!s_pend_set) {
+        s_pend_set = 1;
+        s_pend_done[0] = s_pend_done[1] = 0;
+        if (s_pend_bits & SYNC_RESTART_BIT) MEM8(s_action_flag[0]) = 1;
+        if (s_pend_bits & SYNC_REVERT_BIT) MEM8(s_action_flag[1]) = 1;
+        coop_log("[COOP] client: holding update tick %d for the host's %s\n", (int)s_pend_tick,
+                 (s_pend_bits & SYNC_RESTART_BIT) ? "restart" : "revert");
+        return 1;
+    }
+    for (k = 0; k < 2; k++)
+        if ((s_pend_bits & (k ? SYNC_REVERT_BIT : SYNC_RESTART_BIT)) && !s_pend_done[k]) return 1;
+    coop_log("[COOP] client: update tick %d released\n", (int)s_pend_tick);
+    s_pend_tick = -1; s_pend_bits = 0; s_pend_set = 0;
+    return 0;
+}
 void h2_coop_sync_encode(uint32_t update)
 {
     if (!s_init || !s_on || !update) return;
     if (MEM8(update + 4)) MEM32(update) |= SYNC_FLAG_BIT;
+    if (s_mark_tick >= 0 && (int32_t)(MEM32(update) & SYNC_TICK_MASK) == s_mark_tick) MEM32(update) |= s_mark_bits;
 }
 void h2_coop_sync_decode(uint32_t update)
 {
@@ -348,6 +426,16 @@ void h2_coop_sync_decode(uint32_t update)
     uint32_t t;
     if (!s_init || !s_on || !update) return;
     t = MEM32(update);
+    if (t & (SYNC_RESTART_BIT | SYNC_REVERT_BIT)) {
+        uint32_t bits = t & (SYNC_RESTART_BIT | SYNC_REVERT_BIT);
+        t &= ~(SYNC_RESTART_BIT | SYNC_REVERT_BIT);
+        MEM32(update) = t;
+        if (s_pend_tick != (int32_t)(t & SYNC_TICK_MASK)) {
+            s_pend_tick = (int32_t)(t & SYNC_TICK_MASK); s_pend_bits = bits; s_pend_set = 0;
+            coop_log("[COOP] client: the host's %s comes before update tick %d\n",
+                     (bits & SYNC_RESTART_BIT) ? "restart" : "revert", (int)s_pend_tick);
+        }
+    }
     if (t & SYNC_FLAG_BIT) {
         MEM32(update) = t & ~SYNC_FLAG_BIT;
         MEM8(update + 4) = 1;
@@ -367,6 +455,7 @@ void h2_coop_sync_decode(uint32_t update)
 typedef struct {
     int32_t tick;
     uint32_t flag, gtime, seed0, seed1, nw;
+    uint32_t objh, acth, plyh;   /* state checksums after the tick: objects, actors, players */
     uint64_t rip[TICK_WRITES];
     uint32_t caller[TICK_WRITES];
 } TickRec;
@@ -412,6 +501,151 @@ static const char *host_sym(uint64_t rip, char *out, size_t n)
     else
         snprintf(out, n, "exe+0x%llX", (unsigned long long)(rip - (uint64_t)(uintptr_t)GetModuleHandleA(NULL)));
     return out;
+}
+
+/* sub_00069AD0 (simulation_machine_is_ready, see patch 26): in a lockstep world a machine in the session's machine
+ * table (players globals [0x4F54F0]: mask +0x2C, 6-byte addresses from +0x30) is ready on both PCs, so the players
+ * become active and spawn in the same tick everywhere. 1 = ready, 0 = the game's own answer. */
+int h2_coop_machine_ready(uint32_t address)
+{
+    static int said;
+    uint32_t world = MEM32(0x4DC04C), table, mask, i, j;
+    if (!s_init || !s_on || !address || !world || (MEM32(world + 8) != 2 && MEM32(world + 8) != 3)) return 0;
+    if (!(table = MEM32(0x4F54F0))) return 0;
+    mask = MEM32(table + 0x2C);
+    for (i = 0; i < 16; i++) {
+        if (!(mask & (1u << i))) continue;
+        for (j = 0; j < 6 && MEM8(address + j) == MEM8(table + 0x30 + i * 6 + j); j++) {}
+        if (j == 6) {
+            if (said < 4) { said++; coop_log("[COOP] machine %u counts as ready (lockstep, machine mask %X)\n", i, mask); }
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Field watch (debug): hardware write breakpoints DR1/DR2 on two 4-byte guest fields, so both PCs log every write
+ * with its tick and writer and the first write that differs names the code that runs differently. The fields come
+ * from data\coop_watch.txt, one per line, "<player|actor|object> <index> <hex offset>" (an object's offset is into
+ * the object itself); without the file players 0 and 1's first dword is watched. Armed when a lockstep world starts
+ * and again at a tick whenever the element's address is new (an actor made later). */
+typedef struct { int kind, index, rw, from, to; uint32_t off, guest; uintptr_t host; } Watch;   /* from..to: log every hit in those ticks */   /* rw: watch reads too */   /* kind 0 player, 1 actor, 2 object */
+static Watch s_watch[2];
+static int s_watch_n;
+static volatile LONG s_watch_logs;
+static void watch_load(void)
+{
+    char p[MAX_PATH], line[128], kind[16];
+    FILE *f;
+    int n = 0;
+    s_watch_n = 0;
+    coop_data_path(p, sizeof p, "coop_watch.txt");
+    if ((f = fopen(p, "r"))) {
+        while (n < 2 && fgets(line, sizeof line, f)) {
+            int idx; unsigned off;
+            char mode[8] = "";
+            int from = -1, to = -1;
+            if (sscanf(line, "%15s %d %x %7s %d %d", kind, &idx, &off, mode, &from, &to) < 3) continue;
+            s_watch[n].from = from; s_watch[n].to = to;
+            s_watch[n].kind = !strcmp(kind, "actor") ? 1 : !strcmp(kind, "object") ? 2 : !strcmp(kind, "localseed") ? 3 :
+                              !strcmp(kind, "pglobals") ? 4 : 0;
+            s_watch[n].rw = !strcmp(mode, "rw");
+            s_watch[n].index = idx; s_watch[n].off = off; s_watch[n].guest = 0;
+            n++;
+        }
+        fclose(f);
+    }
+    if (!n) { s_watch[0].kind = s_watch[1].kind = 0; s_watch[0].index = 0; s_watch[1].index = 1;
+              s_watch[0].off = s_watch[1].off = 0; s_watch[0].guest = s_watch[1].guest = 0; n = 2; }
+    s_watch_n = n;
+}
+static uint32_t watch_target(const Watch *w)
+{
+    uint32_t pool = MEM32(w->kind == 1 ? 0x5020C8 : w->kind == 2 ? 0x4ECBD0 : 0x4F54F4), data, size, e;
+    if (w->kind == 3) return MEM32(0x4F3CD8) ? MEM32(0x4F3CD8) + 4 : 0;   /* the second (local, time-seeded) seed */
+    if (w->kind == 4) return MEM32(0x4F54F0) ? MEM32(0x4F54F0) + w->off : 0;   /* the players globals */
+    if (!pool || !(data = MEM32(pool + 0x44))) return 0;
+    size = MEM32(pool + 0x24);
+    if ((uint32_t)w->index >= MEM32(pool + 0x20)) return 0;
+    e = data + (uint32_t)w->index * size;
+    if (w->kind == 0) return e + w->off;          /* players exist from the start: watch even while free */
+    if (!MEM16(e)) return 0;
+    if (w->kind == 2) { e = MEM32(e + 8); if (!e) return 0; }
+    return e + w->off;
+}
+static LONG CALLBACK watch_veh(PEXCEPTION_POINTERS ep)
+{
+    int k;
+    DWORD64 d6;
+    if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP) return EXCEPTION_CONTINUE_SEARCH;
+    d6 = ep->ContextRecord->Dr6;
+    if (!(d6 & 6)) return EXCEPTION_CONTINUE_SEARCH;
+    ep->ContextRecord->Dr6 = d6 & ~(DWORD64)6;
+    for (k = 0; k < 2; k++) {
+        if (!(d6 & (2u << k)) || !s_watch[k].guest) continue;
+        if (s_watch[k].from >= 0 && s_cur && s_in_tick && (int)s_cur->tick >= s_watch[k].from && (int)s_cur->tick <= s_watch[k].to) {
+            /* inside the tick window: every hit */
+        } else if (s_watch[k].kind == 3 || s_watch[k].rw) {   /* each code address inside a game tick, once */
+            static DWORD64 seen[256];
+            static int nseen;
+            int i;
+            DWORD64 rip = ep->ContextRecord->Rip;
+            if (!s_in_tick) continue;
+            for (i = 0; i < nseen && seen[i] != rip; i++) {}
+            if (i < nseen || nseen >= 256) continue;
+            seen[nseen++] = rip;
+        }
+        if (InterlockedIncrement(&s_watch_logs) <= 5000) {
+            char nm[160];
+            uint32_t world = MEM32(0x4DC04C);
+            coop_log("[COOP] watch %d tick %d value %08X by %s caller %08X\n", k,
+                     s_cur ? (int)s_cur->tick : (world ? (int)MEM32(world + 0x28) : -1), s_watch[k].rw ? 0 : MEM32(s_watch[k].guest),   /* a read watch would fire again on its own read */
+                     host_sym(ep->ContextRecord->Rip, nm, sizeof nm), guest_caller());
+        }
+    }
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+static DWORD WINAPI watch_arm_thread(LPVOID p)
+{
+    CONTEXT c;
+    HANDLE t = (HANDLE)p;
+    if (SuspendThread(t) == (DWORD)-1) return 1;
+    memset(&c, 0, sizeof c);
+    c.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+    if (GetThreadContext(t, &c)) {
+        DWORD64 d7 = c.Dr7 & ~(DWORD64)0xFF0000C;
+        c.Dr1 = s_watch[0].host;
+        c.Dr2 = s_watch[1].host;
+        if (s_watch[0].host) d7 |= 4 | ((s_watch[0].rw ? 0xFu : 0xDu) << 20);    /* L1, write (or read/write), 4 bytes */
+        if (s_watch[1].host) d7 |= 16 | ((s_watch[1].rw ? 0xFu : 0xDu) << 24);   /* L2 */
+        c.Dr7 = d7;
+        SetThreadContext(t, &c);
+    }
+    ResumeThread(t);
+    return 0;
+}
+/* (re)arm on the calling (game) thread when a watched field's address is new; cheap when nothing changed */
+static void watch_arm(void)
+{
+    static int veh;
+    int k, changed = 0;
+    HANDLE me, t;
+    if (!s_watch_n) return;
+    for (k = 0; k < s_watch_n; k++) {
+        uint32_t g = watch_target(&s_watch[k]);
+        if (g != s_watch[k].guest) {
+            s_watch[k].guest = g; s_watch[k].host = g ? XBOX_PTR(g) : 0; changed = 1;
+            coop_log("[COOP] watch %d: %s %d +0x%X at %08X (now %08X)\n", k,
+                     s_watch[k].kind == 1 ? "actor" : s_watch[k].kind == 2 ? "object" : "player", s_watch[k].index,
+                     s_watch[k].off, g, g ? MEM32(g) : 0);
+        }
+    }
+    if (!changed) return;
+    if (!veh) { veh = 1; AddVectoredExceptionHandler(1, watch_veh); }
+    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &me, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    t = CreateThread(NULL, 0, watch_arm_thread, me, 0, NULL);
+    if (t) { WaitForSingleObject(t, 2000); CloseHandle(t); }
+    CloseHandle(me);
 }
 
 static LONG CALLBACK seed_veh(PEXCEPTION_POINTERS ep)
@@ -494,21 +728,233 @@ static int lockstep_world(void)
     uint32_t world = MEM32(0x4DC04C);
     return world && (MEM32(world + 8) == 2 || MEM32(world + 8) == 3);
 }
+/* Patch 28: an ai vocalization record picks its sound permutation with the second, time-seeded random seed (+4 of
+ * the seed block), and the sound's length then times the actor's response, so the two PCs' actors went a tick apart
+ * and the main seed split a few minutes into a level. In a lockstep world that call runs on a seed of its own that
+ * starts the same on both PCs (each new world) and only that call draws from. */
+#define VOICE_SEED_START 0x5EED2C0Fu
+static uint32_t s_voice_seed = VOICE_SEED_START, s_voice_saved;
+static int s_voice_in;
+void h2_coop_voice_seed(int enter)
+{
+    static int said;
+    uint32_t block = MEM32(0x4F3CD8);
+    if (!block) return;
+    if (enter) {
+        if (!s_init || !s_on || !lockstep_world()) return;
+        s_voice_saved = MEM32(block + 4);
+        MEM32(block + 4) = s_voice_seed;
+        s_voice_in = 1;
+        if (!said) { said = 1; coop_log("[COOP] ai vocalizations use the shared voice seed (lockstep)\n"); }
+    } else if (s_voice_in) {
+        s_voice_seed = MEM32(block + 4);
+        MEM32(block + 4) = s_voice_saved;
+        s_voice_in = 0;
+    }
+}
+/* Patch 27: the ai scratch buffer is handed out cleared in a lockstep world. It shares memory with the bit vector
+ * pools, and the path state initializer leaves most of a location in it unset when it has none (the actor copies all
+ * of it), so what those pools left there made the two PCs' actors differ. */
+void h2_coop_scratch_clear(uint32_t address)
+{
+    static int said;
+    if (!address || !s_init || !s_on || !lockstep_world()) return;
+    memset(XBOX_PTR(address), 0, 0x22974);
+    if (!said) { said = 1; coop_log("[COOP] ai scratch buffers are cleared when handed out (lockstep)\n"); }
+}
+/* The unused guest stack below the tick is cleared before each lockstep tick. Game code copies uninitialized locals
+ * (padding in path steps and the like) into actors, and what the stack held there came from code that differs
+ * between the host and the client (the network side), so the two PCs' actors differed in those bytes. Cleared, the
+ * leftovers within a tick are the tick's own, the same on both PCs. Main guest stack only. */
+extern uint32_t g_xbox_stack_base, g_xbox_stack_size;
+#define TICK_STACK_CLEAR 0x40000u
+static void tick_stack_clear(void)
+{
+    static int said;
+    uint32_t sp = g_esp, lo;
+    if (sp <= g_xbox_stack_base || sp > g_xbox_stack_base + g_xbox_stack_size) {
+        if (!said) { said = 1; coop_log("[COOP] tick stack %08X outside the main stack: not cleared\n", sp); }
+        return;
+    }
+    lo = sp - g_xbox_stack_base > TICK_STACK_CLEAR ? sp - TICK_STACK_CLEAR : g_xbox_stack_base;
+    memset(XBOX_PTR(lo), 0, sp - lo);
+    if (!said) { said = 1; coop_log("[COOP] guest stack %08X..%08X cleared before each lockstep tick\n", lo, sp); }
+}
 void h2_coop_tick_begin(void)
 {
     TickRec *r;
     if (!s_init || !s_on || !lockstep_world()) return;
+    tick_stack_clear();
     seed_arm();
     r = &s_ring[s_ring_pos % TICK_RING];
     memset(r, 0, sizeof *r - sizeof r->rip - sizeof r->caller);
     r->tick = -1;
     r->seed0 = MEM32(MEM32(0x4F3CD8));
+    action_tick_begin();
+    watch_arm();
     s_cur = r;
     s_in_tick = 1;
 }
+/* State checksums. The seed only shows a desync once a random draw differs, often long after the state did. So
+ * after each tick every object (position, orientation, velocities), actor and player is hashed; the per-element
+ * hashes of the last STATE_TICKS ticks are kept and written to coop-state-*.bin with the history dump, and
+ * coop_state_diff.py names the first tick and element that differ between the two PCs. */
+#define STATE_TICKS 64
+#define STATE_MAX 4096
+typedef struct { uint16_t kind, index; uint32_t tag, hash; float x, y, z; } StateRec;   /* kind 0 object, 1 actor, 2 player */
+typedef struct { int32_t tick; uint32_t n; } StateHdr;
+static StateRec *s_state;           /* STATE_TICKS x STATE_MAX */
+static StateHdr s_state_hdr[STATE_TICKS];
+static uint32_t fnv(uint32_t h, uint32_t addr, uint32_t len)
+{
+    uint32_t i;
+    for (i = 0; i + 4 <= len; i += 4) { h ^= MEM32(addr + i); h *= 16777619u; }
+    return h;
+}
+static float memf(uint32_t a) { uint32_t v = MEM32(a); float f; memcpy(&f, &v, 4); return f; }
+/* walk one data array (guest pool pointer at `var`): element size +0x24, high water +0x38, data +0x44; an element
+ * whose first short is 0 is free; objects are hashed through the header's pointer (+8) */
+static uint32_t hash_pool(uint32_t var, int kind, uint32_t off, uint32_t len, StateRec *out, uint32_t *n)
+{
+    uint32_t pool = MEM32(var), h = 2166136261u, size, hw, data, i;
+    if (!pool) return 0;
+    size = MEM32(pool + 0x24); hw = MEM32(pool + 0x38); data = MEM32(pool + 0x44);
+    if (!data || size == 0 || size > 0x4000 || hw > 0x4000) return 0;
+    for (i = 0; i < hw; i++) {
+        uint32_t e = data + i * size, body = e, eh;
+        if (!MEM16(e)) continue;
+        if (kind == 0) { body = MEM32(e + 8); if (!body) continue; }
+        eh = fnv(2166136261u, body + off, len);
+        h = (h ^ i) * 16777619u; h = (h ^ eh) * 16777619u;
+        if (out && *n < STATE_MAX) {
+            StateRec *r = &out[(*n)++];
+            r->kind = (uint16_t)kind; r->index = (uint16_t)i; r->hash = eh;
+            r->tag = kind == 0 ? MEM32(body) : MEM32(e);
+            if (kind == 0) { r->x = memf(body + 0x64); r->y = memf(body + 0x68); r->z = memf(body + 0x6C); }
+            else r->x = r->y = r->z = 0;
+        }
+    }
+    return h;
+}
+static void state_hash(TickRec *r)
+{
+    uint32_t slot = (uint32_t)s_ring_pos % STATE_TICKS, n = 0;
+    StateRec *out;
+    if (!s_state)
+        s_state = (StateRec *)VirtualAlloc(NULL, sizeof(StateRec) * STATE_TICKS * STATE_MAX, MEM_COMMIT | MEM_RESERVE,
+                                           PAGE_READWRITE);
+    out = s_state ? s_state + slot * STATE_MAX : NULL;
+    r->objh = hash_pool(0x4ECBD0, 0, 0x64, 0x3C, out, &n);    /* objects: position .. angular velocity */
+    r->acth = hash_pool(0x5020C8, 1, 0, 0x888, out, &n);      /* actors, whole */
+    r->plyh = hash_pool(0x4F54F4, 2, 0, 0x21C, out, &n);      /* players, whole */
+    s_state_hdr[slot].tick = r->tick;
+    s_state_hdr[slot].n = n;
+}
+static void state_dump(void)
+{
+    char name[96], p[MAX_PATH];
+    SYSTEMTIME st;
+    FILE *f;
+    LONG end = s_ring_pos, start = end > STATE_TICKS ? end - STATE_TICKS : 0, k;
+    if (!s_state) return;
+    GetLocalTime(&st);
+    snprintf(name, sizeof name, "logs\\coop-state-%04u%02u%02u-%02u%02u%02u.bin", st.wYear, st.wMonth, st.wDay, st.wHour,
+             st.wMinute, st.wSecond);
+    coop_data_path(p, sizeof p, name);
+    if (!(f = fopen(p, "wb"))) return;
+    for (k = start; k < end; k++) {
+        uint32_t slot = (uint32_t)k % STATE_TICKS;
+        fwrite(&s_state_hdr[slot], sizeof(StateHdr), 1, f);
+        fwrite(s_state + slot * STATE_MAX, sizeof(StateRec), s_state_hdr[slot].n, f);
+    }
+    fclose(f);
+    coop_log("[COOP] state of the last %ld ticks written to %s\n", (long)(end - start), name);
+}
+/* every SNAP_EVERY ticks the elements' hashes also go to coop-snap-*.bin (one file per world), so a divergence
+ * that happened long before a desync can be found by comparing the two PCs' snapshots */
+#define SNAP_EVERY 300
+static FILE *s_snap;
+/* Debug: the raw actor pool after each of the last ACT_TICKS ticks, written to logs\coop-actraw-<time>.bin with the
+ * desync history ([tick][count][count * 0x888 bytes] per tick), so the two PCs' files name the first field that
+ * differs. Up to ACT_MAX actors are kept. */
+#define ACT_TICKS 128
+#define ACT_MAX 48
+typedef struct { int32_t tick; uint32_t n; uint8_t data[ACT_MAX * 0x888]; } ActRec;
+static ActRec *s_act;
+static void act_record(const TickRec *r)
+{
+    uint32_t pool = MEM32(0x5020C8), size, hw, data, n;
+    ActRec *a;
+    if (!r || r->tick < 0) return;
+    if (!s_act && !(s_act = (ActRec *)VirtualAlloc(NULL, sizeof(ActRec) * ACT_TICKS, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)))
+        return;
+    a = &s_act[(uint32_t)r->tick % ACT_TICKS];
+    a->tick = r->tick; a->n = 0;
+    if (!pool || !(data = MEM32(pool + 0x44)) || (size = MEM32(pool + 0x24)) != 0x888) return;
+    hw = MEM32(pool + 0x38); n = hw < ACT_MAX ? hw : ACT_MAX;
+    memcpy(a->data, XBOX_PTR(data), n * 0x888);
+    a->n = n;
+}
+static void act_dump(void)
+{
+    char name[96], p[MAX_PATH];
+    SYSTEMTIME st;
+    FILE *f;
+    uint32_t k;
+    if (!s_act) return;
+    GetLocalTime(&st);
+    snprintf(name, sizeof name, "logs\\coop-actraw-%04u%02u%02u-%02u%02u%02u.bin", st.wYear, st.wMonth, st.wDay,
+             st.wHour, st.wMinute, st.wSecond);
+    coop_data_path(p, sizeof p, name);
+    if (!(f = fopen(p, "wb"))) return;
+    for (k = 0; k < ACT_TICKS; k++) {
+        const ActRec *a = &s_act[k];
+        if (!a->n) continue;
+        fwrite(&a->tick, 4, 1, f); fwrite(&a->n, 4, 1, f); fwrite(a->data, 0x888, a->n, f);
+    }
+    fclose(f);
+    coop_log("[COOP] raw actors of the last %d ticks written to %s\n", ACT_TICKS, name);
+}
+static void state_snapshot(const TickRec *r)
+{
+    uint32_t slot = (uint32_t)s_ring_pos % STATE_TICKS;
+    if (!s_state || r->tick < 0 || r->tick % SNAP_EVERY) return;
+    if (!s_snap) {
+        char name[96], p[MAX_PATH];
+        SYSTEMTIME st;
+        GetLocalTime(&st);
+        snprintf(name, sizeof name, "logs\\coop-snap-%04u%02u%02u-%02u%02u%02u.bin", st.wYear, st.wMonth, st.wDay,
+                 st.wHour, st.wMinute, st.wSecond);
+        coop_data_path(p, sizeof p, name);
+        if (!(s_snap = fopen(p, "wb"))) return;
+        coop_log("[COOP] state snapshots every %d ticks go to %s\n", SNAP_EVERY, name);
+    }
+    fwrite(&s_state_hdr[slot], sizeof(StateHdr), 1, s_snap);
+    fwrite(s_state + slot * STATE_MAX, sizeof(StateRec), s_state_hdr[slot].n, s_snap);
+    fflush(s_snap);
+    /* every 1500 ticks the actor pool's raw bytes too (coop-actors-<tick>.bin), to find the fields that differ */
+    if (r->tick % 1500 == 0) {
+        uint32_t pool = MEM32(0x5020C8), size, hw, data;
+        if (pool && (data = MEM32(pool + 0x44)) && (size = MEM32(pool + 0x24)) && (hw = MEM32(pool + 0x38)) <= 256) {
+            char name[64], p[MAX_PATH];
+            FILE *f;
+            snprintf(name, sizeof name, "logs\\coop-actors-%d.bin", (int)r->tick);
+            coop_data_path(p, sizeof p, name);
+            if ((f = fopen(p, "wb"))) {
+                uint32_t i;
+                for (i = 0; i < hw * size; i++) fputc(MEM8(data + i), f);
+                fclose(f);
+            }
+        }
+    }
+}
 void h2_coop_tick_end(void)
 {
+    action_tick_end();
     if (s_cur) {
+        state_hash(s_cur);
+        state_snapshot(s_cur);
+        act_record(s_cur);
         s_cur->seed1 = MEM32(MEM32(0x4F3CD8));
         InterlockedIncrement(&s_ring_pos);
     }
@@ -527,8 +973,8 @@ static void coop_dump_history(const char *why)
     coop_log("[COOP] ==== tick history (%s): %ld ticks recorded, showing %ld ====\n", why, (long)end, (long)(end - start));
     for (k = start; k < end; k++) {
         TickRec *r = &s_ring[k % TICK_RING];
-        coop_log("[COOP] hist update %d sim %u time %u seed %08X -> %08X writes %u\n", r->tick, r->flag, r->gtime, r->seed0,
-                 r->seed1, r->nw);
+        coop_log("[COOP] hist update %d sim %u time %u seed %08X -> %08X writes %u state %08X %08X %08X\n", r->tick, r->flag,
+                 r->gtime, r->seed0, r->seed1, r->nw, r->objh, r->acth, r->plyh);
         if (end - k <= 60) {
             uint32_t i;
             for (i = 0; i < r->nw && i < TICK_WRITES; i++)
@@ -537,6 +983,8 @@ static void coop_dump_history(const char *why)
         }
     }
     coop_log("[COOP] ==== end of tick history ====\n");
+    state_dump();
+    act_dump();
 }
 
 /* every game tick (sub_0013AAC0, after it built or took its update): record the update's tick, simulate flag and
@@ -575,11 +1023,65 @@ void h2_coop_view_state(uint32_t view, uint32_t state)
 
 /* sub_000694B0, the game's "ticks available" query: before the joining PC's view is active, a lockstep host runs no
  * ticks at all (the view work runs every frame without them), so its first synchronous update is tick 0 */
+/* Patch 29: after a hitch (a second or two on either PC) the game ran every missed tick in one frame (over 100 once
+ * a level starts), each queueing an update message behind one packet a frame. A lockstep world runs at most TICK_CAP
+ * ticks a frame and catches up over the next frames instead. (The channel close after a hitch was the joining PC's
+ * action messages: patch 30.) */
+#define TICK_CAP 8u
+uint32_t h2_coop_tick_cap(uint32_t ticks)
+{
+    static DWORD last_said;
+    if (ticks <= TICK_CAP || (int32_t)ticks < 0 || !s_init || !s_on || !lockstep_world()) return ticks;
+    /* the host is paced by the joining PC's actions and always has a backlog: only the joining PC's count means much */
+    if (ticks != 0x7FFFFFFFu && MEM32(MEM32(0x4DC04C) + 8) == 3 && GetTickCount() - last_said > 5000) {
+        last_said = GetTickCount();
+        coop_log("[COOP] catch-up: %u ticks due this frame, %u run now\n", ticks, TICK_CAP);
+    }
+    return TICK_CAP;
+}
+/* Patch 30: the joining PC sends its action message (type 0x28, 384 bytes = 12 of the unreliable stream's 512 32-byte
+ * message fragments) once a frame, not once a tick, and a fragment leaves the window only when the other PC acks the
+ * packet that carried it. While the host stalls (a hitch of a second or so) nothing is acked and the window filled in
+ * about a second: the stream flagged itself (+5) and the joining PC closed the channel (reason 12). In a lockstep world
+ * a new action message is skipped while the window is over half full; the stream is unreliable, so the host already
+ * takes the newest action message it has, and the next one goes out once the acks catch up. */
+#define STREAM_ACTION_TYPE 0x28u
+int h2_coop_stream_send(uint32_t header, uint32_t type, uint32_t size)
+{
+    static uint32_t skipped;
+    static DWORD last_said;
+    uint32_t count, cap;
+    (void)size;
+    if (!header || type != STREAM_ACTION_TYPE || !s_init || !s_on || !lockstep_world()) return 0;
+    count = MEM32(header + 0x28); cap = MEM32(header + 0x14);
+    if (!cap || count * 2 <= cap) return 0;
+    skipped++;
+    if (GetTickCount() - last_said > 5000) {
+        last_said = GetTickCount();
+        coop_log("[COOP] action message skipped: stream window %u/%u (other PC not acking), %u skipped so far\n",
+                 count, cap, skipped);
+    }
+    return 1;
+}
+/* Patch 31: the network's page heap (sub_00085370, 1 MB from the network configuration in the 15-connection layout)
+ * also holds the world's queue of incoming updates, and each queued update is a 16 KB block. When the joining PC
+ * stalled for a second or so, the updates that arrived in the meantime took about 40 blocks, the heap ran out, the
+ * unreliable stream could not get a 32-byte block for the next action message and flagged itself, and the channel
+ * closed (reason 12). With co-op on, the heap is the largest the page heap can index (0x3FB pages + the header). */
+#define NET_HEAP_COOP 0x3FC000u
+uint32_t h2_coop_net_heap(uint32_t size)
+{
+    coop_init();
+    if (!s_on || size >= NET_HEAP_COOP) return size;
+    coop_log("[COOP] network heap %u KB -> %u KB (queued updates are 16 KB each)\n", size >> 10, NET_HEAP_COOP >> 10);
+    return NET_HEAP_COOP;
+}
 int h2_coop_hold_early(void)
 {
     static int state;   /* 0 not seen, 1 holding, 2 released */
     static DWORD since;
     uint32_t world = MEM32(0x4DC04C);
+    if (s_init && s_on && world && MEM32(world + 8) == 3) return client_action_hold(world);
     if (!s_init || !s_on || !world || MEM32(world + 8) != 2 || state == 2) return 0;
     if (s_remote_active) {
         coop_log("[COOP] lockstep host: ticks released after %lu ms, next update tick %d\n",
@@ -862,13 +1364,16 @@ void h2_coop_world_set(uint32_t type)
     static const char *const names[] = { "none", "local", "lockstep host", "lockstep client", "multiplayer host",
                                          "multiplayer client" };
     coop_init();
-    if (s_on && (type == 2 || type == 3)) coop_set_active(1, "lockstep co-op world");
+    if (s_on && (type == 2 || type == 3)) { coop_set_active(1, "lockstep co-op world"); watch_load(); watch_arm(); }
     else seed_disarm();
     if (s_on || s_dump)
         coop_log("[COOP] simulation world type %u (%s)\n", type, type < 6 ? names[type] : "?");
     /* a new world (level start, restart, next level): the missed-update replay starts over */
     s_sync_n = 0; s_sync_done = 0; s_remote_active = 0; s_tick_lines = 0;
     ring_reset();
+    if (s_snap) { fclose(s_snap); s_snap = NULL; }
+    s_mark_tick = -1; s_pend_tick = -1; s_pend_bits = 0; s_pend_set = 0;
+    s_voice_seed = VOICE_SEED_START; s_voice_in = 0;
 }
 
 void h2_coop_options(uint32_t va)

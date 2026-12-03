@@ -658,6 +658,28 @@ patch(p24h, "loc_00098AC1: ;\n    ecx = MEM32(esi + 4);\n",
       "loc_00098AC1: ;\n    h2_coop_sync_decode(MEM32(esp + 0x10));   /* co-op experiment (hand hook) */\n    ecx = MEM32(esi + 4);\n",
       "h2_coop_sync_decode(")
 patch(p24h, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_sync_encode(uint32_t update);\nvoid h2_coop_sync_decode(uint32_t update);\n", "void h2_coop_sync_encode(uint32_t update);")
+# 25. Co-op restart / revert from the pause menu: only the PC whose menu set main_globals.reset_map (0x556DFE) or the
+#     revert flag (0x556DFF) would act, so the worlds part. The main loop's handlers ask h2_coop_main_action first
+#     (restart: sub_0012E5A0 just before it resets; revert: sub_0012E540 entry): the host marks the next update so the
+#     joining PC does the same before that tick, and the joining PC's own menu requests are dropped (return 1).
+p25 = find("loc_0012E5A0: ;\n")
+patch(p25, "loc_0012E5C4: ;\n",
+      "loc_0012E5C4: ;\n    if (h2_coop_main_action(0)) { MEM8(0x556DFE) = 0; goto loc_0012E5D0; }   /* co-op experiment (hand hook) */\n",
+      "h2_coop_main_action(0)")
+patch(p25, "loc_0012E540: ;\n",
+      "loc_0012E540: ;\n    if (h2_coop_main_action(1)) { MEM8(0x556DFF) = 0; g_ebp = ebp; g_seh_ebp = ebp; esp += 4; return; }   /* co-op experiment (hand hook) */\n",
+      "h2_coop_main_action(1)")
+patch(p25, "#include <math.h>\n", "#include <math.h>\n\nint h2_coop_main_action(int kind);\n", "int h2_coop_main_action(int kind);")
+# 26. Co-op player activation (sub_00069AD0 = retail simulation_machine_is_ready, address in eax/ebx): a player is
+#     "connected" (flag bit 0, players_update_connections) when its machine is this PC or has a simulation view with
+#     +0x78 set. A lockstep client has no view of the host, so the host's player never became active or spawned on
+#     the joining PC (its own player took player 0's spawn point) and the two worlds differed from the first tick.
+#     In a lockstep world every machine in the session's machine table counts as ready, the same on both PCs.
+p26 = find("loc_00069AD0: ;\n")
+patch(p26, "loc_00069AE6: ;\n",
+      "loc_00069AE6: ;\n    if (h2_coop_machine_ready(ebx)) goto loc_00069B2D;   /* co-op experiment (hand hook) */\n",
+      "h2_coop_machine_ready(ebx)")
+patch(p26, "#include <math.h>\n", "#include <math.h>\n\nint h2_coop_machine_ready(uint32_t address);\n", "int h2_coop_machine_ready(uint32_t address);")
 #     ... each game tick (sub_0013AAC0, update at [esp], simulate flag at [esp+4]): tick, flag, game time, seed.
 p24g = find("loc_0013AAED: ;\n")
 patch(p24g, "loc_0013AAED: ;\n",
@@ -696,3 +718,54 @@ patch(p24d, "    h2_coop_count(1, \"sim\");   /* co-op experiment (hand hook) */
 patch(p24d, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_sim_update(uint32_t update);\n", "void h2_coop_sim_update(uint32_t update);")
 patch(p24c, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\nvoid h2_coop_watch(int id, const char *what, uint32_t a, uint32_t b, uint32_t c);\n",
       "void h2_coop_watch(int id, const char *what, uint32_t a, uint32_t b, uint32_t c);\n")
+
+# 27. co-op: the ai scratch buffer (ai_scratch_buffer_get, retail 0x1caae0) is handed out cleared in a lockstep
+# world. The path state initializer (retail 0x271300) sets only the first 4 bytes of its 0x1c-byte location when it
+# has none, and the actor then copies all of it (0x1f46f0); the rest is what the shared bit vector pools left there,
+# which differs between the two PCs, so the actors' AI state split a few seconds into a level.
+p27 = find("loc_001D2D90: ;\n")
+patch(p27, "    eax = MEM32(eax + 0x502090);\n",
+      "    eax = MEM32(eax + 0x502090);\n    h2_coop_scratch_clear(eax);   /* co-op experiment (hand hook) */\n",
+      "h2_coop_scratch_clear(eax)")
+patch(p27, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_scratch_clear(uint32_t address);\n",
+      "void h2_coop_scratch_clear(uint32_t address);")
+
+# 28. co-op: an ai vocalization record (retail 0x20f2d0, its only caller at 0x2154af in 1.5) picks the sound's
+# permutation with the second, time-seeded random seed (+4 of the seed block), and the record's length then times
+# the actor's response (+0x686), so the two PCs' actors went a tick apart and the main seed split. In a lockstep
+# world the call runs on a seed of its own that both PCs start the same.
+p28 = find("loc_002154CA: ;\n")
+patch(p28, "    PUSH32(esp, 0x002154CAu); RECOMP_ABI_CALL(0x002175A0u, sub_002175A0); /* call 0x002175A0 */\n\nloc_002154CA: ;\n",
+      "    h2_coop_voice_seed(1);   /* co-op experiment (hand hook) */\n"
+      "    PUSH32(esp, 0x002154CAu); RECOMP_ABI_CALL(0x002175A0u, sub_002175A0); /* call 0x002175A0 */\n\nloc_002154CA: ;\n"
+      "    h2_coop_voice_seed(0);   /* co-op experiment (hand hook) */\n",
+      "h2_coop_voice_seed(1)")
+patch(p28, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_voice_seed(int enter);\n", "void h2_coop_voice_seed(int enter);")
+
+# 29. co-op: the frame's tick count (sub_000694B0's answer, retail 0x680c0, read by the frame's time step at
+# 0x149258) is capped in a lockstep world. After a hitch the game ran every missed tick in one frame (over 100 when a
+# level starts), each queueing an update message; capped, the catch-up spreads over a few frames.
+p29 = find("loc_00149258: ;\n")
+patch(p29, "loc_00149258: ;\n", "loc_00149258: ;\n    eax = h2_coop_tick_cap(eax);   /* co-op experiment (hand hook) */\n", "h2_coop_tick_cap(eax)")
+patch(p29, "#include <math.h>\n", "#include <math.h>\n\nuint32_t h2_coop_tick_cap(uint32_t ticks);\n", "uint32_t h2_coop_tick_cap(uint32_t ticks);")
+
+# 30. co-op: the unreliable stream's send (sub_0009F600, retail 0x95580). The joining PC sends its action message
+# (type 0x28, 384 bytes = 12 of the window's 512 fragments) once a frame; while the host stalls nothing is acked and
+# the window filled in about a second, so the joining PC closed the channel (reason 12). In a lockstep world a new
+# action message is skipped (ret 16) while the window is over half full.
+p30 = find("loc_0009F600: ;\n")
+patch(p30, "loc_0009F600: ;\n",
+      "loc_0009F600: ;\n    if (h2_coop_stream_send(MEM32(esp + 4), MEM32(esp + 8), MEM32(esp + 12))) { esp += 20; return; }   /* co-op experiment (hand hook) */\n",
+      "h2_coop_stream_send(")
+patch(p30, "#include <math.h>\n", "#include <math.h>\n\nint h2_coop_stream_send(uint32_t header, uint32_t type, uint32_t size);\n",
+      "int h2_coop_stream_send(uint32_t header")
+
+# 31. co-op: the network page heap's size (sub_00085370 reads the network configuration's 1 MB at 0x85381 for the
+# 15-connection layout). The world's queue of incoming updates takes a 16 KB block per update from that heap, so a
+# second's stall on the joining PC used it up and the unreliable stream failed (channel close, reason 12). With
+# co-op on the heap is the largest the page heap can index.
+p31 = find("loc_00085381: ;\n")
+patch(p31, "loc_00085381: ;\n    eax = MEM32(0x4DC02C);\n",
+      "loc_00085381: ;\n    eax = MEM32(0x4DC02C);\n    eax = h2_coop_net_heap(eax);   /* co-op experiment (hand hook) */\n",
+      "h2_coop_net_heap(eax)")
+patch(p31, "#include <math.h>\n", "#include <math.h>\n\nuint32_t h2_coop_net_heap(uint32_t size);\n", "uint32_t h2_coop_net_heap(uint32_t size);")
