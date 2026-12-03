@@ -5,6 +5,7 @@
 #include "halo_ui.h"
 #include "h2_lang.h"
 #include "h2_mouse.h"
+#include "h2_layout.h"
 #include "update_check.h"
 #include "version.h"
 #include "texture_job.h"      /* installer/texture_job.c: the hi-res texture pack's download */
@@ -416,6 +417,124 @@ static void build_tick(void)
     }
 }
 
+/* Issue #19: quitting from this menu in the middle of a campaign lost the progress since the level began, because
+ * only the pause menu's Save & Quit writes the saved game. Quitting here now does what Save & Quit does first: it
+ * raises the main loop's quit request (1.0 main_globals.quit_game, 0x547F71; 1.5 0x556E01, read before the call to
+ * sub_0012E6E0 = 1.0 0x12BBD0). With a campaign running (game options state 1, not a network game, +0x134 clear,
+ * the same test that function makes) that writes the saved game and heads for the main menu. The process ends
+ * once the save has landed in <save dir>\UDATA (a write, then a quiet second), 6 s pass with no write and the
+ * campaign over, or 15 s pass. */
+#ifndef H2_DOWNLOADER
+static int campaign_can_save(void)
+{
+    const volatile uint8_t *m = (const volatile uint8_t *)g_xbox_mem_offset;
+    int can = 0;
+    if (!m)
+        return 0;
+    __try {
+        uint32_t opt = *(const volatile uint32_t *)(m + 0x4F3218u);
+        if (opt) {
+            int32_t state = *(const volatile int32_t *)(m + opt + 0x08);
+            int8_t mode = *(const volatile int8_t *)(m + opt + 0x0C);
+            uint8_t nosave = *(const volatile uint8_t *)(m + opt + 0x134);
+            can = state == 1 && !(mode >= 2 && mode <= 5) && !nosave;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        can = 0;
+    }
+    return can;
+}
+
+/* the newest write time of any file under data\UDATA (the saved games) */
+static ULONGLONG udata_newest(const char *dir)
+{
+    char pat[MAX_PATH];
+    WIN32_FIND_DATAA fd;
+    HANDLE f;
+    ULONGLONG newest = 0;
+    snprintf(pat, sizeof pat, "%s\\*", dir);
+    f = FindFirstFileA(pat, &fd);
+    if (f == INVALID_HANDLE_VALUE)
+        return 0;
+    do {
+        ULONGLONG t;
+        if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, ".."))
+            continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            char sub[MAX_PATH];
+            snprintf(sub, sizeof sub, "%s\\%s", dir, fd.cFileName);
+            t = udata_newest(sub);
+        } else {
+            t = ((ULONGLONG)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
+        }
+        if (t > newest)
+            newest = t;
+    } while (FindNextFileA(f, &fd));
+    FindClose(f);
+    return newest;
+}
+
+static char s_udata[MAX_PATH];   /* the saves the game writes: <save dir>\UDATA (the kernel's U: drive) */
+
+static void udata_dir_set(void)
+{
+    const char *ov = getenv("RECOMP_SAVE_DIR");      /* set for the unlocked-levels test copy */
+    snprintf(s_udata, sizeof s_udata, "%s\\UDATA", ov && *ov ? ov : h2_data_name());
+}
+
+static DWORD WINAPI save_quit_thread(LPVOID start_time)
+{
+    ULONGLONG before = *(ULONGLONG *)start_time, last = before;
+    DWORD t0 = GetTickCount(), changed_at = 0;
+    const char *why = "timed out";
+    for (;;) {
+        ULONGLONG now = udata_newest(s_udata);
+        if (now != last) {
+            last = now;
+            changed_at = GetTickCount();
+        }
+        if (changed_at && GetTickCount() - changed_at >= 1000) { why = "saved"; break; }
+        if (!changed_at && GetTickCount() - t0 >= 6000 && !campaign_can_save()) { why = "campaign ended without a write"; break; }
+        if (GetTickCount() - t0 >= 15000) break;
+        Sleep(100);
+    }
+    fprintf(stderr, "[OVERLAY] save before quit: %s after %lu ms (%s)\n", why, (unsigned long)(GetTickCount() - t0), s_udata);
+    fflush(stderr);
+    TerminateProcess(GetCurrentProcess(), 0);
+    return 0;
+}
+#endif
+
+static void close_overlay(void);
+
+/* every QUIT confirmation of the ESC prompt and the F1 menu ends here */
+static void quit_game_now(void)
+{
+#ifndef H2_DOWNLOADER
+    static ULONGLONG start;
+    static LONG once;
+    if (campaign_can_save()) {
+        HANDLE t;
+        if (InterlockedExchange(&once, 1))
+            return;                                     /* already saving */
+        udata_dir_set();
+        start = udata_newest(s_udata);
+        close_overlay();                                /* the game's clock runs again for the save screen */
+        *(volatile uint8_t *)((uint8_t *)g_xbox_mem_offset + 0x556E01u) = 1;
+        fprintf(stderr, "[OVERLAY] quit: campaign running, saving first (Save & Quit)\n");
+        fflush(stderr);
+        t = CreateThread(NULL, 0, save_quit_thread, &start, 0, NULL);
+        if (t) {
+            CloseHandle(t);
+            return;
+        }
+    }
+#endif
+    fprintf(stderr, "[OVERLAY] quit confirmed\n");
+    fflush(stderr);
+    TerminateProcess(GetCurrentProcess(), 0);
+}
+
 static void open_quit(void)
 {
     if (s_mode == MODE_NONE)
@@ -616,8 +735,7 @@ static void quit_press(void)
         s_set_armed = 1;
         return;
     }
-    fprintf(stderr, "[OVERLAY] quit confirmed\n");
-    TerminateProcess(GetCurrentProcess(), 0);
+    quit_game_now();
 }
 
 static void activate(int item)
@@ -1018,13 +1136,13 @@ static void on_key(WPARAM w)
         if (w == VK_LEFT || w == VK_RIGHT || w == VK_TAB)
             s_quit_yes = !s_quit_yes;
         else if (w == 'Y')
-            TerminateProcess(GetCurrentProcess(), 0);
+            quit_game_now();
         else if (w == 'N')
             close_overlay();
         else if (w == VK_RETURN || w == VK_SPACE) {
             if (s_quit_yes) {
-                fprintf(stderr, "[OVERLAY] quit confirmed\n");
-                TerminateProcess(GetCurrentProcess(), 0);
+                quit_game_now();
+                return;
             }
             close_overlay();
         }
@@ -1219,8 +1337,8 @@ static int on_mouse(UINT m, WPARAM w, LPARAM l)
                 s_quit_yes = i;
                 if (left) {
                     if (i) {
-                        fprintf(stderr, "[OVERLAY] quit confirmed\n");
-                        TerminateProcess(GetCurrentProcess(), 0);
+                        quit_game_now();
+                        return 1;
                     }
                     close_overlay();
                 }

@@ -8939,7 +8939,9 @@ static float hud_anchor(const Nv2aXVsBatch *b, const Vsh *v)
  * passes its position through) each pixel's world point comes back from its depth (w-buffer: w = d / depth.y +
  * depth.x) through the inverse of the camera's x, y, w rows; last frame's camera puts it where it was, and the
  * screen is sampled 8 times along that line (half the movement, at most 24 of the game's pixels). Pixels nearer
- * than a quarter of a world unit (the first-person weapon) are left sharp; the alpha channel is kept as it was. */
+ * than a quarter of a world unit (the first-person weapon) are left sharp, and taps landing on them are not taken;
+ * the alpha channel is kept as it was. When the first-person weapon is drawn the blur comes just before it
+ * instead (see motion_blur_hook), so its see-through parts stay sharp too. */
 static const char s_blur_hlsl[] =
 "cbuffer B : register(b2) { float4 inv0, inv1, inv2, kw, vp, p0, p1, p3, vpp, dz, opt; };\n"
 "Texture2D<float4> col : register(t0);\n"
@@ -8969,7 +8971,11 @@ static const char s_blur_hlsl[] =
 "  float2 step = v / dz.zw / float2(W, H);\n"
 "  float2 uv = (pos.xy) / float2(W, H);\n"
 "  float3 acc = 0;\n"
-"  [unroll] for (int i = 0; i < 8; i++) acc += col.SampleLevel(lin, uv + step * ((i + 0.5) / 8.0 - 0.5), 0).rgb;\n"
+"  [unroll] for (int i = 0; i < 8; i++) {\n"
+"    float2 t = uv + step * ((i + 0.5) / 8.0 - 0.5);\n"
+"    float dt = dep.Load(int3(clamp(int2(t * float2(W, H)), int2(0, 0), int2(W - 1, H - 1)), 0));\n"
+"    acc += (dt / dz.y + dz.x > opt.z) ? col.SampleLevel(lin, t, 0).rgb : c0.rgb;\n"
+"  }\n"
 "  return float4(acc / 8.0, c0.a);\n"
 "}\n";
 
@@ -9164,6 +9170,22 @@ static void motion_blur_hook(const Nv2aXVsBatch *b, const Vsh *v)
     if (!s_motion_blur || !rs)
         return;
     blur_note_camera(b, v);
+    /* the first-person weapon: blur first, so all of it draws sharp afterwards. Its see-through parts (the
+     * Needler's crystals, the Energy Sword's blade) write no depth, so a blur after them smeared them with
+     * the wall behind (GitHub issue #15). Its draws carry the camera's w row scaled down (about 0.15). */
+    if (v->world_vp && b->consts && s_cam.ok && s_cam.gen == s_gen && s_blur_gen != s_gen && s_cur &&
+        s_cur->w == 640 && s_cur->h == 480 && rs->depth_test_enable) {
+        const float *k = b->consts[3], *m = s_cam.m[3];
+        float n = k[0] * k[0] + k[1] * k[1] + k[2] * k[2], c = m[0] * m[0] + m[1] * m[1] + m[2] * m[2];
+        if (n > 0.0f && n < 0.25f * c) {         /* under half the length */
+            static LONG once;
+            if (!InterlockedExchange(&once, 1))
+                fprintf(stderr, "[GPU-D3D11] motion blur: drawn before the first-person view (w row x%.2f)%c",
+                        sqrtf(n / c), 10);
+            blur_apply();
+            return;
+        }
+    }
     if ((v->hud_pass || v->hud_kx) && s_cur && s_cur->w == 640 && s_cur->h == 480 && s_blur_gen != s_gen &&
         (!rs->depth_test_enable || (rs->depth_func == 0x207 && !rs->depth_write)) && hud_draw_narrow(b, v))
         blur_apply();
