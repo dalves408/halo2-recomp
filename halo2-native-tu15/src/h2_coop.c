@@ -76,6 +76,15 @@ static void coop_log(const char *fmt, ...)
     }
     LeaveCriticalSection(&s_coop_cs);
 }
+/* Cloth solver (sub_00119E70, retail 0x117790) hand hook: a link still longer than 2 after a reset makes it reset and
+ * run the pass again with no limit, so a cloth whose pinned markers sit far from its object (seen after skipping the
+ * Gravemind intro) froze the game. The solver now stops resetting after a few tries in one call; this notes it. */
+void h2_cloth_reset_capped(uint32_t index)
+{
+    static int s_count;
+    if (s_count < 8) coop_log("[CLOTH] cloth %08X still stretched after resets, stopped retrying\n", index);
+    s_count++;
+}
 /* System Link co-op starts (on = 1: open a new co-op log with the waiting lines) or ends (on = 0: close it) */
 static void coop_set_active(int on, const char *why)
 {
@@ -456,6 +465,7 @@ typedef struct {
     int32_t tick;
     uint32_t flag, gtime, seed0, seed1, nw;
     uint32_t objh, acth, plyh;   /* state checksums after the tick: objects, actors, players */
+    uint32_t scrh;               /* script threads + script globals */
     uint64_t rip[TICK_WRITES];
     uint32_t caller[TICK_WRITES];
 } TickRec;
@@ -728,6 +738,18 @@ static int lockstep_world(void)
     uint32_t world = MEM32(0x4DC04C);
     return world && (MEM32(world + 8) == 2 || MEM32(world + 8) == 3);
 }
+/* Impulse sound start (sub_0018CAC0, retail 0x189cd0) hand hook: it returns the line's length to scripts (e.g. a
+ * dialogue line on an object, script function 361, whose result a script sleeps on), but sets it to 0 when this PC's
+ * sound system could not start the sound. That is per-machine: after the host skipped the Regret intro its line did
+ * not start, its script slept 0 ticks instead of 208 and drew a random number early (seed desync). In a lockstep
+ * world the length from the tag data is kept. Returns 1 = keep the length. */
+int h2_coop_keep_line_length(void)
+{
+    static int said;
+    if (!s_init || !s_on || !lockstep_world()) return 0;
+    if (said < 8) { said++; coop_log("[COOP] sound did not start on this PC: its length is kept for the script\n"); }
+    return 1;
+}
 /* Patch 28: an ai vocalization record picks its sound permutation with the second, time-seeded random seed (+4 of
  * the seed block), and the sound's length then times the actor's response, so the two PCs' actors went a tick apart
  * and the main seed split a few minutes into a level. In a lockstep world that call runs on a seed of its own that
@@ -824,7 +846,7 @@ static uint32_t hash_pool(uint32_t var, int kind, uint32_t off, uint32_t len, St
         uint32_t e = data + i * size, body = e, eh;
         if (!MEM16(e)) continue;
         if (kind == 0) { body = MEM32(e + 8); if (!body) continue; }
-        eh = fnv(2166136261u, body + off, len);
+        eh = fnv(2166136261u, body + off, len ? len : size);
         h = (h ^ i) * 16777619u; h = (h ^ eh) * 16777619u;
         if (out && *n < STATE_MAX) {
             StateRec *r = &out[(*n)++];
@@ -847,6 +869,7 @@ static void state_hash(TickRec *r)
     r->objh = hash_pool(0x4ECBD0, 0, 0x64, 0x3C, out, &n);    /* objects: position .. angular velocity */
     r->acth = hash_pool(0x5020C8, 1, 0, 0x888, out, &n);      /* actors, whole */
     r->plyh = hash_pool(0x4F54F4, 2, 0, 0x21C, out, &n);      /* players, whole */
+    r->scrh = hash_pool(0x505E5C, 3, 0, 0, out, &n) ^ hash_pool(0x505E58, 4, 0, 0, out, &n);   /* script threads, globals */
     s_state_hdr[slot].tick = r->tick;
     s_state_hdr[slot].n = n;
 }
@@ -869,6 +892,49 @@ static void state_dump(void)
     }
     fclose(f);
     coop_log("[COOP] state of the last %ld ticks written to %s\n", (long)(end - start), name);
+}
+/* Debug: every script function call in a lockstep tick (hand hook in sub_00211B10 at the evaluate call): function
+ * index, thread and the thread's sleep_until after it. The two PCs' coop-hs-*.bin files ([tick][n][n x 3 dwords]
+ * for the last TICK_RING ticks) show the first script call whose outcome differs. */
+#define HS_MAX 768
+static uint32_t *s_hs;          /* TICK_RING x HS_MAX x 3 */
+static uint16_t s_hs_n[TICK_RING];
+static LONG s_hs_own[TICK_RING];   /* ring position the slot's calls belong to */
+void h2_coop_hs_call(uint32_t fn, uint32_t thread, uint32_t sleep_after)
+{
+    LONG pos = s_ring_pos;
+    uint32_t slot = (uint32_t)pos % TICK_RING, *e;
+    if (!s_in_tick || !s_cur) return;
+    if (!s_hs) {
+        s_hs = (uint32_t *)VirtualAlloc(NULL, sizeof(uint32_t) * 3 * HS_MAX * TICK_RING, MEM_COMMIT | MEM_RESERVE,
+                                        PAGE_READWRITE);
+        if (!s_hs) return;
+    }
+    if (s_hs_own[slot] != pos + 1) { s_hs_own[slot] = pos + 1; s_hs_n[slot] = 0; }
+    if (s_hs_n[slot] >= HS_MAX) return;
+    e = s_hs + ((size_t)slot * HS_MAX + s_hs_n[slot]++) * 3;
+    e[0] = fn; e[1] = thread; e[2] = sleep_after;
+}
+static void hs_dump(void)
+{
+    char name[96], p[MAX_PATH];
+    SYSTEMTIME st;
+    FILE *f;
+    LONG end = s_ring_pos, start = end > TICK_RING ? end - TICK_RING : 0, k;
+    if (!s_hs) return;
+    GetLocalTime(&st);
+    snprintf(name, sizeof name, "logs\\coop-hs-%04u%02u%02u-%02u%02u%02u.bin", st.wYear, st.wMonth, st.wDay, st.wHour,
+             st.wMinute, st.wSecond);
+    coop_data_path(p, sizeof p, name);
+    if (!(f = fopen(p, "wb"))) return;
+    for (k = start; k < end; k++) {
+        uint32_t slot = (uint32_t)k % TICK_RING, n = s_hs_own[slot] == k + 1 ? s_hs_n[slot] : 0;
+        int32_t t = s_ring[slot].tick;
+        fwrite(&t, 4, 1, f); fwrite(&n, 4, 1, f);
+        fwrite(s_hs + (size_t)slot * HS_MAX * 3, 12, n, f);
+    }
+    fclose(f);
+    coop_log("[COOP] script calls of the last %ld ticks written to %s\n", (long)(end - start), name);
 }
 /* every SNAP_EVERY ticks the elements' hashes also go to coop-snap-*.bin (one file per world), so a divergence
  * that happened long before a desync can be found by comparing the two PCs' snapshots */
@@ -953,6 +1019,11 @@ void h2_coop_tick_end(void)
     action_tick_end();
     if (s_cur) {
         state_hash(s_cur);
+        /* every 900 updates (30 s) the state hashes go to the log at the same update on both PCs, so a drift shows
+         * in the logs long before it reaches the seed */
+        if (s_cur->tick > 0 && s_cur->tick % 900 == 0)
+            coop_log("[COOP] state check: update %d, objects %08X, actors %08X, players %08X, seed %08X, script %08X\n",
+                     (int)s_cur->tick, s_cur->objh, s_cur->acth, s_cur->plyh, MEM32(MEM32(0x4F3CD8)), s_cur->scrh);
         state_snapshot(s_cur);
         act_record(s_cur);
         s_cur->seed1 = MEM32(MEM32(0x4F3CD8));
@@ -973,8 +1044,8 @@ static void coop_dump_history(const char *why)
     coop_log("[COOP] ==== tick history (%s): %ld ticks recorded, showing %ld ====\n", why, (long)end, (long)(end - start));
     for (k = start; k < end; k++) {
         TickRec *r = &s_ring[k % TICK_RING];
-        coop_log("[COOP] hist update %d sim %u time %u seed %08X -> %08X writes %u state %08X %08X %08X\n", r->tick, r->flag,
-                 r->gtime, r->seed0, r->seed1, r->nw, r->objh, r->acth, r->plyh);
+        coop_log("[COOP] hist update %d sim %u time %u seed %08X -> %08X writes %u state %08X %08X %08X script %08X\n", r->tick, r->flag,
+                 r->gtime, r->seed0, r->seed1, r->nw, r->objh, r->acth, r->plyh, r->scrh);
         if (end - k <= 60) {
             uint32_t i;
             for (i = 0; i < r->nw && i < TICK_WRITES; i++)
@@ -984,6 +1055,7 @@ static void coop_dump_history(const char *why)
     }
     coop_log("[COOP] ==== end of tick history ====\n");
     state_dump();
+    hs_dump();
     act_dump();
 }
 

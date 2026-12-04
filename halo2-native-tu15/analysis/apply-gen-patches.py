@@ -769,3 +769,45 @@ patch(p31, "loc_00085381: ;\n    eax = MEM32(0x4DC02C);\n",
       "loc_00085381: ;\n    eax = MEM32(0x4DC02C);\n    eax = h2_coop_net_heap(eax);   /* co-op experiment (hand hook) */\n",
       "h2_coop_net_heap(eax)")
 patch(p31, "#include <math.h>\n", "#include <math.h>\n\nuint32_t h2_coop_net_heap(uint32_t size);\n", "uint32_t h2_coop_net_heap(uint32_t size);")
+
+# 32. cloth solver (sub_00119E70, retail 0x117790): when a link is still longer than 2 after a pass it resets the
+# cloth and runs the pass again with no limit, so a cloth whose pinned marker vertices sit far from its object (seen
+# after skipping a level intro in co-op) froze the game. Capped at 4 resets per call; h2_cloth_reset_capped logs it.
+p32 = find("void sub_00119E70(void)")
+patch(p32, "void sub_00119E70(void)\n{\n    uint32_t ebp = 0;\n",
+      "void sub_00119E70(void)\n{\n    uint32_t ebp = 0;\n    int _cloth_resets = 0;   /* retry cap (hand hook) */\n",
+      "int _cloth_resets = 0;")
+patch(p32, "loc_0011A0FA: ;\n    eax = MEM32(esp + 0x30);\n",
+      "loc_0011A0FA: ;\n    if (++_cloth_resets > 4) {   /* retry cap (hand hook): retail resets and retries forever */\n"
+      "        if (_cloth_resets == 5) h2_cloth_reset_capped(MEM32(esp + 0x30));\n        goto loc_0011A108;\n    }\n"
+      "    eax = MEM32(esp + 0x30);\n",
+      "if (++_cloth_resets > 4)")
+patch(p32, "#include <math.h>\n", "#include <math.h>\nvoid h2_cloth_reset_capped(uint32_t index);\n",
+      "void h2_cloth_reset_capped(uint32_t index);")
+
+# 33. co-op: impulse sound start (sub_0018CAC0, retail 0x189cd0) returns the sound's length (a script sleeps on it,
+# e.g. a dialogue line on an object) but sets it to 0 when this PC's sound system could not start the sound. That is
+# per-machine, so the two PCs' scripts slept differently and the seed split. In a lockstep world the length is kept.
+p33 = find("void sub_0018CAC0(void)")
+patch(p33, "    if (CMP_NE(_fa, _fb)) goto loc_0018CCBF; /* jne: not equal / not zero */\n\nloc_0018CCAD: ;",
+      "    if (CMP_NE(_fa, _fb)) goto loc_0018CCBF; /* jne: not equal / not zero */\n"
+      "    if (h2_coop_keep_line_length()) goto loc_0018CCBF;   /* co-op: keep the length when the sound did not start (hand hook) */\n"
+      "\nloc_0018CCAD: ;",
+      "h2_coop_keep_line_length()) goto")
+patch(p33, "#include <math.h>\n", "#include <math.h>\nint h2_coop_keep_line_length(void);\n", "int h2_coop_keep_line_length(void);")
+
+# 34. co-op debug: every script function call (sub_00211B10, retail 0x209850, at the evaluate call) goes to
+# h2_coop_hs_call (function index, thread, sleep_until after it), written to coop-hs-*.bin with a desync history.
+p34 = find("void sub_00211B10(void)")
+patch(p34, "void sub_00211B10(void)\n{\n    uint32_t ebp = 0;\n",
+      "void sub_00211B10(void)\n{\n    uint32_t ebp = 0;\n    uint32_t _hs_fn = 0;   /* co-op script trace (hand hook) */\n",
+      "uint32_t _hs_fn = 0;")
+patch(p34, "    g_ebp = ebp; g_seh_ebp = ebp; { uint32_t _icall_target = MEM32(edx + 4); PUSH32(esp, 0x00211C1Eu);",
+      "    _hs_fn = eax;   /* co-op script trace (hand hook) */\n"
+      "    g_ebp = ebp; g_seh_ebp = ebp; { uint32_t _icall_target = MEM32(edx + 4); PUSH32(esp, 0x00211C1Eu);",
+      "_hs_fn = eax;")
+patch(p34, "loc_00211C1E: ;\n    goto loc_00211C30;",
+      "loc_00211C1E: ;\n    h2_coop_hs_call(_hs_fn, edi, MEM32(esi + 8));   /* co-op script trace (hand hook) */\n    goto loc_00211C30;",
+      "h2_coop_hs_call(_hs_fn")
+patch(p34, "#include <math.h>\n", "#include <math.h>\nvoid h2_coop_hs_call(uint32_t fn, uint32_t thread, uint32_t sleep_after);\n",
+      "void h2_coop_hs_call(uint32_t fn")
