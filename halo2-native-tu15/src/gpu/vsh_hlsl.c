@@ -164,7 +164,7 @@ static void put_src(Buf *b, const char *var, const uint32_t *ins, int which,
     "  float4 tc0 : TEXCOORD0; float4 tc1 : TEXCOORD1;\n" \
     "  float4 tc2 : TEXCOORD2; float4 tc3 : TEXCOORD3; float fogp : FOG1;\n" \
     "  nointerpolation float4 tA : TRIA; nointerpolation float4 tB : TRIB; nointerpolation float4 tC : TRIC;\n" \
-    "  float4 clip : SV_ClipDistance0; };\n"
+    "  float4 clip : SV_ClipDistance0; float4 b0 : BCOLOR0; float4 b1 : BCOLOR1; };\n"
 
 /* Widescreen (render_scale.c, settings.c): the game stays in its 4:3 mode
  * and draws its 2D layer -- HUD, menus, text -- across its 640x480 screen,
@@ -219,6 +219,22 @@ const char gpu_vsh_gs_hlsl[] =
     "    c[1].w = zinfo.z > 0.5 ? zinfo.y : viewinfo.z;\n"
     "    c[2].w = 1.0;\n"
     "    [unroll] for (int k2 = 0; k2 < 3; k2++) { v[k2].tA = c[0]; v[k2].tB = c[1]; v[k2].tC = c[2]; }\n"
+    "  }\n"
+    /* Two-sided lighting (NV097_SET_TWO_SIDE_LIGHT_EN, viewinfo.w bit 1): a back-facing triangle takes
+     * the program's back colours oB0/oB1, as the NV2A does; bit 2 says FRONT_FACE is counter-clockwise.
+     * The facing is the sign of the clip-space x, y, w determinant (> 0: counter-clockwise with y up),
+     * taken the NV2A's way round, which is the mirror of the D3D rasterizer's: a FRONT_FACE CW triangle
+     * is front when it runs clockwise with y up. (Halo 2's culled draws say the same: they cull FRONT
+     * with FRONT_FACE CW to drop what faces away.) Halo 2 draws Outskirts' paper and rubbish two-sided
+     * with the lit colour in oB0 (GitHub issue #20): black with oD0 on both sides, as xemu shows it;
+     * lit as on the console with this rule (checked 2026-12-03 against original-hardware footage). */
+    "  uint vf = (uint)viewinfo.w;\n"
+    "  if (vf & 2u) {\n"
+    "    float det = determinant(float3x3(v[0].p.xyw, v[1].p.xyw, v[2].p.xyw));\n"
+    "    bool front = (vf & 4u) ? det > 0.0 : det < 0.0;\n"
+    "    if (!front) {\n"
+    "      [unroll] for (int k3 = 0; k3 < 3; k3++) { v[k3].d0 = v[k3].b0; v[k3].d1 = v[k3].b1; }\n"
+    "    }\n"
     "  }\n"
     "  s.Append(v[0]); s.Append(v[1]); s.Append(v[2]);\n"
     "}\n";
@@ -316,6 +332,7 @@ size_t gpu_vsh_hlsl(const uint32_t (*prog)[4], uint32_t n, uint32_t input_mask,
         "  PRECISE float4 R0 = 0, R1 = 0, R2 = 0, R3 = 0, R4 = 0, R5 = 0, R6 = 0, R7 = 0;\n"
         "  PRECISE float4 R8 = 0, R9 = 0, R10 = 0, R11 = 0, OP = 0, O5 = 0;\n"
         "  PRECISE float4 O3 = float4(0, 0, 0, 1), O4 = float4(0, 0, 0, 1);\n"
+        "  PRECISE float4 O7 = float4(0, 0, 0, 1), O8 = float4(0, 0, 0, 1);\n"
         "  PRECISE float4 O9 = float4(0, 0, 0, 1), O10 = float4(0, 0, 0, 1);\n"
         "  PRECISE float4 O11 = float4(0, 0, 0, 1), O12 = float4(0, 0, 0, 1);\n"
         "  int a0 = 0;\n");
@@ -410,7 +427,7 @@ size_t gpu_vsh_hlsl(const uint32_t (*prog)[4], uint32_t n, uint32_t input_mask,
             mask_str(omask, ms);
             if (oaddr == 0)
                 put(&b, "    OP%s = (%s)%s;\n", ms, src, ms);
-            else if (oaddr == 3 || oaddr == 4 || oaddr == 5
+            else if (oaddr == 3 || oaddr == 4 || oaddr == 5 || oaddr == 7 || oaddr == 8
                      || (oaddr >= 9 && oaddr <= 12))
                 put(&b, "    O%u%s = (%s)%s;\n", oaddr, ms, src, ms);
         }
@@ -441,7 +458,7 @@ size_t gpu_vsh_hlsl(const uint32_t (*prog)[4], uint32_t n, uint32_t input_mask,
         "  PRECISE float zs = zinfo.w > 0.5 ? 1.0 : w;\n"
         "  o.clip.z = zinfo.z > 0.5 ? (zc - zinfo.x) * zs : 1.0;\n"
         "  o.clip.w = zinfo.z > 0.5 ? (zinfo.y - zc) * zs : 1.0;\n"
-        "  o.d0 = saturate(O3); o.d1 = saturate(O4);\n"
+        "  o.d0 = saturate(O3); o.d1 = saturate(O4); o.b0 = saturate(O7); o.b1 = saturate(O8);\n"
         "  o.fog = fogf(O5.x); o.fogp = o.fog;\n"
         "  o.tc0 = O9; o.tc1 = O10; o.tc2 = O11; o.tc3 = O12;\n"
     "  o.tA = float4(0, 0, 0, 0); o.tB = float4(0, 0, 0, 0); o.tC = float4(0, 0, 0, 0);\n"

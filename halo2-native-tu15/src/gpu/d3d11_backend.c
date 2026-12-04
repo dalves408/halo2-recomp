@@ -9834,6 +9834,16 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
         viewinfo[1] = s_cur ? (float)s_cur->ph : 0.0f;
         viewinfo[2] = zeta_max();
         viewinfo[3] = 1.0f;
+        {   /* two-sided lighting (SET_TWO_SIDE_LIGHT_EN): the geometry shader gives back faces oB0/oB1
+             * (vsh_hlsl.c). RECOMP_GPU_TWOSIDE=0 (dev builds) keeps oD0/oD1 on both sides, as before. */
+            static int twoside = -1;
+            if (twoside < 0) {
+                const char *e = getenv("RECOMP_GPU_TWOSIDE");
+                twoside = !(e && e[0] == '0');
+            }
+            if (twoside && nv2a_backend_reg(0x17C4) && b->xb.state)
+                viewinfo[3] = 1.0f + 2.0f + (b->xb.state->front_face == 0x901u ? 4.0f : 0.0f);
+        }
         vsinfo[0] = b->aa[0]; vsinfo[1] = b->aa[1];
         vsinfo[2] = b->xb.near_clip ? 1.0f : 0.0f; vsinfo[3] = b->xb.near_z;
         foginfo[0] = b->fog_enable ? 1.0f : 0.0f;
@@ -9883,6 +9893,21 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
                     r->stencil_ref, r->blend_enable, r->blend_src, r->blend_dst, r->color_mask,
                     b->xb.clip_plane_mode,
                     tx[0], tx[1], tx[2], tx[3]);
+            {   /* facing state, and the program's constant inputs (no array: the SET_VERTEX_DATA* value),
+                 * e.g. an object's lighting */
+                uint32_t a, k = 0;
+                fprintf(stderr, "[RTLOG] g%u face cull %u %X front %X twoside %X\n", s_gen, nv2a_backend_reg(0x0308),
+                        nv2a_backend_reg(0x039C), nv2a_backend_reg(0x03A0), nv2a_backend_reg(0x17C4));
+                for (a = 0; a < 16 && k < 16; a++) {
+                    if (!(b->input_mask & (1u << a)))
+                        continue;
+                    if (b->nstreams && (b->in[k].conv >> 4) == NV2A_XVS_CONST) {
+                        const float *cv = (const float *)b->streams[b->in[k].stream].data;
+                        fprintf(stderr, "[RTLOG] g%u vin v%u %.4f %.4f %.4f %.4f\n", s_gen, a, cv[0], cv[1], cv[2], cv[3]);
+                    }
+                    k++;
+                }
+            }
 #ifdef H2_BUGCAPTURE
             {   /* capture build: the draw's colour constants, and its 192 vertex constants appended to
                  * data\\rtk-g<frame>.bin (u32 draw number, u32 target, 192 x float4) for frame-to-frame diffs */
