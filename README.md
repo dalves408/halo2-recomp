@@ -435,6 +435,10 @@ videos from it, like the game disc itself:
 
 ## Status
 
+**The campaign is playable from start to finish:** a player completed the whole campaign, every
+level from beginning to end, on 1.1.9 (issue #21). One known hang: a white screen after a
+Gravemind cutscene, which a restart of the game clears.
+
 Campaign boots and plays at 60 FPS, with smooth motion drawing the frames between the game's
 30 Hz updates (heavy open scenes can still drop below 60). Render scale (Native or 1x-5x),
 anisotropic filtering and SMAA are available. Third-party pads work through SDL3.
