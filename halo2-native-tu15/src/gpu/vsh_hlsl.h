@@ -17,6 +17,9 @@ typedef struct {
     float zinfo[4];     /* SET_CLIP_MIN, SET_CLIP_MAX, cull on, w-buffer (screen w) */
     float wideinfo[4];  /* widescreen: 2D squeeze across (1 = off), this draw may be 2D, kind (1 marker, 2 zoom overlay), - */
     float viewinfo[4];  /* render target pixels across, down; zeta maximum; - (the w-buffer's screen-space depth) */
+    float splitinfo[4]; /* widescreen, clip space (read by the geometry shader only): the point this view's 2D layer is
+                         * squeezed about, the view's half width, the view's middle, -. 0, 1, 0 for the whole screen;
+                         * a split-screen player's part otherwise (d3d11_backend.c view_columns) */
 } GpuVshConsts;
 
 /* gpu_vsh_hlsl flags. */

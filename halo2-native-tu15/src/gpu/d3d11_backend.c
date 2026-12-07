@@ -8699,6 +8699,7 @@ typedef struct {
     uint8_t water;                      /* Halo 2's open-water grid (water_widen) */
     uint8_t hud_pass;                   /* position straight from input 0 (2D: HUD pieces, text; hud_anchor) */
     uint8_t world_vp;                   /* c[0..3] world -> clip and c[10]/c[11] viewport (motion blur's camera) */
+    uint8_t hud_ky;                     /* and clip y = c[hud_ky] . input 0 (0: not found; split-screen HUD rows) */
     uint8_t hud_kx, hud_kw;             /* 2D through a matrix: clip x = c[hud_kx] . input 0, clip w = c[hud_kw] . input 0,
                                          * then the c[10]/c[11] epilogue (HUD numbers and text; 0: not this shape) */
 } Vsh;
@@ -8958,8 +8959,8 @@ static int hud_in_play(void)
     return play;
 }
 
-/* the x range of a pass-through 2D draw on the game's 640-wide screen; 0 when it can't be read */
-static int hud_x_range(const Nv2aXVsBatch *b, const Vsh *v, float *plo, float *phi)
+/* the x (axis 0) or y (axis 1) range of a pass-through 2D draw on the game's 640x480 screen; 0 when it can't be read */
+static int hud_axis_range(const Nv2aXVsBatch *b, const Vsh *v, int axis, float *plo, float *phi)
 {
     float lo = 1e30f, hi = -1e30f;
     uint32_t i, comps;
@@ -8967,9 +8968,9 @@ static int hud_x_range(const Nv2aXVsBatch *b, const Vsh *v, float *plo, float *p
     if (!b->nverts || b->nverts > 4096 || !(v->hud_pass || v->hud_kx))
         return 0;
     if (!v->hud_pass) {
-        if (!b->consts)
+        if (!b->consts || (axis && !v->hud_ky))
             return 0;
-        kx = b->consts[v->hud_kx];
+        kx = b->consts[axis ? v->hud_ky : v->hud_kx];
         kw = b->consts[v->hud_kw];
     }
     for (i = 0; i < b->nverts; i++) {
@@ -8991,9 +8992,9 @@ static int hud_x_range(const Nv2aXVsBatch *b, const Vsh *v, float *plo, float *p
             float cw = kw[0] * in[0] + kw[1] * in[1] + kw[2] * in[2] + kw[3];
             if (!(cw > 1e-6f || cw < -1e-6f))
                 continue;
-            x = cx / cw * b->consts[10][0] + b->consts[11][0];
+            x = cx / cw * b->consts[10][axis] + b->consts[11][axis];
         } else {
-            x = in[0];
+            x = in[axis];
         }
         if (x < lo) lo = x;
         if (x > hi) hi = x;
@@ -9001,6 +9002,10 @@ static int hud_x_range(const Nv2aXVsBatch *b, const Vsh *v, float *plo, float *p
     *plo = lo;
     *phi = hi;
     return hi >= lo;
+}
+static int hud_x_range(const Nv2aXVsBatch *b, const Vsh *v, float *plo, float *phi)
+{
+    return hud_axis_range(b, v, 0, plo, phi);
 }
 
 /* a HUD piece, not a full-screen pass (a fade, the fog quad) */
@@ -9021,8 +9026,65 @@ static int s_hud_menu, s_hud_moved;
  * does while loading, "Loading... done"), so its HUD starts over -- not a menu over the first one */
 static int s_hud_new_scene;
 static float s_hud_prev_lo, s_hud_prev_hi, s_hud_prev_side;
+static float s_hud_prev_x0;              /* the view of the piece before (split screen) */
+static int s_hud_prev_letter;            /* the piece before was a letter (under 20 across) */
+static float s_hud_prev_top, s_hud_prev_bot;  /* its rows (equal: not known) */
+static int s_hud_rule;                   /* render log: which rule placed the last piece */
+static float s_hud_box[8][5];            /* split screen: this view's last boxes (pieces over 20 across): lo, hi, side, top, bottom */
+static int s_hud_nbox;
+static uint32_t s_hud_box_gen;
+/* the columns of the 640-wide screen this draw's view covers: the whole screen, or a split-screen player's part
+ * (2026-12-07: four players each get a quarter; the HUD goes to the edges of that quarter, not of the screen) */
+static float s_view_x0 = 0.0f, s_view_x1 = 640.0f;
+/* the point a view's 2D layer is squeezed about: the middle of the view's part of the title-safe area (45 to 595, 7%
+ * in from each side; the four-player crosshairs are centred at 182.5 and 457.5, 2026-12-07 render log). Halo 2 lays out a split-screen player's HUD there and moves that view's 3D aim point there too
+ * (2026-12-07 frame dumps on Origin: four-player HUDs centred 22-24 pixels in from the quarter's middle, the first-person
+ * gun 23 pixels in), so squeezing about it keeps the crosshair on the aim. 320 for the whole screen, as before. */
+static float s_view_mid = 320.0f;
 
+/* the view a draw belongs to: the surface clip, narrowed by an inclusive window clip (split-screen views draw into
+ * their part of the frame that way). Only parts narrower than the screen count; the whole screen otherwise. */
+static void view_columns(const Nv2aSurface *s)
+{
+    float x0 = 0.0f, x1 = 640.0f;
+    if (s && s_cur && s_cur->w == 640 && s->width && s->clip_x + s->width <= 640 && s->width < 600) {
+        x0 = (float)s->clip_x;
+        x1 = (float)(s->clip_x + s->width);
+    }
+    if (s && s_cur && s_cur->w == 640 && s->window_clip_enabled && s->window_clip.axes == 3 && !s->window_clip.exclusive) {
+        uint32_t h = s->window_clip.horizontal[0];
+        float a = (float)(h & 0xFFFu), b = (float)(((h >> 16) & 0xFFFu) + 1);
+        if (b > a + 16.0f && b <= 640.0f && b - a < 600.0f && b - a < x1 - x0) { x0 = a; x1 = b; }
+    }
+    if (x0 != s_view_x0 || x1 != s_view_x1) {
+        static int said;
+        if (said < 8 && (x1 - x0 < 600.0f || s_view_x1 - s_view_x0 < 600.0f)) {
+            said++;
+            fprintf(stderr, "[GPU-D3D11] widescreen: view columns %.0f-%.0f (split screen: the 2D layer squeezes in that part)\n", x0, x1);
+        }
+        s_view_x0 = x0;
+        s_view_x1 = x1;
+        s_view_mid = ((x0 > 45.0f ? x0 : 45.0f) + (x1 < 595.0f ? x1 : 595.0f)) * 0.5f;
+    }
+}
+
+static float hud_anchor_pick(const Nv2aXVsBatch *b, const Vsh *v);
+/* the render log (data\rtlog.trigger) gets every HUD piece's anchor: its view, its extent, the side it went to */
 static float hud_anchor(const Nv2aXVsBatch *b, const Vsh *v)
+{
+    float r;
+    s_hud_rule = 0;
+    r = hud_anchor_pick(b, v);
+    if (rtlog_on()) {
+        float lo = -1.0f, hi = -1.0f, top = -1.0f, bot = -1.0f;
+        hud_x_range(b, v, &lo, &hi);
+        hud_axis_range(b, v, 1, &top, &bot);
+        fprintf(stderr, "[RTLOG] g%u hud view %.0f-%.0f x %.1f-%.1f y %.0f-%.0f side %.0f menu %d moved %d edges %d rule %d aim %.1f\n", s_gen,
+                s_view_x0, s_view_x1, lo, hi, top, bot, r, s_hud_menu, s_hud_moved, s_hud_edges, s_hud_rule, s_view_mid);
+    }
+    return r;
+}
+static float hud_anchor_pick(const Nv2aXVsBatch *b, const Vsh *v)
 {
     float lo, hi, side;
     if (s_hud_gen != s_gen) {           /* a new frame */
@@ -9039,17 +9101,80 @@ static float hud_anchor(const Nv2aXVsBatch *b, const Vsh *v)
         return 1.0f;
     if (!hud_x_range(b, v, &lo, &hi))
         return 1.0f;
-    if (hi - lo > 640.0f * 0.6f) {      /* a wide piece (a bar, a fade, a menu's backdrop): stays centred */
-        if (s_hud_moved)
+    if (s_view_x0 != s_hud_prev_x0 || s_hud_box_gen != s_gen) {  /* another split-screen player's view: a run never carries over */
+        s_hud_prev_x0 = s_view_x0;
+        s_hud_box_gen = s_gen;
+        s_hud_prev_side = 0.0f;
+        s_hud_nbox = 0;
+    }
+    if (hi - lo > (s_view_x1 - s_view_x0) * 0.6f) {   /* a wide piece (a bar, a fade, a menu's backdrop): stays centred */
+        /* a menu over a moved HUD: the rest of the frame stays centred. Not for a split-screen player's own view (its
+         * hit flash fills its quarter after its HUD; the pause menu is drawn over the whole screen) */
+        if (s_hud_moved && s_view_x1 - s_view_x0 >= 600.0f)
             s_hud_menu = 1;
         s_hud_prev_side = 0.0f;
         return 1.0f;
     }
     if (s_hud_menu)
         return 1.0f;
-    if ((lo + hi) * 0.5f < 640.0f / 3.0f)
+    if (s_view_x1 - s_view_x0 < 600.0f) {
+        /* a split-screen player's view (2026-12-07 render log, four players): Halo packs the quarter's top row tight
+         * (the grenade counts run on into the ammo box), so the screen-wide rule below (thirds, and a run of pieces
+         * under 24 apart keeps one side) put the ammo box out to the left edge with the grenades in some views and
+         * not in others. Here: a piece goes to the side of the view's aim point (s_view_mid) it sits on; one centred
+         * on the aim point (the crosshair, any weapon's) stays; a run of letters (pieces under 20 across, under 12
+         * apart) keeps the side its first letter got, and a first letter within 40 of the aim point stays centred
+         * (a message in the middle of the view). */
+        /* (no fabsf: math.h is not included here, and an undeclared fabsf returned garbage -- every letter stayed
+         * centred in auto149) */
+        float mid = (lo + hi) * 0.5f, d = mid - s_view_mid, ad = d < 0.0f ? -d : d;
+        int letter = hi - lo <= 20.0f, k, inbox = -1, rows;
+        float top = 0.0f, bot = 0.0f;
+        rows = hud_axis_range(b, v, 1, &top, &bot);
+        if (letter && rows)             /* a count inside a box drawn before it (the ammo count, a grenade count) */
+            for (k = s_hud_nbox - 1; k >= 0 && k >= s_hud_nbox - 8; k--) {
+                const float *x = s_hud_box[k & 7];
+                if (x[3] < x[4] && lo >= x[0] - 2.0f && hi <= x[1] + 2.0f && top >= x[3] - 2.0f && bot <= x[4] + 2.0f) { inbox = k & 7; break; }
+            }
+        if (letter && s_hud_prev_side > 0.0f && s_hud_prev_letter && lo >= s_hud_prev_lo - 4.0f && lo <= s_hud_prev_hi + 12.0f)
+            side = s_hud_prev_side, s_hud_rule = 11;
+        else if (s_hud_prev_side > 0.0f && lo - s_hud_prev_lo <= 2.0f && s_hud_prev_lo - lo <= 2.0f &&
+                 hi - s_hud_prev_hi <= 2.0f && s_hud_prev_hi - hi <= 2.0f)
+            side = s_hud_prev_side, s_hud_rule = 17;   /* the same piece again (its shadow, 1 pixel off) */
+        else if (inbox >= 0)
+            side = s_hud_box[inbox][2], s_hud_rule = 15;
+        else if (!letter && rows && s_hud_prev_side > 0.0f && s_hud_prev_letter && s_hud_prev_top < s_hud_prev_bot &&
+                 lo >= s_hud_prev_hi - 4.0f && lo <= s_hud_prev_hi + 12.0f &&
+                 (bot < s_hud_prev_bot ? bot : s_hud_prev_bot) - (top > s_hud_prev_top ? top : s_hud_prev_top) >
+                 0.5f * (s_hud_prev_bot - s_hud_prev_top))
+            side = s_hud_prev_side, s_hud_rule = 16;   /* a message's picture right after its text, on its row ("Hold Y to dual-wield") */
+        else if (lo < s_view_mid && hi > s_view_mid && ad <= 3.0f)
+            side = 1.0f, s_hud_rule = 12;
+        else if (letter && ad < 40.0f)
+            side = 1.0f, s_hud_rule = 13;
+        else
+            side = d < 0.0f ? 2.0f : 3.0f, s_hud_rule = 14;
+        if (!letter) {
+            s_hud_box[s_hud_nbox & 7][0] = lo;
+            s_hud_box[s_hud_nbox & 7][1] = hi;
+            s_hud_box[s_hud_nbox & 7][2] = side;
+            s_hud_box[s_hud_nbox & 7][3] = rows ? top : 0.0f;
+            s_hud_box[s_hud_nbox & 7][4] = rows ? bot : 0.0f;
+            s_hud_nbox++;
+        }
+        s_hud_prev_lo = lo;
+        s_hud_prev_hi = hi;
+        s_hud_prev_side = side;
+        s_hud_prev_letter = letter;
+        s_hud_prev_top = rows ? top : 0.0f;
+        s_hud_prev_bot = rows ? bot : 0.0f;
+        if (side != 1.0f)
+            s_hud_moved = 1;
+        return side;
+    }
+    if ((lo + hi) * 0.5f < s_view_x0 + (s_view_x1 - s_view_x0) / 3.0f)          /* thirds of its own view */
         side = 2.0f;
-    else if ((lo + hi) * 0.5f > 640.0f * 2.0f / 3.0f)
+    else if ((lo + hi) * 0.5f > s_view_x0 + (s_view_x1 - s_view_x0) * 2.0f / 3.0f)
         side = 3.0f;
     else
         side = 1.0f;
@@ -9410,7 +9535,7 @@ static Vsh *get_vsh(const Nv2aXVsBatch *b)
             static const char pre[] = "    float4 a = I.i0;\n    float4 b = K[";
             static const char dot[] = ").xxxx;\n";
             const char *p = src;
-            v->hud_kx = v->hud_kw = 0;
+            v->hud_kx = v->hud_kw = v->hud_ky = 0;
             while ((p = strstr(p, pre)) != NULL) {
                 unsigned k = 0;
                 const char *q = p + sizeof pre - 1, *e;
@@ -9420,11 +9545,12 @@ static Vsh *get_vsh(const Nv2aXVsBatch *b)
                     const char *o = strstr(e, dot) + sizeof dot - 1;
                     if (!strncmp(o, "    OP.x = (m).x;", 17)) v->hud_kx = (uint8_t)k;
                     if (!strncmp(o, "    OP.w = (m).w;", 17)) v->hud_kw = (uint8_t)k;
+                    if (!strncmp(o, "    OP.y = (m).y;", 17)) v->hud_ky = (uint8_t)k;
                 }
                 p = q;
             }
             if (!v->hud_kx || !v->hud_kw || !strstr(src, "K[10]") || !strstr(src, "K[11]"))
-                v->hud_kx = v->hud_kw = 0;
+                v->hud_kx = v->hud_kw = v->hud_ky = 0;
         }
         v->hud_pass = strstr(src, "  { /* 0 */\n    float4 a = I.i0;\n    PRECISE float4 m = a;\n    OP.xyzw = (m).xyzw;\n")
                       != NULL;
@@ -9817,6 +9943,12 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
          * passes and writes no depth: the motion tracker pastes its 64x64
          * radar picture that way, and was left at the 4:3 spot (to the left
          * of its frame) before. */
+        float splitinfo[4];
+        view_columns(s);
+        splitinfo[0] = s_view_mid / 320.0f - 1.0f;   /* the point the view's 2D layer squeezes about, its half width (clip space) */
+        splitinfo[1] = (s_view_x1 - s_view_x0) / 640.0f;
+        splitinfo[2] = (s_view_x0 + s_view_x1) / 640.0f - 1.0f;
+        splitinfo[3] = 0.0f;
         wideinfo[0] = s_ui_squeeze;
         wideinfo[1] = s_ui_squeeze < 0.999f && s_cur && s_cur->w == 640 && s_cur->h == 480 &&
                       b->xb.state && (!b->xb.state->depth_test_enable ||
@@ -9829,6 +9961,9 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
             s_hud_new_scene = 1;
         if (wideinfo[1] > 0.5f && wideinfo[2] < 0.5f)
             wideinfo[1] = hud_anchor(b, v);     /* 1 centred, 2 left edge, 3 right edge */
+        else if (wideinfo[1] > 0.5f && rtlog_on())
+            fprintf(stderr, "[RTLOG] g%u hud view %.0f-%.0f wide kind %.0f (squeezed about its own middle)\n", s_gen,
+                    s_view_x0, s_view_x1, wideinfo[2]);
         wideinfo[3] = water_widen(v, b->nindices, (const float (*)[4])b->consts);
         viewinfo[0] = s_cur ? (float)s_cur->pw : 0.0f;
         viewinfo[1] = s_cur ? (float)s_cur->ph : 0.0f;
@@ -9982,7 +10117,8 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
                 && !memcmp(foginfo, s_kshadow.foginfo, sizeof foginfo)
                 && !memcmp(zinfo, s_kshadow.zinfo, sizeof zinfo)
                 && !memcmp(wideinfo, s_kshadow.wideinfo, sizeof wideinfo)
-                && !memcmp(viewinfo, s_kshadow.viewinfo, sizeof viewinfo)) {
+                && !memcmp(viewinfo, s_kshadow.viewinfo, sizeof viewinfo)
+                && !memcmp(splitinfo, s_kshadow.splitinfo, sizeof splitinfo)) {
             s_st.kskip++;
         } else {
             memcpy(k.k, b->consts, sizeof k.k);
@@ -9993,6 +10129,7 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
             memcpy(k.zinfo, zinfo, sizeof zinfo);
             memcpy(k.wideinfo, wideinfo, sizeof wideinfo);
             memcpy(k.viewinfo, viewinfo, sizeof viewinfo);
+            memcpy(k.splitinfo, splitinfo, sizeof splitinfo);
             if (!s_kvalid || memcmp(&k, &s_kshadow, sizeof k)) {
                 D3D11_MAPPED_SUBRESOURCE m;
                 if (gpu_call_failed(ID3D11DeviceContext_Map(s_ctx, (ID3D11Resource *)s_kcb, 0,

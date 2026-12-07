@@ -179,10 +179,14 @@ static void put_src(Buf *b, const char *var, const uint32_t *ins, int which,
  * squeezed about the screen centre whatever its depth test; 3, a box drawn
  * around a point of the 3D view from stretched line pieces, is left as
  * drawn (squeezed, each piece would shrink about its own centre and the box
- * would open at the corners). */
+ * would open at the corners).
+ * Split screen (2026-12-07, the user: "fit the hud to each window edges and when a player gets hit, the flash is only
+ * on the 4:3 section"): all of this is about the view's own middle and width (splitinfo.x, .y: a split-screen
+ * player's part of the screen; 0 and 1 for the whole screen), so each player's HUD is squeezed into the 4:3 middle
+ * of their own part (or out to its edges), and a triangle across a whole part (the hit flash) is left as it is. */
 const char gpu_vsh_gs_hlsl[] =
     "cbuffer V : register(b1) { float4 K[192]; float4 vsinfo; float4 foginfo; float4 zinfo;\n"
-    "  float4 wideinfo; float4 viewinfo; };\n"
+    "  float4 wideinfo; float4 viewinfo; float4 splitinfo; };\n"
     GPU_VSH_OUT
     "[maxvertexcount(3)]\n"
     "void gs_main(triangle VSOut v[3], inout TriangleStream<VSOut> s) {\n"
@@ -190,16 +194,19 @@ const char gpu_vsh_gs_hlsl[] =
     "    if (any(!isfinite(v[i].p)) || any(!isfinite(v[i].clip))) return;\n"
     "  float w0 = v[0].p.w;\n"
     "  if (wideinfo.x < 0.999 && wideinfo.z > 1.5 && wideinfo.z < 2.5) {\n"
-    "    [unroll] for (int j = 0; j < 3; j++) v[j].p.x *= wideinfo.x;\n"
+    "    [unroll] for (int j = 0; j < 3; j++) v[j].p.x = splitinfo.x * v[j].p.w + (v[j].p.x - splitinfo.x * v[j].p.w) * wideinfo.x;\n"
     "  } else if (wideinfo.x < 0.999 && wideinfo.z < 2.5 && wideinfo.y > 0.5 && w0 > 0.0 &&\n"
     "      abs(v[1].p.w - w0) <= 1e-4 * w0 && abs(v[2].p.w - w0) <= 1e-4 * w0) {\n"
     "    float lo = min(v[0].p.x, min(v[1].p.x, v[2].p.x)) / w0;\n"
     "    float hi = max(v[0].p.x, max(v[1].p.x, v[2].p.x)) / w0;\n"
-    "    if (hi - lo < 1.9) {\n"
-    "      float c = wideinfo.z > 0.5 ? (lo + hi) * 0.5 * w0 : 0.0;\n"
+    "    if (hi - lo < 1.9 * splitinfo.y) {\n"
+    "      float c = wideinfo.z > 0.5 ? (lo + hi) * 0.5 * w0 : splitinfo.x * w0;\n"
     /* HUD at the screen's edges (d3d11_backend.c hud_anchor): 2 out to the left edge, 3 to the right */
     "      float e = wideinfo.y > 2.5 ? 1.0 : (wideinfo.y > 1.5 ? -1.0 : 0.0);\n"
-    "      [unroll] for (int j = 0; j < 3; j++) v[j].p.x = c + (v[j].p.x - c) * wideinfo.x + e * (1.0 - wideinfo.x) * w0;\n"
+    "      float a = e * (1.0 - wideinfo.x) * splitinfo.y * w0;\n"
+    /* split screen: an edge piece is squeezed about its own view's left or right edge (whole screen: the same as above) */
+    "      if (e != 0.0 && wideinfo.z < 0.5) { c = (splitinfo.z + e * splitinfo.y) * w0; a = 0.0; }\n"
+    "      [unroll] for (int j = 0; j < 3; j++) v[j].p.x = c + (v[j].p.x - c) * wideinfo.x + a;\n"
     "    }\n"
     "  }\n"
     /* w-buffer: the triangle as the NV2A sets it up -- its corners where the
