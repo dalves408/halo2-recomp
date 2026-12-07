@@ -181,10 +181,12 @@ patch(p, call, call + "    h2_interp_world_updated();   /* interpolation (hand h
 #     second copy from its second argument). The hook at its entry blends that camera for a
 #     cutscene (src/h2_interp.c).
 p13 = find("void sub_0002B9F0(void)\n")
-patch(p13, "loc_0002B9F0: ;\n", "loc_0002B9F0: ;\n    h2_interp_view_render(eax, MEM32(esp + 8));   /* interpolation (hand hook) */\n",
-      "h2_interp_view_render(eax, MEM32(esp + 8));")
-patch(p13, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_interp_view_render(uint32_t camera, uint32_t camera2);\n",
-      "void h2_interp_view_render(uint32_t camera, uint32_t camera2);")
+#     Its sixth argument (esp + 0x18 at entry) is the view's frustum bounds, 4 floats (x lo, hi, y lo, hi; NULL: -1..1,
+#     sub_0002FB50); a split-screen quarter's are centred there (2026-12-07).
+patch(p13, "loc_0002B9F0: ;\n", "loc_0002B9F0: ;\n    h2_interp_view_render(eax, MEM32(esp + 8), MEM32(esp + 0x18));   /* interpolation, split-screen bounds (hand hook) */\n",
+      "h2_interp_view_render(eax, MEM32(esp + 8), MEM32(esp + 0x18));")
+patch(p13, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_interp_view_render(uint32_t camera, uint32_t camera2, uint32_t bounds);\n",
+      "void h2_interp_view_render(uint32_t camera, uint32_t camera2, uint32_t bounds);")
 
 # 14. Centred crosshair (src/h2_interp.c): sub_00174BF0 finishes a director camera (esi) and turns it up from
 #     the aim by atan(tan(v/2) k), k at +0x40/+0x44. The hook at its entry can set k to 0.
@@ -811,3 +813,23 @@ patch(p34, "loc_00211C1E: ;\n    goto loc_00211C30;",
       "h2_coop_hs_call(_hs_fn")
 patch(p34, "#include <math.h>\n", "#include <math.h>\nvoid h2_coop_hs_call(uint32_t fn, uint32_t thread, uint32_t sleep_after);\n",
       "void h2_coop_hs_call(uint32_t fn")
+
+# 50. Bots in the background (src/h2_interp.c, g_h2_bots_hidden; 2026-12-07, the user: "have a user play fullscreen
+#     deathmatch and the bots being integrated into the game"). When player 1 is a person and every other local player
+#     is a bot (set by the dev build's bot code; never in other builds): sub_00229EF0 tells every window it sets up
+#     (sub_00229A90) and its window loop (sub_0002B5B0, which keeps the count at 0x4C686C for the split-screen border
+#     lines, sub_00141115, and the HUD) that there is one view, so player 1 is full screen; the bots' windows are still
+#     set up (their cameras stay live for the bots) but the loop does not draw them.
+p50 = find("void sub_00229EF0(void)")
+patch(p50, 'loc_00229FF2: ;\n    edx = MEM32(esp + 0x10);\n    PUSH32(esp, eax);\n    PUSH32(esp, edx);\n    PUSH32(esp, ebp);\n',
+      'loc_00229FF2: ;\n    edx = MEM32(esp + 0x10);\n    PUSH32(esp, eax);\n    PUSH32(esp, edx);\n    PUSH32(esp, h2_split_layout_count(edi, ebp));   /* hand hook: patch 50, a human alone on screen with bots */\n',
+      "h2_split_layout_count(edi, ebp)")
+patch(p50, '    PUSH32(esp, ebp);\n    eax = edx;\n    fp_pop(); /* fstp st(0) */\n',
+      '    PUSH32(esp, h2_split_layout_count(0, ebp));   /* hand hook: patch 50, the border lines and HUD read this count */\n    eax = edx;\n    fp_pop(); /* fstp st(0) */\n',
+      "h2_split_layout_count(0, ebp)")
+patch(p50, "#include <math.h>\n", "#include <math.h>\n\nuint32_t h2_split_layout_count(uint32_t window, uint32_t count);\n", 'uint32_t h2_split_layout_count(uint32_t window, uint32_t count);')
+p50 = find("void sub_0002B5B0(void)")
+patch(p50, 'loc_0002B670: ;\n',
+      "loc_0002B670: ;\n    if (h2_split_skip_window(esi)) goto loc_0002B6C9;   /* hand hook: patch 50, bots' views not drawn */\n",
+      "h2_split_skip_window(esi)")
+patch(p50, "#include <math.h>\n", "#include <math.h>\n\nint h2_split_skip_window(uint32_t window);\n", 'int h2_split_skip_window(uint32_t window);')

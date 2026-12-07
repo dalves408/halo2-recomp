@@ -8917,16 +8917,15 @@ static float water_widen(const Vsh *v, uint32_t nindices, const float (*k)[4])
     return f > 1.0001f ? f : 0.0f;
 }
 
-/* HUD at the screen's edges (settings.c hud_edges, GitHub issue #11). In widescreen the 2D layer is squeezed into
- * the middle 4:3 (vsh_hlsl.c's geometry shader). With the setting on, during play, a HUD draw whose program takes
+/* HUD at the screen's edges (GitHub issue #11; a setting in 1.1.8, always on in widescreen since 2026-12-07). In
+ * widescreen the 2D layer is squeezed into the middle 4:3 (vsh_hlsl.c's geometry shader). During play, a HUD draw whose program takes
  * its screen position straight from input 0 (Halo 2's HUD pieces and text) is placed by the draw as a whole: from
  * its vertices' x range on the game's 640-wide screen, a piece in the left third keeps its squeezed shape but moves
  * out to the screen's left edge, one in the right third to the right edge, the rest stay centred. A whole draw moves
  * together, so a panel and a line of text never come apart. Menus, the pause menu and cutscenes are not play
  * (hud_in_play below), so they keep the centred layout; markers, zoom overlays and the objective box keep
  * their own handling (WIDE_*). The side rides in wideinfo.y: 1 centred, 2 left, 3 right. */
-static volatile LONG s_hud_edges, s_motion_blur;
-void halo2_gpu_set_hud_edges(int on) { InterlockedExchange(&s_hud_edges, on != 0); }
+static volatile LONG s_motion_blur;
 void halo2_gpu_set_motion_blur(int on) { InterlockedExchange(&s_motion_blur, on != 0); }
 /* nearer than this many world units stays sharp (h2_interp.c blur_near_update: the vehicle in third person) */
 static volatile float s_blur_near = 0.25f;
@@ -9036,6 +9035,27 @@ static uint32_t s_hud_box_gen;
 /* the columns of the 640-wide screen this draw's view covers: the whole screen, or a split-screen player's part
  * (2026-12-07: four players each get a quarter; the HUD goes to the edges of that quarter, not of the screen) */
 static float s_view_x0 = 0.0f, s_view_x1 = 640.0f;
+static float s_view_y0 = 0.0f, s_view_y1 = 480.0f;   /* and its rows of the 480 (2026-12-07: HUD to the top and bottom too) */
+/* a four-player quarter: h2_interp.c (quarter_window_centre) moves its window, which the HUD is laid out in, to the
+ * quarter's middle: 268 x 200 in 320 x 240, so 26 in at the sides and 20 at the top and bottom */
+static int view_is_quarter(void)
+{
+    return s_view_x1 - s_view_x0 == 320.0f && s_view_y1 - s_view_y0 == 240.0f;
+}
+/* how far in from each edge of the view (left, right, top, bottom; of 640 / 480) Halo lays the HUD out: its window.
+ * The safe area (48, 36: 7.5%) on a side that is the screen's edge, 4 at a divider; a quarter's centred window */
+static void view_insets(float in[4])
+{
+    if (view_is_quarter()) {
+        in[0] = in[1] = 26.0f;
+        in[2] = in[3] = 20.0f;
+        return;
+    }
+    in[0] = s_view_x0 <= 0.5f ? 48.0f : 4.0f;
+    in[1] = s_view_x1 >= 639.5f ? 48.0f : 4.0f;
+    in[2] = s_view_y0 <= 0.5f ? 36.0f : 4.0f;
+    in[3] = s_view_y1 >= 479.5f ? 36.0f : 4.0f;
+}
 /* the point a view's 2D layer is squeezed about: the middle of the view's part of the title-safe area (45 to 595, 7%
  * in from each side; the four-player crosshairs are centred at 182.5 and 457.5, 2026-12-07 render log). Halo 2 lays out a split-screen player's HUD there and moves that view's 3D aim point there too
  * (2026-12-07 frame dumps on Origin: four-player HUDs centred 22-24 pixels in from the quarter's middle, the first-person
@@ -9056,6 +9076,27 @@ static void view_columns(const Nv2aSurface *s)
         float a = (float)(h & 0xFFFu), b = (float)(((h >> 16) & 0xFFFu) + 1);
         if (b > a + 16.0f && b <= 640.0f && b - a < 600.0f && b - a < x1 - x0) { x0 = a; x1 = b; }
     }
+    {
+        float y0 = 0.0f, y1 = 480.0f;
+        if (s && s_cur && s_cur->h == 480 && s->height && s->clip_y + s->height <= 480 && s->height < 450) {
+            y0 = (float)s->clip_y;
+            y1 = (float)(s->clip_y + s->height);
+        }
+        if (s && s_cur && s_cur->h == 480 && s->window_clip_enabled && s->window_clip.axes == 3 && !s->window_clip.exclusive) {
+            uint32_t h = s->window_clip.vertical[0];
+            float a = (float)(h & 0xFFFu), b = (float)(((h >> 16) & 0xFFFu) + 1);
+            if (b > a + 16.0f && b <= 480.0f && b - a < 450.0f && b - a < y1 - y0) { y0 = a; y1 = b; }
+        }
+        if (y0 != s_view_y0 || y1 != s_view_y1) {
+            static int said_y;
+            if (said_y < 8) {
+                said_y++;
+                fprintf(stderr, "[GPU-D3D11] widescreen: view rows %.0f-%.0f (the HUD goes to their top and bottom)\n", y0, y1);
+            }
+            s_view_y0 = y0;
+            s_view_y1 = y1;
+        }
+    }
     if (x0 != s_view_x0 || x1 != s_view_x1) {
         static int said;
         if (said < 8 && (x1 - x0 < 600.0f || s_view_x1 - s_view_x0 < 600.0f)) {
@@ -9066,6 +9107,8 @@ static void view_columns(const Nv2aSurface *s)
         s_view_x1 = x1;
         s_view_mid = ((x0 > 45.0f ? x0 : 45.0f) + (x1 < 595.0f ? x1 : 595.0f)) * 0.5f;
     }
+    if (view_is_quarter())
+        s_view_mid = (s_view_x0 + s_view_x1) * 0.5f;   /* h2_interp.c centres a quarter's window */
 }
 
 static float hud_anchor_pick(const Nv2aXVsBatch *b, const Vsh *v);
@@ -9079,8 +9122,8 @@ static float hud_anchor(const Nv2aXVsBatch *b, const Vsh *v)
         float lo = -1.0f, hi = -1.0f, top = -1.0f, bot = -1.0f;
         hud_x_range(b, v, &lo, &hi);
         hud_axis_range(b, v, 1, &top, &bot);
-        fprintf(stderr, "[RTLOG] g%u hud view %.0f-%.0f x %.1f-%.1f y %.0f-%.0f side %.0f menu %d moved %d edges %d rule %d aim %.1f\n", s_gen,
-                s_view_x0, s_view_x1, lo, hi, top, bot, r, s_hud_menu, s_hud_moved, s_hud_edges, s_hud_rule, s_view_mid);
+        fprintf(stderr, "[RTLOG] g%u hud view %.0f-%.0f x %.1f-%.1f y %.0f-%.0f side %.0f menu %d moved %d rule %d aim %.1f\n", s_gen,
+                s_view_x0, s_view_x1, lo, hi, top, bot, r, s_hud_menu, s_hud_moved, s_hud_rule, s_view_mid);
     }
     return r;
 }
@@ -9097,7 +9140,10 @@ static float hud_anchor_pick(const Nv2aXVsBatch *b, const Vsh *v)
         s_hud_menu = s_hud_moved = 0;
         s_hud_prev_side = 0.0f;
     }
-    if (!s_hud_edges || !hud_in_play())
+    /* always, in widescreen (the user, 2026-12-07: "dont make it a setting. if its wide screen then it will be on the
+     * edges"; the "HUD at screen edges" option of 1.1.8 is gone): the whole screen's HUD and each split-screen
+     * player's, to their own edges */
+    if (!hud_in_play())
         return 1.0f;
     if (!hud_x_range(b, v, &lo, &hi))
         return 1.0f;
@@ -9943,8 +9989,11 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
          * passes and writes no depth: the motion tracker pastes its 64x64
          * radar picture that way, and was left at the 4:3 spot (to the left
          * of its frame) before. */
-        float splitinfo[4];
+        float splitinfo[4], splitinfo2[4], splitinfo3[4];
         view_columns(s);
+        splitinfo2[0] = 1.0f - (s_view_y0 + s_view_y1) / 480.0f;   /* the view's middle row (clip y, up) */
+        splitinfo2[1] = splitinfo2[2] = splitinfo2[3] = 0.0f;
+        view_insets(splitinfo3);   /* where Halo lays the HUD out in the view (vsh_hlsl.c moves it to the edges) */
         splitinfo[0] = s_view_mid / 320.0f - 1.0f;   /* the point the view's 2D layer squeezes about, its half width (clip space) */
         splitinfo[1] = (s_view_x1 - s_view_x0) / 640.0f;
         splitinfo[2] = (s_view_x0 + s_view_x1) / 640.0f - 1.0f;
@@ -10118,7 +10167,9 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
                 && !memcmp(zinfo, s_kshadow.zinfo, sizeof zinfo)
                 && !memcmp(wideinfo, s_kshadow.wideinfo, sizeof wideinfo)
                 && !memcmp(viewinfo, s_kshadow.viewinfo, sizeof viewinfo)
-                && !memcmp(splitinfo, s_kshadow.splitinfo, sizeof splitinfo)) {
+                && !memcmp(splitinfo, s_kshadow.splitinfo, sizeof splitinfo)
+                && !memcmp(splitinfo2, s_kshadow.splitinfo2, sizeof splitinfo2)
+                && !memcmp(splitinfo3, s_kshadow.splitinfo3, sizeof splitinfo3)) {
             s_st.kskip++;
         } else {
             memcpy(k.k, b->consts, sizeof k.k);
@@ -10130,6 +10181,8 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
             memcpy(k.wideinfo, wideinfo, sizeof wideinfo);
             memcpy(k.viewinfo, viewinfo, sizeof viewinfo);
             memcpy(k.splitinfo, splitinfo, sizeof splitinfo);
+            memcpy(k.splitinfo2, splitinfo2, sizeof splitinfo2);
+            memcpy(k.splitinfo3, splitinfo3, sizeof splitinfo3);
             if (!s_kvalid || memcmp(&k, &s_kshadow, sizeof k)) {
                 D3D11_MAPPED_SUBRESOURCE m;
                 if (gpu_call_failed(ID3D11DeviceContext_Map(s_ctx, (ID3D11Resource *)s_kcb, 0,

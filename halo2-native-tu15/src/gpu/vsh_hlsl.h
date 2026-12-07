@@ -20,6 +20,8 @@ typedef struct {
     float splitinfo[4]; /* widescreen, clip space (read by the geometry shader only): the point this view's 2D layer is
                          * squeezed about, the view's half width, the view's middle, -. 0, 1, 0 for the whole screen;
                          * a split-screen player's part otherwise (d3d11_backend.c view_columns) */
+    float splitinfo2[4]; /* the view's middle row (clip y, up), -, -, - */
+    float splitinfo3[4]; /* where Halo lays the HUD out in the view: in from its left, right (of 640), top, bottom (of 480) */
 } GpuVshConsts;
 
 /* gpu_vsh_hlsl flags. */

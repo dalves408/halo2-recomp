@@ -7,7 +7,12 @@
  * gamepad layer and takes a port no XInput pad is using. Rumble works on both:
  * XInputSetState for XInput pads, SDL_RumbleGamepad for the others.
  *
- * Port rule: the connected XInput pads take ports 0, 1, ... in XInput slot
+ * 2026-12-07 (the user: "i wanted all pads to use sdl3"): every pad, Xbox ones
+ * too, now comes from SDL3. XInput stops at 4 pads and six-player split screen
+ * (issue #8) needs more. RECOMP_PADS_XINPUT=1 brings back the old split (Xbox
+ * pads on XInput) in case a pad misbehaves under SDL.
+ *
+ * Port rule (RECOMP_PADS_XINPUT=1 only): the connected XInput pads take ports 0, 1, ... in XInput slot
  * order, with no gaps; an SDL pad holds a port no XInput pad is using. An
  * XInput pad that appears takes its port back and the SDL pad moves to a free
  * one.
@@ -43,11 +48,28 @@ static BOOL g_controller_connected[XBOX_MAX_CONTROLLERS];
 static volatile LONG g_xslot[XBOX_MAX_CONTROLLERS] = { 0, 1, 2, 3 };
 static volatile ULONGLONG g_xscan;
 
+/* 0: every pad through SDL3 (the default since 2026-12-07); 1: Xbox pads on XInput as before */
+static int xinput_on(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("RECOMP_PADS_XINPUT");
+        v = (e && atoi(e) == 1) ? 1 : 0;
+        fprintf(stderr, "[PAD] %s\n", v ? "RECOMP_PADS_XINPUT=1: Xbox pads on XInput, other pads on SDL3"
+                                          : "every pad through SDL3 (Xbox, PlayStation, Switch, generic)");
+    }
+    return v;
+}
+
 static void xi_map(int force)
 {
     ULONGLONG now = GetTickCount64();
     LONG slot[XBOX_MAX_CONTROLLERS];
     int port = 0, s;
+    if (!xinput_on()) {
+        for (s = 0; s < XBOX_MAX_CONTROLLERS; s++) g_xslot[s] = -1;
+        return;
+    }
     if (!force && g_xscan && now - g_xscan < 1000)
         return;
     g_xscan = now ? now : 1;
@@ -88,6 +110,8 @@ static DWORD xi_set(DWORD port, XINPUT_VIBRATION *v)
  * appear in both, so those stay with XInput. */
 static int sdlpad_wanted_pad(SDL_Gamepad *pad)
 {
+    if (!xinput_on())
+        return 1;                  /* SDL3 takes every pad */
     switch (SDL_GetGamepadType(pad)) {
     case SDL_GAMEPAD_TYPE_XBOX360:
     case SDL_GAMEPAD_TYPE_XBOXONE:
@@ -124,6 +148,8 @@ static void keyboard_merge(XBOX_INPUT_STATE *pState)
 
 static void set_sdl_hints(void)
 {
+    if (!xinput_on())
+        return;                    /* all pads on SDL3: its own Xbox drivers stay on */
     /* Xbox pads belong to XInput here. SDL's own Xbox drivers would open them
      * exclusively and the same pad would show up twice. */
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_XBOX, "0");
@@ -192,7 +218,7 @@ static void ensure_init(void)
             if (nxi)
                 fprintf(stderr, "[PAD] XInput: %d Xbox pad(s) connected\n", nxi);
             if (!sdlpad_any_open())
-                fprintf(stderr, "[PAD] SDL started; no non-Xbox gamepad found yet (one plugged in later is picked up)\n");
+                fprintf(stderr, "[PAD] SDL started; no SDL gamepad found yet (one plugged in later is picked up)\n");
         }
         InterlockedExchange(&g_state, 2);
         return;

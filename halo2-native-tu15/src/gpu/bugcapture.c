@@ -296,8 +296,8 @@ static void write_info(const char *when)
                    " aa %d, widescreen %d, hires_textures %d, language %d\r\n",
                 s->resolution_scale, s->fullscreen, s->vsync, s->frame_rate, s->smooth_motion, s->fov,
                 s->anisotropy, s->aa, s->widescreen, s->hires_textures, s->language);
-        fprintf(f, "          center_crosshair %d, hud_edges %d, motion_blur %d, mouse_aim %d (sens %d, invert %d),"
-                   " xlinkkai %d, syslink_consoles %d\r\n", s->center_crosshair, s->hud_edges, s->motion_blur,
+        fprintf(f, "          center_crosshair %d, motion_blur %d, mouse_aim %d (sens %d, invert %d),"
+                   " xlinkkai %d, syslink_consoles %d\r\n", s->center_crosshair, s->motion_blur,
                 s->mouse_aim, s->mouse_sens, s->mouse_invert, s->xlinkkai, s->syslink_consoles);
         fprintf(f, "state: %s, %s, hi-res pack %s\r\n", halo2_in_play() ? "in play" : "not in play (menu, cutscene, pause)",
                 h2_mouse_live_rules() ? "Xbox Live rules (Live or an XLink Kai game)" : "no Xbox Live rules",

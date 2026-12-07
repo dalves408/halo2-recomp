@@ -80,7 +80,6 @@ void halo2_settings_defaults(Halo2Settings *s)
     s->center_crosshair = 0;   /* the game's own */
     s->language = H2_LANG_EN;
     s->xlinkkai = 1;           /* used only while XLink Kai runs on this PC */
-    s->hud_edges = 0;          /* the HUD in the middle 4:3, as before */
     s->motion_blur = 0;
 }
 
@@ -89,14 +88,12 @@ static int clamp_fov(int v) { return v < 60 ? 60 : (v > 120 ? 120 : v); }
 
 /* h2_interp.c: the field of view and the centred crosshair, read every frame */
 extern int g_h2_fov, g_h2_center_crosshair;
-/* gpu/d3d11_backend.c: HUD at the screen's edges, motion blur (read every frame) */
-extern void halo2_gpu_set_hud_edges(int on);
+/* gpu/d3d11_backend.c: motion blur (read every frame) */
 extern void halo2_gpu_set_motion_blur(int on);
 static void view_settings(const Halo2Settings *s)
 {
     g_h2_fov = clamp_fov(s->fov);
     g_h2_center_crosshair = s->center_crosshair ? 1 : 0;
-    halo2_gpu_set_hud_edges(s->hud_edges);
     halo2_gpu_set_motion_blur(s->motion_blur);
 }
 
@@ -175,7 +172,6 @@ int halo2_settings_load(Halo2Settings *s)
     s->xlinkkai = (int)GetPrivateProfileIntA("network", "xlinkkai", 1, path) != 0;
     s->fov = clamp_fov(cfg_get("fov", 70, path));
     s->center_crosshair = cfg_get("center_crosshair", 0, path) != 0;
-    s->hud_edges = cfg_get("hud_edges", 0, path) != 0;
     s->motion_blur = cfg_get("motion_blur", 0, path) != 0;
     s->language = h2_lang_load(path);
     return 1;
@@ -216,7 +212,6 @@ int halo2_settings_save(const Halo2Settings *s)
     cfg_put("smooth_motion", s->smooth_motion ? 1 : 0, path);
     cfg_put("fov", clamp_fov(s->fov), path);
     cfg_put("center_crosshair", s->center_crosshair ? 1 : 0, path);
-    cfg_put("hud_edges", s->hud_edges ? 1 : 0, path);
     cfg_put("motion_blur", s->motion_blur ? 1 : 0, path);
     h2_lang_save(path, s->language);
     cfg_put_in("network", "syslink_consoles", s->syslink_consoles ? 1 : 0, path);
@@ -430,12 +425,12 @@ void halo2_settings_boot(void)
     fprintf(stderr,
             "[SETTINGS] display scale=%s fullscreen=%d vsync=%d aniso=%d aa=%s hires_textures=%d"
             " frame_rate=%s smooth_motion=%d fov=%d center_crosshair=%d; mouse aim=%d sens=%d%% invert=%d; system link %s"
-            " xlinkkai=%d hud_edges=%d motion_blur=%d\n",
+            " xlinkkai=%d motion_blur=%d\n",
             halo2_scale_name(s_cur.resolution_scale), s_cur.fullscreen, s_cur.vsync,
             s_cur.anisotropy, s_cur.aa ? "smaa" : "off", s_cur.hires_textures,
             s_cur.frame_rate == 1 ? "60" : s_cur.frame_rate == 2 ? "30" : "auto", s_cur.smooth_motion,
             s_cur.fov, s_cur.center_crosshair, s_cur.mouse_aim, s_cur.mouse_sens, s_cur.mouse_invert,
-            s_cur.syslink_consoles ? "consoles" : "recomp", s_cur.xlinkkai, s_cur.hud_edges, s_cur.motion_blur);
+            s_cur.syslink_consoles ? "consoles" : "recomp", s_cur.xlinkkai, s_cur.motion_blur);
 }
 
 const Halo2Settings *halo2_settings_get(void)
@@ -515,7 +510,6 @@ int halo2_settings_apply(const Halo2Settings *s, int save)
     t.center_crosshair = t.center_crosshair ? 1 : 0;
     if (t.language < 0 || t.language >= H2_LANG_COUNT) t.language = H2_LANG_EN;
     t.xlinkkai = t.xlinkkai ? 1 : 0;
-    t.hud_edges = t.hud_edges ? 1 : 0;
     t.motion_blur = t.motion_blur ? 1 : 0;
     pending_init();
     EnterCriticalSection(&s_pending_lock);

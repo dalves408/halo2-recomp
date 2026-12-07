@@ -2033,6 +2033,40 @@ static int s_dbg_centre = -1;            /* data/view.txt, read in view_adjust *
  * (+0x38) it works out the vertical one v (+0x4C) and turns the forward vector by atan(tan(v/2) k) for k at +0x40
  * and +0x44, copied each frame from the director (+0x124, +0x128; 0 and 0.165 in play). That turn is the view's
  * tilt above the aim. With a centred crosshair both are 0, so the camera looks where the player aims. */
+/* A split-screen player's quarter (the user, 2026-12-07: "in 4 player splitscreen mode, have all players with centered
+ * crosshairs"). The camera keeps two rectangles as shorts (top, left, bottom, right): its viewport at +0x30 and the
+ * window inside it at +0x38 that the game centres the 3D view, the reticle and the HUD on. In a quarter that window is
+ * the TV safe area: 48 / 36 in from the screen's edges, 4 from the dividers (top-left player: 36,48 - 236,316 of
+ * 0,0 - 240,320; Origin, auto159), so the crosshair sat off toward the middle of the screen. The window is moved to
+ * the middle of the quarter at the same size (the view's zoom stays), so the view, the reticle and the HUD are
+ * centred on the quarter; the tilt (h2_view_camera_finish) goes to 0 there too. */
+static int quarter_viewport(const uint8_t *cam)
+{
+    const int16_t *v = (const int16_t *)(cam + 0x30);
+    return v[3] - v[1] == 320 && v[2] - v[0] == 240;
+}
+static void quarter_window_centre(uint32_t camera)
+{
+    uint8_t *cam;
+    int16_t *v, *w;
+    int ww, wh;
+    if (camera < 0x10000u || camera >= GUEST_HIGH_END)
+        return;
+    cam = (uint8_t *)guest_floats(camera);
+    if (!quarter_viewport(cam))
+        return;
+    v = (int16_t *)(cam + 0x30);
+    w = (int16_t *)(cam + 0x38);
+    ww = w[3] - w[1];
+    wh = w[2] - w[0];
+    if (ww <= 0 || ww > 320 || wh <= 0 || wh > 240)
+        return;
+    w[1] = (int16_t)(v[1] + (320 - ww) / 2);
+    w[3] = (int16_t)(w[1] + ww);
+    w[0] = (int16_t)(v[0] + (240 - wh) / 2);
+    w[2] = (int16_t)(w[0] + wh);
+}
+
 void h2_view_camera_finish(uint32_t camera)
 {
     int centre = g_h2_center_crosshair;
@@ -2040,6 +2074,13 @@ void h2_view_camera_finish(uint32_t camera)
     if (camera < 0x10000u || camera >= GUEST_HIGH_END)
         return;
     c = guest_floats(camera);
+    {   /* director i's camera (0x4F64A4 + i * 0x358, camera at +0xB8): a quarter view (its observer camera 0x48BA34 +
+         * i * 0x118) is always centred */
+        uint32_t off = camera - (0x4F64A4u + 0xB8u);
+        if (camera >= 0x4F64A4u + 0xB8u && off % 0x358u == 0 && off / 0x358u < 4 &&
+            quarter_viewport((const uint8_t *)guest_floats(0x48BA34u + (off / 0x358u) * 0x118u)))
+            centre = 1;
+    }
 #ifdef RECOMP_DEBUG_TOOLS
     if (s_dbg_centre >= 0) centre = s_dbg_centre;
     {
@@ -2147,9 +2188,65 @@ static int vehicle_camera_even(uint32_t va)
     return 2;
 }
 
-void h2_interp_view_render(uint32_t camera, uint32_t camera2)
+/* ---- bots in the background (patch 50; 2026-12-07, the user: "have a user play fullscreen deathmatch and the bots
+ * being integrated into the game"): when player 1 is a person and every other local player is a bot, the dev build's
+ * bot code (h2_bot.c) sets g_h2_bots_hidden each game tick; 0 otherwise and in builds without bots. Then:
+ *   - sub_00229EF0 sets up one window per local player (0x48BA28, 0x118 apart), each told how many there are (its
+ *     layout), and hands the window loop that count (stored at 0x4C686C, which sub_00229EF0's border lines,
+ *     sub_00141115, and the HUD read): all of them are told 1, so every window is full screen and no lines are drawn;
+ *   - the bots' windows are still set up, so their cameras (position, facing: what a bot reads) stay live, but
+ *     sub_0002B5B0's window loop does not draw them. */
+volatile int g_h2_bots_hidden;
+
+uint32_t h2_split_layout_count(uint32_t window, uint32_t count)
+{
+    (void)window;
+    return count > 1 && g_h2_bots_hidden ? 1u : count;
+}
+
+int h2_split_skip_window(uint32_t window)
+{
+    uint32_t g = MEM32(0x4F54F0), idx, cnt;
+    if (!g_h2_bots_hidden || !g || window < 0x48BA28u || (window - 0x48BA28u) % 0x118u)
+        return 0;
+    idx = (window - 0x48BA28u) / 0x118u;
+    cnt = MEM16(g + 8);
+    if (cnt > 4) cnt = 4;
+    return idx >= 1 && idx < cnt && MEM32(window) == 0;
+}
+
+/* The view's frustum bounds (sub_0002B9F0's sixth argument, read by sub_0002FB50: x lo, x hi, y lo, y hi; -1..1 when
+ * there are none): in a quarter the game shifts them like its window, so the view's middle (and the reticle drawn on the
+ * aim) sat off the quarter's middle. They keep their size and are centred. Logged the first few times. */
+static void quarter_bounds_centre(uint32_t camera, uint32_t bounds)
+{
+    float *b, hx, hy;
+    static int said;
+    if (camera < 0x10000u || camera >= GUEST_HIGH_END || bounds < 0x10000u || bounds >= GUEST_HIGH_END)
+        return;
+    if (!quarter_viewport((const uint8_t *)guest_floats(camera)))
+        return;
+    b = guest_floats(bounds);
+    if (!(b[1] > b[0]) || !(b[3] > b[2]) || !isfinite(b[0]) || !isfinite(b[3]))
+        return;
+    if (said < 8) {
+        const int16_t *v = (const int16_t *)((const uint8_t *)guest_floats(camera) + 0x30);
+        said++;
+        fprintf(stderr, "[VIEW] quarter %d,%d: frustum bounds x %.4f %.4f y %.4f %.4f, centred\n", v[1], v[0], b[0], b[1], b[2], b[3]);
+    }
+    hx = (b[1] - b[0]) * 0.5f;
+    hy = (b[3] - b[2]) * 0.5f;
+    b[0] = -hx; b[1] = hx;
+    b[2] = -hy; b[3] = hy;
+}
+
+void h2_interp_view_render(uint32_t camera, uint32_t camera2, uint32_t bounds)
 {
     int seated = 0;
+    quarter_bounds_centre(camera, bounds);
+    quarter_window_centre(camera);  /* split screen: the crosshair in the middle of each quarter */
+    if (camera2 && camera2 != camera)
+        quarter_window_centre(camera2);
     view_adjust(camera, camera2);   /* field of view (settings) */
     if (camera >= 0x10000u && camera < GUEST_HIGH_END)
         seated = blur_near_update(guest_floats(camera));

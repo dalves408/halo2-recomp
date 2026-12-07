@@ -87,7 +87,6 @@ static int *field(struct Halo2Settings *s, int id)
     case SU_MOTION_BLUR: return &s->motion_blur;
     case SU_FOV: return &s->fov;
     case SU_CROSSHAIR: return &s->center_crosshair;
-    case SU_HUD_EDGES: return &s->hud_edges;
     case SU_LANGUAGE: return &s->language;
     case SU_XLINKKAI: return &s->xlinkkai;
     case SU_SYSLINK: return &s->syslink_consoles;
@@ -121,8 +120,6 @@ void su_set(struct Halo2Settings *s, int id, int ix)
 const char *su_unavailable(int id, const SuState *st)
 {
     switch (id) {
-    case SU_HUD_EDGES:
-        return st->widescreen_ix == 0 ? "Only in widescreen: Widescreen is Off (DISPLAY)." : NULL;
     case SU_FOV:
         return st->live_rules ? "Fixed at 70 in this game: Xbox Live and XLink Kai games use the game's own view." : NULL;
     case SU_MOUSE_AIM:

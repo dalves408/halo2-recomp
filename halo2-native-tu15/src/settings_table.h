@@ -3,7 +3,7 @@
 #define H2_SETTINGS_TABLE_H
 
 enum { SU_TAB_DISPLAY, SU_TAB_GRAPHICS, SU_TAB_GAMEPLAY, SU_TAB_NETWORK, SU_TAB_CONTROLS, SU_TAB_COUNT };
-enum { SU_SCALE, SU_FULLSCREEN, SU_VSYNC, SU_FRAME_RATE, SU_WIDESCREEN, SU_AA, SU_ANISOTROPY, SU_HIRES, SU_SMOOTH, SU_MOTION_BLUR, SU_FOV, SU_CROSSHAIR, SU_HUD_EDGES, SU_LANGUAGE, SU_XLINKKAI, SU_SYSLINK, SU_MOUSE_AIM, SU_MOUSE_SENS, SU_MOUSE_INVERT, SU_COUNT };
+enum { SU_SCALE, SU_FULLSCREEN, SU_VSYNC, SU_FRAME_RATE, SU_WIDESCREEN, SU_AA, SU_ANISOTROPY, SU_HIRES, SU_SMOOTH, SU_MOTION_BLUR, SU_FOV, SU_CROSSHAIR, SU_LANGUAGE, SU_XLINKKAI, SU_SYSLINK, SU_MOUSE_AIM, SU_MOUSE_SENS, SU_MOUSE_INVERT, SU_COUNT };
 
 #endif
 
@@ -34,8 +34,6 @@ static const char *const su_txt_fov[] = { "60", "65", "70 (default)", "75", "80"
 static const int su_val_fov[] = { 60, 65, 70, 75, 80, 85, 90, 95, 100, 105, 110, 115, 120 };
 static const char *const su_txt_crosshair[] = { "Off", "On" };
 static const int su_val_crosshair[] = { 0, 1 };
-static const char *const su_txt_hud_edges[] = { "Off", "On" };
-static const int su_val_hud_edges[] = { 0, 1 };
 static const char *const su_txt_xlinkkai[] = { "Off", "On" };
 static const int su_val_xlinkkai[] = { 0, 1 };
 static const char *const su_txt_syslink[] = { "Recomp players", "Xbox and xemu" };
@@ -72,8 +70,6 @@ const SuRow su_rows[SU_COUNT] = {
       "How much you see around the crosshair; 70 is the game's own. Zoom keeps its ratio. Always 70 in Xbox Live." },
     { SU_TAB_GAMEPLAY, "Centered crosshair", "display", "center_crosshair", 2, su_txt_crosshair, su_val_crosshair, 0, 0, 1,
       "Puts the crosshair in the middle of the screen; the view turns to match, so shots still land on it." },
-    { SU_TAB_GAMEPLAY, "HUD at screen edges", "display", "hud_edges", 2, su_txt_hud_edges, su_val_hud_edges, 0, 0, 1,
-      "In widescreen, moves the HUD pieces at the sides (motion sensor, shield, weapon and grenade panels) out to the screen's edges during play." },
     { SU_TAB_GAMEPLAY, "Language", "display", "language", H2_LANG_COUNT, NULL, NULL, 0, 1, 1,
       "The game's text and these menus. The menus change at once, the game at its next start." },
     { SU_TAB_NETWORK, "XLink Kai", "network", "xlinkkai", 2, su_txt_xlinkkai, su_val_xlinkkai, 1, 0, 1,

@@ -186,7 +186,7 @@ static void put_src(Buf *b, const char *var, const uint32_t *ins, int which,
  * of their own part (or out to its edges), and a triangle across a whole part (the hit flash) is left as it is. */
 const char gpu_vsh_gs_hlsl[] =
     "cbuffer V : register(b1) { float4 K[192]; float4 vsinfo; float4 foginfo; float4 zinfo;\n"
-    "  float4 wideinfo; float4 viewinfo; float4 splitinfo; };\n"
+    "  float4 wideinfo; float4 viewinfo; float4 splitinfo; float4 splitinfo2; float4 splitinfo3; };\n"
     GPU_VSH_OUT
     "[maxvertexcount(3)]\n"
     "void gs_main(triangle VSOut v[3], inout TriangleStream<VSOut> s) {\n"
@@ -205,7 +205,26 @@ const char gpu_vsh_gs_hlsl[] =
     "      float e = wideinfo.y > 2.5 ? 1.0 : (wideinfo.y > 1.5 ? -1.0 : 0.0);\n"
     "      float a = e * (1.0 - wideinfo.x) * splitinfo.y * w0;\n"
     /* split screen: an edge piece is squeezed about its own view's left or right edge (whole screen: the same as above) */
-    "      if (e != 0.0 && wideinfo.z < 0.5) { c = (splitinfo.z + e * splitinfo.y) * w0; a = 0.0; }\n"
+    /* 2026-12-07 (the user: "i want them at the edges like they are in the center", "space out the center a little if
+     * need to, to match"): Halo lays an edge piece out a set distance in from its view's side (its window: the TV safe
+     * area, 48 of 640, where the view meets the screen's edge, 4 at a divider; 26 in a centred quarter, h2_interp.c;
+     * splitinfo3, d3d11_backend.c view_insets). After the squeeze every edge piece is moved to end 10.5 of 640 in from
+     * its view's side, so the gap is the same at the screen's edges and at the dividers */
+    "      if (e != 0.0 && wideinfo.z < 0.5) {\n"
+    "        float ins = e < 0.0 ? splitinfo3.x : splitinfo3.y;\n"
+    "        c = (splitinfo.z + e * splitinfo.y) * w0;\n"
+    "        a = e * (ins * wideinfo.x - 10.5) / 320.0 * w0;\n"
+    /* and up or down the same way (the user, 2026-12-07: "do the same as the horizontal"): a piece in the top half of
+     * its view moves to end 13 of 480 below the view's top, one in the bottom half 13 above its bottom (Halo's window:
+     * 36 of 480 at the screen's edge, 4 at a divider, 20 in a centred quarter): about the same gap as across on a
+     * 16:9 screen (about 30 pixels at 1080p) */
+    "        float ylo = min(v[0].p.y, min(v[1].p.y, v[2].p.y)) / w0;\n"
+    "        float yhi = max(v[0].p.y, max(v[1].p.y, v[2].p.y)) / w0;\n"
+    "        float up = (ylo + yhi) * 0.5 > splitinfo2.x ? 1.0 : -1.0;\n"
+    "        float insy = up > 0.0 ? splitinfo3.z : splitinfo3.w;\n"
+    "        float ay = up * (insy - 13.0) / 240.0 * w0;\n"
+    "        [unroll] for (int j2 = 0; j2 < 3; j2++) v[j2].p.y += ay;\n"
+    "      }\n"
     "      [unroll] for (int j = 0; j < 3; j++) v[j].p.x = c + (v[j].p.x - c) * wideinfo.x + a;\n"
     "    }\n"
     "  }\n"
