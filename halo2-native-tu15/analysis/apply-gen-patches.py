@@ -833,3 +833,19 @@ patch(p50, 'loc_0002B670: ;\n',
       "loc_0002B670: ;\n    if (h2_split_skip_window(esi)) goto loc_0002B6C9;   /* hand hook: patch 50, bots' views not drawn */\n",
       "h2_split_skip_window(esi)")
 patch(p50, "#include <math.h>\n", "#include <math.h>\n\nint h2_split_skip_window(uint32_t window);\n", 'int h2_split_skip_window(uint32_t window);')
+
+# 51. Dedicated System Link server (src/h2_server.c, idle unless data\server.ini enables it).
+#     Its game-thread work (lobby calls, web page jobs, kicks, end game) runs once per network update,
+#     right after the co-op tick in sub_0006EDF0 (patch 21b).
+p51 = find("void sub_0006EDF0(void)")
+patch(p51, '    h2_coop_tick("network update");   /* co-op experiment (hand hook) */\n',
+      '    h2_coop_tick("network update");   /* co-op experiment (hand hook) */\n    h2_server_frame();   /* dedicated server (hand hook) */\n',
+      "h2_server_frame();")
+patch(p51, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_server_frame(void);\n", "void h2_server_frame(void);")
+#     Spectator host slot: sub_00160780 (retail 0x15DD40) decides whether player eax may spawn now (returns al).
+#     The server's own player is never allowed to, so it watches without a body.
+p51 = find("loc_00160780: ;\n")
+patch(p51, "loc_00160780: ;\n",
+      "loc_00160780: ;\n    if (h2_server_hold_spawn(eax)) { SET_LO8(eax, 0); g_ebp = ebp; g_seh_ebp = ebp; esp += 4; return; }   /* dedicated server spectator (hand hook) */\n",
+      "h2_server_hold_spawn(eax)")
+patch(p51, "#include <math.h>\n", "#include <math.h>\n\nint h2_server_hold_spawn(uint32_t player);\n", "int h2_server_hold_spawn(uint32_t player);")

@@ -42,6 +42,10 @@
 #define WM_FB_TOGGLE_FULLSCREEN (WM_APP + 0x46)   /* the toolkit's (fb_present.c) */
 #define WM_FRAME_CHAIN_DONE     (WM_APP + 0x47)
 #define TIMER_WATCH 1
+static int s_server;   /* dedicated server, headless (h2_server.c) */
+int h2_server_headless(void);
+void h2_server_console_open(HWND frame);
+void h2_server_console_tick(void);
 #define TIMER_CLOSE 2
 
 static HWND s_frame;
@@ -164,6 +168,7 @@ static LRESULT CALLBACK frame_proc(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     case WM_TIMER:
         if (w == TIMER_WATCH) {        /* a process came or went */
+            if (s_server) h2_server_console_tick();
             HWND g = game_window();
             int n = g != NULL;
             if (n != s_children) {
@@ -330,8 +335,13 @@ int h2_frame_main(int *exit_code)
         return 0;                      /* no frame: the game makes its own window */
     memset(&set, 0, sizeof set);
     halo2_settings_load(&set);
-    ShowWindow(s_frame, SW_SHOWNORMAL);
-    if (h2_start_fullscreen(set.fullscreen)) toggle_fullscreen();
+    s_server = h2_server_headless();   /* dedicated server: no window, a console with its log (h2_server.c) */
+    if (s_server) {
+        h2_server_console_open(s_frame);
+    } else {
+        ShowWindow(s_frame, SW_SHOWNORMAL);
+        if (h2_start_fullscreen(set.fullscreen)) toggle_fullscreen();
+    }
     UpdateWindow(s_frame);
     if (!start_game()) {
         MessageBoxA(s_frame, "The game could not be started.", "Halo 2", MB_ICONERROR);

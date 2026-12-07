@@ -198,6 +198,10 @@ static void coop_init(void)
     if (GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES) s_tmpl_rewrite = 1;
     data_path(p, sizeof p, "coop_hold.flag");
     if (GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES) s_hold = 1;
+    {
+        extern void h2_server_init(void);
+        h2_server_init();   /* dedicated server: idle unless data\server.ini enables it */
+    }
     data_path(p, sizeof p, "coop_gate.flag");
     if (GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES) s_frame_gate = 1;
     data_path(p, sizeof p, "coop_client.flag");

@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Halo 2 Recomp server</title>
+<style>
+:root { --bg:#0d1117; --card:#161b22; --line:#2a313c; --text:#e6edf3; --dim:#8b949e; --accent:#4fa3ff; --ok:#3fb950; --warn:#d29922; --bad:#f85149; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; padding:14px 20px; border-bottom:1px solid var(--line); background:#0f141b; position:sticky; top:0; z-index:5; }
+header h1 { font-size:16px; margin:0 12px 0 0; font-weight:600; }
+.pill { padding:3px 10px; border-radius:999px; font-size:12px; font-weight:600; background:#263042; }
+.pill.lobby { background:#173a5e; color:#9fd0ff; } .pill.match { background:#1d4428; color:#8ee59f; }
+.pill.postgame { background:#4a3a12; color:#f2cc60; } .pill.starting { background:#333; color:#ccc; }
+.sp { flex:1; }
+main { display:grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap:16px; padding:16px 20px 40px; max-width:1500px; margin:0 auto; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; min-width:0; }
+.card.wide { grid-column: 1 / -1; }
+.card h2 { font-size:14px; margin:0 0 10px; color:var(--dim); text-transform:uppercase; letter-spacing:.04em; display:flex; gap:8px; align-items:center; }
+table { width:100%; border-collapse:collapse; }
+th, td { text-align:left; padding:6px 6px; border-bottom:1px solid var(--line); vertical-align:middle; }
+th { color:var(--dim); font-weight:500; font-size:12px; }
+button { background:#21262d; color:var(--text); border:1px solid #363d47; border-radius:6px; padding:5px 11px; font:inherit; cursor:pointer; }
+button:hover { border-color:#58606b; } button:disabled { opacity:.45; cursor:default; }
+button.primary { background:#1f6feb; border-color:#1f6feb; } button.danger { color:#ffb4ae; border-color:#6e2b28; }
+button.small { padding:2px 8px; font-size:12px; }
+input, select { background:#0d1117; color:var(--text); border:1px solid #363d47; border-radius:6px; padding:5px 7px; font:inherit; }
+input[type=number] { width:72px; }
+.muted { color:var(--dim); } .bad { color:var(--bad); } .ok { color:var(--ok); }
+.row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:6px 0; }
+.tag { font-size:11px; padding:1px 6px; border-radius:4px; background:#263042; color:#9fb3c8; margin-left:6px; }
+.cur td { background:#12263b; }
+pre { background:#0b0f14; border:1px solid var(--line); border-radius:8px; padding:10px; max-height:320px; overflow:auto; font:12px/1.4 ui-monospace, Consolas, monospace; margin:0; white-space:pre-wrap; }
+#login { position:fixed; inset:0; display:none; place-items:center; background:var(--bg); z-index:20; }
+#login form { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:28px; width:320px; }
+#login h1 { font-size:18px; margin:0 0 14px; } #login input { width:100%; margin:6px 0 12px; }
+#toast { position:fixed; bottom:18px; left:50%; transform:translateX(-50%); background:#21262d; border:1px solid var(--line); padding:8px 16px; border-radius:8px; display:none; z-index:30; }
+#modal { position:fixed; inset:0; background:rgba(0,0,0,.6); display:none; z-index:10; overflow:auto; }
+#modal .box { background:var(--card); border:1px solid var(--line); border-radius:12px; max-width:900px; margin:40px auto; padding:18px 20px; }
+.optgrid { display:grid; grid-template-columns: repeat(auto-fill, minmax(260px,1fr)); gap:8px 16px; }
+.optgrid label { display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--dim); }
+.optgrid label.set { color:#9fd0ff; }
+details { border-top:1px solid var(--line); padding:8px 0; } summary { cursor:pointer; font-weight:600; }
+.dirty { color:var(--warn); font-size:12px; }
+</style>
+</head>
+<body>
+<div id="login"><form id="loginForm">
+  <h1>Halo 2 Recomp server</h1>
+  <div class="muted">Password (data\server.ini, [web] password)</div>
+  <input id="pw" type="password" autocomplete="current-password" autofocus>
+  <button class="primary" type="submit">Log in</button>
+  <div id="loginErr" class="bad" style="margin-top:10px"></div>
+</form></div>
+
+<header>
+  <h1>Halo 2 Recomp &middot; System Link server</h1>
+  <span id="phase" class="pill starting">…</span>
+  <span id="now" class="muted"></span>
+  <span class="sp"></span>
+  <button id="bStart" title="Start the countdown now, whatever the minimum player count says">Start now</button>
+  <button id="bSkip" title="Lobby: set up the next entry now. Match: play it after this match">Skip to next</button>
+  <button id="bEnd" class="danger" title="End the running match for everyone">End match</button>
+  <button id="bLock" title="While locked, anyone who wasn't in the lobby when you locked it is kicked">Lock lobby</button>
+  <button id="bLogout" class="small">Log out</button>
+</header>
+
+<main>
+  <section class="card">
+    <h2>Players <span id="pcount" class="muted"></span></h2>
+    <table><thead><tr><th>Name</th><th id="thScore">Score</th><th></th></tr></thead><tbody id="players"></tbody></table>
+    <div id="pnote" class="muted" style="margin-top:8px"></div>
+  </section>
+
+  <section class="card">
+    <h2>Server</h2>
+    <div class="row"><label>Players needed besides the server <input id="sMin" type="number" min="1" max="15"></label></div>
+    <div class="row"><label>Wait once enough have joined (s) <input id="sDelay" type="number" min="0" max="600"></label></div>
+    <div class="row"><label>Countdown (s) <input id="sCount" type="number" min="3" max="60"></label></div>
+    <div class="row"><label>Server's own player by default <select id="sHost"><option value="spectator">Spectator (never spawns)</option><option value="bot">Bot</option></select></label></div>
+    <div class="row"><button id="bServer" class="primary">Save</button><span id="sDirty" class="dirty"></span></div>
+  </section>
+
+  <section class="card wide">
+    <h2>Playlist <span id="plDirty" class="dirty"></span></h2>
+    <table><thead><tr><th>#</th><th>Game type</th><th>Map</th><th>Server player</th><th>Score to win</th><th>Time (min)</th><th>Options</th><th></th></tr></thead>
+    <tbody id="playlist"></tbody></table>
+    <div class="row" style="margin-top:10px">
+      <button id="bAdd">Add entry</button>
+      <button id="bSavePl" class="primary">Save playlist</button>
+      <button id="bRevert">Undo changes</button>
+      <span class="muted">Empty score or time: the game type's own. Saved to data\server.ini; the running match keeps its settings.</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Bans</h2>
+    <table><thead><tr><th>Name</th><th>Machine</th><th></th></tr></thead><tbody id="bans"></tbody></table>
+    <div class="muted" style="margin-top:8px">A banned player is kicked whenever they join (by name or machine).</div>
+  </section>
+
+  <section class="card">
+    <h2>Log</h2>
+    <pre id="log"></pre>
+  </section>
+</main>
+
+<div id="modal"><div class="box">
+  <div class="row"><h2 id="mTitle" style="margin:0;font-size:16px">Options</h2><span class="sp"></span>
+    <button id="mClear">Clear all</button><button id="mDone" class="primary">Done</button></div>
+  <div id="mNote" class="muted"></div>
+  <div id="mBody"></div>
+</div></div>
+<div id="toast"></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let S = null, tables = { maps: [], types: [] }, catalog = null, pl = [], plDirty = false, editing = -1;
+const values = {};   // game type -> its own option values
+
+function toast(msg, bad) {
+  const t = $("toast"); t.textContent = msg; t.style.color = bad ? "var(--bad)" : "";
+  t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 3500);
+}
+async function api(path, form) {
+  const opt = form ? { method: "POST", headers: { "X-H2": "1", "Content-Type": "application/x-www-form-urlencoded" },
+                       body: new URLSearchParams(form).toString() } : {};
+  const r = await fetch(path, Object.assign({ credentials: "same-origin" }, opt));
+  if (r.status === 401 && path !== "/api/login") { showLogin(); throw new Error("login"); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+  return j;
+}
+function showLogin() { $("login").style.display = "grid"; $("pw").focus(); }
+$("loginForm").onsubmit = async e => {
+  e.preventDefault();
+  try { await api("/api/login", { password: $("pw").value }); $("login").style.display = "none"; $("pw").value = ""; start(); }
+  catch (x) { $("loginErr").textContent = x.message; }
+};
+$("bLogout").onclick = async () => { await api("/api/logout", {}).catch(() => {}); showLogin(); };
+
+/* ---- playlist lines <-> rows ---- */
+function parseLine(line) {
+  const f = line.split("|").map(s => s.trim());
+  const e = { type: f[0] || "Slayer", map: f[1] || "Lockout", host: "spectator", score: "", time: "", opts: {} };
+  for (const x of f.slice(2)) {
+    let m;
+    if ((m = /^score=(-?\d+)$/i.exec(x))) e.score = m[1];
+    else if ((m = /^time=(-?\d+)$/i.exec(x))) e.time = m[1];
+    else if ((m = /^o(\d+)=(-?\d+)$/i.exec(x))) e.opts[m[1]] = +m[2];
+    else if (x) e.host = x.toLowerCase();
+  }
+  return e;
+}
+function toLine(e) {
+  let s = `${e.type} | ${e.map} | ${e.host}`;
+  if (e.score !== "" && e.score != null) s += ` | score=${parseInt(e.score, 10)}`;
+  if (e.time !== "" && e.time != null) s += ` | time=${parseInt(e.time, 10)}`;
+  for (const k of Object.keys(e.opts).sort((a, b) => a - b)) s += ` | o${k}=${e.opts[k]}`;
+  return s;
+}
+function setDirty(d) { plDirty = d; $("plDirty").textContent = d ? "unsaved changes" : ""; }
+function opt(v, label, sel) { const o = document.createElement("option"); o.value = v; o.textContent = label; if (sel) o.selected = true; return o; }
+function sel(list, cur, onch) {
+  const s = document.createElement("select");
+  if (cur && !list.includes(cur)) s.appendChild(opt(cur, cur + " (not found)", true));
+  for (const x of list) s.appendChild(opt(x, x, x === cur));
+  s.onchange = () => onch(s.value);
+  return s;
+}
+function num(v, ph, onch) {
+  const i = document.createElement("input"); i.type = "number"; i.value = v; i.placeholder = ph;
+  i.oninput = () => onch(i.value); return i;
+}
+function btn(text, cls, fn, title) {
+  const b = document.createElement("button"); b.textContent = text; b.className = "small " + (cls || "");
+  if (title) b.title = title; b.onclick = fn; return b;
+}
+function renderPlaylist() {
+  const tb = $("playlist"); tb.textContent = "";
+  pl.forEach((e, i) => {
+    const tr = document.createElement("tr");
+    if (S && i === S.entry && !plDirty) tr.className = "cur";
+    const td = c => { const d = document.createElement("td"); if (c instanceof Node) d.appendChild(c); else d.textContent = c; tr.appendChild(d); return d; };
+    const n = td(String(i + 1));
+    if (S && i === S.entry && !plDirty) n.innerHTML += '<span class="tag">now</span>';
+    if (S && S.after === i && !plDirty) n.innerHTML += '<span class="tag">next</span>';
+    td(sel(tables.types.map(t => t.name), e.type, v => { e.type = v; setDirty(true); }));
+    td(sel(tables.maps, e.map, v => { e.map = v; setDirty(true); }));
+    const h = document.createElement("select");
+    h.appendChild(opt("spectator", "Spectator", e.host === "spectator")); h.appendChild(opt("bot", "Bot", e.host === "bot"));
+    h.onchange = () => { e.host = h.value; setDirty(true); }; td(h);
+    td(num(e.score, "default", v => { e.score = v; setDirty(true); }));
+    td(num(e.time, "default", v => { e.time = v; setDirty(true); }));
+    const nopt = Object.keys(e.opts).length;
+    td(btn(nopt ? `${nopt} changed` : "Game type's own", "", () => openOptions(i)));
+    const a = td(document.createElement("span"));
+    a.appendChild(btn("▲", "", () => { if (i) { [pl[i - 1], pl[i]] = [pl[i], pl[i - 1]]; setDirty(true); renderPlaylist(); } }, "Move up"));
+    a.appendChild(btn("▼", "", () => { if (i < pl.length - 1) { [pl[i + 1], pl[i]] = [pl[i], pl[i + 1]]; setDirty(true); renderPlaylist(); } }, "Move down"));
+    a.appendChild(btn("Play next", "", async () => {
+      if (plDirty) return toast("Save the playlist first", true);
+      try { await api("/api/goto", { i }); toast(S.phase === "lobby" ? "Setting it up now" : "It plays after this match"); } catch (x) { toast(x.message, true); }
+    }, "Lobby: set this entry up now. Match: play it after this match"));
+    a.appendChild(btn("✕", "danger", () => { if (pl.length > 1) { pl.splice(i, 1); setDirty(true); renderPlaylist(); } }, "Remove"));
+    tb.appendChild(tr);
+  });
+}
+$("bAdd").onclick = () => { pl.push(parseLine(`${tables.types[0] ? tables.types[0].name : "Slayer"} | ${tables.maps[0] || "Lockout"} | ${S ? S.host : "spectator"}`)); setDirty(true); renderPlaylist(); };
+$("bRevert").onclick = () => { setDirty(false); pl = S.playlist.map(parseLine); renderPlaylist(); };
+$("bSavePl").onclick = async () => {
+  try { const r = await api("/api/playlist", { list: pl.map(toLine).join("\n") }); setDirty(false); toast(`Playlist saved (${r.entries} entries)`); refresh(); }
+  catch (x) { toast(x.message, true); }
+};
+
+/* ---- options editor ---- */
+async function loadCatalog() {
+  if (catalog && catalog.categories.length) return catalog;
+  const c = await api("/api/catalog");
+  if (c.categories && c.categories.length) catalog = c;
+  return c;
+}
+async function openOptions(i) {
+  editing = i;
+  const e = pl[i];
+  $("mTitle").textContent = `Options: ${e.type} on ${e.map}`;
+  $("mBody").textContent = "Reading the game's option list…"; $("mNote").textContent = "";
+  $("modal").style.display = "block";
+  let c;
+  try { c = await loadCatalog(); } catch (x) { $("mBody").textContent = x.message; return; }
+  if (!c.categories || !c.categories.length) { $("mBody").textContent = c.wait || "The game has no option list right now."; return; }
+  let own = values[e.type];
+  if (!own) { try { own = values[e.type] = (await api("/api/values?type=" + encodeURIComponent(e.type))).values || {}; } catch (x) { own = {}; } }
+  $("mNote").textContent = "Each setting shows the game type's own value until you change it. Score to win and time limit are set in the playlist row.";
+  const body = $("mBody"); body.textContent = "";
+  const seen = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);   // score to win (one per engine) and time limit: in the row
+  const t = tables.types.find(x => x.name === e.type), eng = t ? t.engine : 2;
+  // the game's own categories for an engine type E (read from its settings tag, 2026-12-07):
+  // E-1 game, E+12 the mode's own, 9 players, E+30 teams, 12 weapons, 11 vehicles
+  const plan = [[eng - 1, "Game"], [eng + 12, (ENG[eng] || "Mode") + " options"], [9, "Players"], [eng + 30, "Teams"],
+                [12, "Weapons"], [11, "Vehicles"]];
+  for (const [cid, title] of plan) {
+    const cat = c.categories.find(x => x.id === cid);
+    if (!cat) continue;
+    const items = (cat.settings || []).filter(s => s && s.opts && s.opts.length > 1 && !seen.has(s.i));
+    if (!items.length) continue;
+    const d = document.createElement("details");
+    const sm = document.createElement("summary");
+    sm.textContent = title; d.appendChild(sm);
+    const g = document.createElement("div"); g.className = "optgrid";
+    let changed = 0;
+    for (const s of items) {
+      seen.add(s.i);
+      const lab = document.createElement("label");
+      const ownv = own[s.i], ownOpt = s.opts.find(o => o[0] === ownv);
+      lab.textContent = s.name || s.title || ("Setting " + s.i);
+      if (s.desc) lab.title = s.desc;
+      const sl = document.createElement("select");
+      sl.appendChild(opt("", `Game type's own${ownOpt ? " (" + ownOpt[1] + ")" : ""}`, !(s.i in e.opts)));
+      for (const o of s.opts) sl.appendChild(opt(String(o[0]), o[1] || String(o[0]), (s.i in e.opts) && e.opts[s.i] === o[0]));
+      if (s.i in e.opts) { lab.className = "set"; changed++; }
+      sl.onchange = () => {
+        if (sl.value === "") delete e.opts[s.i]; else e.opts[s.i] = +sl.value;
+        lab.className = sl.value === "" ? "" : "set"; setDirty(true);
+      };
+      lab.appendChild(sl); g.appendChild(lab);
+    }
+    if (changed) { d.open = true; sm.textContent += ` (${changed} changed)`; }
+    d.appendChild(g); body.appendChild(d);
+  }
+}
+const ENG = { 1: "Capture the Flag", 2: "Slayer", 3: "Oddball", 4: "King of the Hill", 7: "Juggernaut", 8: "Territories", 9: "Assault" };
+$("mDone").onclick = () => { $("modal").style.display = "none"; renderPlaylist(); };
+$("mClear").onclick = () => { if (editing >= 0) { pl[editing].opts = {}; setDirty(true); openOptions(editing); } };
+
+/* ---- status ---- */
+const PH = { lobby: "Lobby", match: "In a match", postgame: "Post-game", starting: "Starting up" };
+function renderState() {
+  const p = $("phase"); p.className = "pill " + S.phase; p.textContent = PH[S.phase] || S.phase;
+  const cur = S.playlist[S.entry] ? parseLine(S.playlist[S.entry]) : null;
+  let t = cur ? `Entry ${S.entry + 1}/${S.playlist.length}: ${cur.type} on ${cur.map}` : "";
+  if (S.phase === "lobby" && S.start_in >= 0) t += ` · starting in ${Math.ceil(S.start_in / 1000)} s`;
+  t += ` · ${S.matches} match${S.matches === 1 ? "" : "es"} played`;
+  $("now").textContent = t;
+  $("bStart").disabled = S.phase !== "lobby"; $("bEnd").disabled = S.phase !== "match";
+  $("bLock").textContent = S.locked ? "Unlock lobby" : "Lock lobby";
+  $("bLock").className = S.locked ? "primary" : "";
+  // players and bans are redrawn only when they change (a redraw under the pointer would eat a click)
+  const pkey = JSON.stringify([S.lobby, S.game, S.bans, S.phase]);
+  if (pkey === renderState.pkey) return renderRest();
+  renderState.pkey = pkey;
+  // players: the session list (kick/ban) with the match's scores by name
+  const tb = $("players"); tb.textContent = "";
+  const game = {}; for (const g of S.game) game[g.name] = g;
+  $("thScore").textContent = S.phase === "match" ? "Score" : "";
+  const others = S.lobby.filter(x => !x.self).length;
+  $("pcount").textContent = `${others} joined`;
+  for (const pl of S.lobby) {
+    const tr = document.createElement("tr");
+    const n = document.createElement("td"); n.textContent = pl.name || "(no name)";
+    if (pl.self) n.innerHTML += '<span class="tag">server</span>';
+    if (pl.banned) n.innerHTML += '<span class="tag" style="color:var(--bad)">banned</span>';
+    const g = game[pl.name];
+    if (g && S.phase === "match" && !g.alive && !pl.self) n.innerHTML += '<span class="tag">dead</span>';
+    const sc = document.createElement("td"); sc.textContent = g && S.phase === "match" && g.score >= 0 ? g.score : "";
+    const a = document.createElement("td"); a.style.textAlign = "right";
+    if (!pl.self) {
+      a.appendChild(btn("Kick", "", async () => { try { await api("/api/kick", { slot: pl.slot }); toast(`Kicked ${pl.name}`); } catch (x) { toast(x.message, true); } }));
+      a.appendChild(btn("Ban", "danger", async () => {
+        if (!confirm(`Ban ${pl.name}? They are kicked now and whenever they join.`)) return;
+        try { await api("/api/ban", { slot: pl.slot }); toast(`Banned ${pl.name}`); refresh(); } catch (x) { toast(x.message, true); }
+      }));
+    }
+    tr.append(n, sc, a); tb.appendChild(tr);
+  }
+  $("pnote").textContent = S.lobby.length ? "" : "No System Link game yet (the server is still on its way to the lobby).";
+  // bans
+  const bt = $("bans"); bt.textContent = "";
+  S.bans.forEach((b, i) => {
+    const tr = document.createElement("tr");
+    const n = document.createElement("td"); n.textContent = b.name || "(any name)";
+    const m = document.createElement("td"); m.className = "muted"; m.textContent = b.id ? b.id.slice(0, 16) + "…" : "(any machine)"; m.title = b.id;
+    const a = document.createElement("td"); a.style.textAlign = "right";
+    a.appendChild(btn("Unban", "", async () => { try { await api("/api/unban", { i }); refresh(); } catch (x) { toast(x.message, true); } }));
+    tr.append(n, m, a); bt.appendChild(tr);
+  });
+  if (!S.bans.length) bt.innerHTML = '<tr><td class="muted" colspan="3">Nobody is banned.</td></tr>';
+  renderRest();
+}
+function renderRest() {
+  // server settings (unless being edited)
+  if (!$("sDirty").textContent) {
+    $("sMin").value = S.min_players; $("sDelay").value = S.start_delay; $("sCount").value = S.countdown; $("sHost").value = S.host;
+  }
+  // the playlist is redrawn only while nobody is editing it (a redraw would take the focus away)
+  const fresh = JSON.stringify([S.playlist, S.entry, S.after]);
+  if (!plDirty && fresh !== renderState.last && $("modal").style.display !== "block") {
+    renderState.last = fresh; pl = S.playlist.map(parseLine); renderPlaylist();
+  }
+}
+for (const id of ["sMin", "sDelay", "sCount", "sHost"]) $(id).oninput = () => $("sDirty").textContent = "unsaved changes";
+$("bServer").onclick = async () => {
+  try {
+    await api("/api/server", { min_players: $("sMin").value, start_delay: $("sDelay").value, countdown: $("sCount").value, host: $("sHost").value });
+    $("sDirty").textContent = ""; toast("Server settings saved"); refresh();
+  } catch (x) { toast(x.message, true); }
+};
+$("bStart").onclick = async () => { try { await api("/api/start", {}); toast("Starting"); } catch (x) { toast(x.message, true); } };
+$("bSkip").onclick = async () => { try { await api("/api/skip", {}); toast(S.phase === "lobby" ? "Next entry" : "The next entry plays after this match"); refresh(); } catch (x) { toast(x.message, true); } };
+$("bEnd").onclick = async () => { if (!confirm("End the match for everyone now?")) return; try { await api("/api/end", {}); toast("Ending the match"); } catch (x) { toast(x.message, true); } };
+$("bLock").onclick = async () => { try { await api("/api/lock", { on: S.locked ? 0 : 1 }); refresh(); } catch (x) { toast(x.message, true); } };
+
+async function refresh() {
+  if (!tables.types.length) { try { const t = await api("/api/tables"); if (t.types.length) { tables = t; renderState.last = null; } } catch (x) {} }
+  try { S = await api("/api/state"); renderState(); } catch (x) { if (x.message !== "login") $("now").textContent = "No answer from the server"; }
+}
+async function refreshLog() {
+  try { const l = await api("/api/log"); const pre = $("log"); const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8;
+        pre.textContent = l.lines.split("\n").filter(x => !/ trace: /.test(x)).slice(-200).join("\n"); if (atEnd) pre.scrollTop = pre.scrollHeight; } catch (x) {}
+}
+let timers = [];
+async function start() {
+  timers.forEach(clearInterval); timers = [];
+  try { tables = await api("/api/tables"); } catch (x) { return; }
+  await refresh(); refreshLog();
+  timers.push(setInterval(refresh, 2000), setInterval(refreshLog, 5000));
+}
+start();
+</script>
+</body>
+</html>

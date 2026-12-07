@@ -558,12 +558,16 @@ static void pad_script_apply(int pad, uint8_t *out)
 
 /* A project may watch every report a pad sends the title (a debug trace); NULL costs one test. */
 void (*g_usb_gamepad_report_hook)(int pad, const uint8_t *report) = NULL;
+/* ...and may change it before the title sees it (a test bot, the dedicated server); NULL costs one test. */
+void (*g_usb_gamepad_report_filter)(int pad, uint8_t *report) = NULL;
 
 static int usb_gamepad_report_inner(int pad, uint8_t *out, int max);
 
 int usb_gamepad_report(int pad, uint8_t *out, int max)
 {
     int n = usb_gamepad_report_inner(pad, out, max);
+    if (n == 20 && g_usb_gamepad_report_filter)
+        g_usb_gamepad_report_filter(pad, out);
     if (n == 20 && g_usb_gamepad_report_hook)
         g_usb_gamepad_report_hook(pad, out);
     return n;

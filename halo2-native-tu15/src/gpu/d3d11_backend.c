@@ -7986,8 +7986,12 @@ static int set_window_clip(const Nv2aSurface *s)
 }
 
 static void d3d_draw_impl(const Nv2aSurface *s, const Nv2aBatch *b);
+int h2_server_headless(void);   /* h2_server.c: the dedicated server draws nothing */
+static int s_headless = -1;
 static void d3d_draw(const Nv2aSurface *s, const Nv2aBatch *b)
 {
+    if (s_headless < 0) s_headless = h2_server_headless();
+    if (s_headless) return;
     RPZ_BEGIN(rpz_t);
     d3d_draw_impl(s, b);
     RPZ_END(RPZ_DRAW, rpz_t);
@@ -8634,6 +8638,8 @@ static int xdraw_prepare_impl(const Nv2aSurface *s, const Nv2aXBatch *b)
 static void d3d_xdraw_impl(const Nv2aSurface *s, const Nv2aXBatch *b);
 static void d3d_xdraw(const Nv2aSurface *s, const Nv2aXBatch *b)
 {
+    if (s_headless < 0) s_headless = h2_server_headless();
+    if (s_headless) return;
     RPZ_BEGIN(rpz_t);
     d3d_xdraw_impl(s, b);
     RPZ_END(RPZ_DRAW, rpz_t);

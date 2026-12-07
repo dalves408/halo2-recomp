@@ -572,6 +572,8 @@ static const char *screen_name(uint32_t id)
     }
 }
 
+volatile LONG g_h2_screen_id, g_h2_screen_seq;   /* the last screen opened, and a count of them (h2_server.c) */
+
 void h2_diag_screen(uint32_t id, uint32_t arg2)
 {
     static LONG lines;
@@ -579,6 +581,8 @@ void h2_diag_screen(uint32_t id, uint32_t arg2)
     const char *name = screen_name(id);
     LONG n = InterlockedIncrement(&lines);
     (void)arg2;
+    g_h2_screen_id = (LONG)id;
+    InterlockedIncrement(&g_h2_screen_seq);
     if (n > GAME_SCREEN_CAP)
         return;
     snprintf(line, sizeof line, "[GAME] screen %u%s%s%s%s\n", (unsigned)id, name ? " (" : "", name ? name : "",
