@@ -6385,15 +6385,16 @@ static int s_texture_soft_reject;
  * curves clean and sharp at any size; colour enlarged bilinearly. It is drawn in
  * place of the cache (lod_extra 2, like a texture-pack replacement), with mips.
  * RECOMP_GPU_SHARP_TEXT=0 turns it off. */
-static int sharp_text_enabled(void)
+static int sharp_text_mode(void)              /* 0 off, 1 edge model (glyph_cache_build), 2 the first version */
 {
-    static int on = -1;
-    if (on < 0) {
+    static int mode = -1;
+    if (mode < 0) {
         const char *e = getenv("RECOMP_GPU_SHARP_TEXT");
-        on = !(e && e[0] == '0');
+        mode = !e || !e[0] ? 1 : e[0] == '0' ? 0 : e[0] == '2' ? 2 : 1;
     }
-    return on;
+    return mode;
 }
+static int sharp_text_enabled(void) { return sharp_text_mode() != 0; }
 
 /* Cubic B-spline: smooths across the glyphs' one-texel stair steps (an interpolating
  * filter would keep them), so the steepened edge follows the letter's curve. */
@@ -6503,6 +6504,195 @@ static int sharp_text_build(const uint8_t *src, uint32_t pitch, ID3D11Texture2D 
     *otex = tex;
     *osrv = srv;
     *olevels = 11;                              /* 1024 down to 1 */
+    return 1;
+}
+
+/* ---- the glyph cache at 4x, letter edges redrawn (issue #17)
+ *
+ * The game's glyph bitmaps are 4-bit coverage made for 480p. sharp_text_build enlarged the whole cache and
+ * steepened alpha by a fixed factor around half coverage: an edge whose coverage rose slowly stayed soft, one that
+ * rose fast went hard, and thin strokes lost weight, so text read soft and pale at 2x and above. This keeps one
+ * 1024x1024 copy for the life of the device and, when the game adds letters, redraws only the region that changed
+ * (the game clears a one-texel border round every letter it places, so a region is whole letters):
+ *  - coverage and its gradient come from a cubic B-spline of the 4-bit alpha (smooths the bitmaps' stair steps);
+ *  - where the region holds a real edge (empty and solid texels both within reach) the edge is put where the
+ *    smoothed coverage crosses one half and drawn with a one-texel anti-aliased ramp whatever its slope:
+ *    the distance to the edge is (coverage - 1/2) / |gradient|, the way distance-field text is drawn;
+ *  - elsewhere (thin strokes that never reach full coverage, soft icon glows) coverage is kept as it is;
+ *  - colour (white for text, the button icons' own colours) is enlarged bilinearly.
+ * Mips are regenerated after each update (1x and 2x sample the smaller levels). */
+static ID3D11Texture2D *s_gc_tex;
+static ID3D11ShaderResourceView *s_gc_srv;
+static ID3D11Device *s_gc_dev;
+static uint8_t *s_gc_rgba;                      /* 1024x1024 RGBA, what s_gc_tex holds */
+static uint16_t s_gc_prev[256 * 256];           /* the cache as last drawn */
+static int s_gc_have;
+
+static void glyph_cache_reset(void)
+{
+    if (s_gc_srv) ID3D11ShaderResourceView_Release(s_gc_srv);
+    if (s_gc_tex) ID3D11Texture2D_Release(s_gc_tex);
+    s_gc_srv = NULL;
+    s_gc_tex = NULL;
+    s_gc_dev = NULL;
+    s_gc_have = 0;
+}
+
+/* B-spline weights and their derivatives for fraction t */
+static void bspline_w(float t, float w[4], float d[4])
+{
+    float t2 = t * t, t3 = t2 * t, u = 1 - t;
+    w[0] = u * u * u / 6.0f;
+    w[1] = (3 * t3 - 6 * t2 + 4) / 6.0f;
+    w[2] = (-3 * t3 + 3 * t2 + 3 * t + 1) / 6.0f;
+    w[3] = t3 / 6.0f;
+    d[0] = -u * u / 2.0f;
+    d[1] = (9 * t2 - 12 * t) / 6.0f;
+    d[2] = (-9 * t2 + 6 * t + 3) / 6.0f;
+    d[3] = t2 / 2.0f;
+}
+
+static void glyph_cache_draw(const uint16_t *c, int x0, int y0, int x1, int y1)  /* source texels [x0,x1) [y0,y1) */
+{
+    enum { N = 256, S = 4, M = N * S };
+    int x, y, i, j;
+    for (y = y0 * S; y < y1 * S; y++) {
+        float sy = (y + 0.5f) / S - 0.5f, wy[4], dy[4], ty;
+        int iy = (int)floorf(sy), ys[4];
+        ty = sy - iy;
+        bspline_w(ty, wy, dy);
+        for (j = 0; j < 4; j++) {
+            int v = iy - 1 + j;
+            ys[j] = v < 0 ? 0 : v >= N ? N - 1 : v;
+        }
+        for (x = x0 * S; x < x1 * S; x++) {
+            float sx = (x + 0.5f) / S - 0.5f, wx[4], dx[4], tx, a = 0, ax = 0, ay = 0, lo = 1, hi = 0, al;
+            float cr, cg, cb;
+            int ix = (int)floorf(sx), xs[4], xa, xb, ya, yb;
+            uint8_t *o = s_gc_rgba + ((size_t)y * M + x) * 4;
+            tx = sx - ix;
+            bspline_w(tx, wx, dx);
+            for (i = 0; i < 4; i++) {
+                int v = ix - 1 + i;
+                xs[i] = v < 0 ? 0 : v >= N ? N - 1 : v;
+            }
+            for (j = 0; j < 4; j++)
+                for (i = 0; i < 4; i++) {
+                    float v = (float)(c[ys[j] * N + xs[i]] >> 12) / 15.0f;
+                    a += wx[i] * wy[j] * v;
+                    ax += dx[i] * wy[j] * v;
+                    ay += wx[i] * dy[j] * v;
+                    if (v < lo) lo = v;
+                    if (v > hi) hi = v;
+                }
+            if (lo <= 2.0f / 15.0f && hi >= 13.0f / 15.0f) {
+                /* an edge: distance to the half-coverage line in output texels, a one-texel ramp */
+                float g = sqrtf(ax * ax + ay * ay);
+                al = g > 1e-4f ? 0.5f + (a - 0.5f) / g * (float)S : (a >= 0.5f ? 1.0f : 0.0f);
+            } else {
+                al = a;
+            }
+            al = al < 0.0f ? 0.0f : al > 1.0f ? 1.0f : al;
+            xa = xs[1]; xb = xs[2]; ya = ys[1]; yb = ys[2];
+#define GC_CH(v, sh) ((float)(((v) >> (sh)) & 15) / 15.0f)
+#define GC_BIL(sh) ((GC_CH(c[ya * N + xa], sh) * (1 - tx) + GC_CH(c[ya * N + xb], sh) * tx) * (1 - ty) + \
+                    (GC_CH(c[yb * N + xa], sh) * (1 - tx) + GC_CH(c[yb * N + xb], sh) * tx) * ty)
+            cr = GC_BIL(8); cg = GC_BIL(4); cb = GC_BIL(0);
+#undef GC_BIL
+#undef GC_CH
+            o[0] = (uint8_t)(cr * 255.0f + 0.5f);
+            o[1] = (uint8_t)(cg * 255.0f + 0.5f);
+            o[2] = (uint8_t)(cb * 255.0f + 0.5f);
+            o[3] = (uint8_t)(al * 255.0f + 0.5f);
+        }
+    }
+}
+
+static int glyph_cache_build(const uint8_t *src, uint32_t pitch, ID3D11Texture2D **otex,
+                             ID3D11ShaderResourceView **osrv, unsigned *olevels)
+{
+    enum { N = 256, S = 4, M = N * S, MARGIN = 3 };
+    static uint16_t cur[N * N];
+    int x, y, x0 = N, y0 = N, x1 = -1, y1 = -1;
+    if (pitch < N * 2)
+        return 0;
+    if (s_gc_dev != s_dev)
+        glyph_cache_reset();
+    if (!s_gc_rgba && !(s_gc_rgba = (uint8_t *)calloc((size_t)M * M, 4)))
+        return 0;
+    if (!s_gc_tex) {
+        D3D11_TEXTURE2D_DESC td;
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd;
+        memset(&td, 0, sizeof td);
+        td.Width = td.Height = M;
+        td.MipLevels = 0;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+        if (FAILED(ID3D11Device_CreateTexture2D(s_dev, &td, NULL, &s_gc_tex)))
+            return 0;
+        memset(&sd, 0, sizeof sd);
+        sd.Format = td.Format;
+        sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        sd.Texture2D.MipLevels = (UINT)-1;
+        if (FAILED(ID3D11Device_CreateShaderResourceView(s_dev, (ID3D11Resource *)s_gc_tex, &sd, &s_gc_srv))) {
+            glyph_cache_reset();
+            return 0;
+        }
+        s_gc_dev = s_dev;
+        s_gc_have = 0;
+    }
+    for (y = 0; y < N; y++)
+        memcpy(cur + y * N, src + (size_t)y * pitch, N * 2);
+    if (!s_gc_have) {
+        x0 = y0 = 0;
+        x1 = y1 = N;
+    } else {
+        for (y = 0; y < N; y++) {
+            const uint16_t *a = cur + y * N, *b = s_gc_prev + y * N;
+            if (!memcmp(a, b, N * 2))
+                continue;
+            for (x = 0; x < N; x++)
+                if (a[x] != b[x]) {
+                    if (x < x0) x0 = x;
+                    if (x + 1 > x1) x1 = x + 1;
+                }
+            if (y < y0) y0 = y;
+            if (y + 1 > y1) y1 = y + 1;
+        }
+        if (x1 > x0) {                       /* the filter reaches two texels: neighbours of a change change too */
+            x0 = x0 > MARGIN ? x0 - MARGIN : 0;
+            y0 = y0 > MARGIN ? y0 - MARGIN : 0;
+            x1 = x1 + MARGIN < N ? x1 + MARGIN : N;
+            y1 = y1 + MARGIN < N ? y1 + MARGIN : N;
+        }
+    }
+    if (x1 > x0 && y1 > y0) {
+        D3D11_BOX box;
+        glyph_cache_draw(cur, x0, y0, x1, y1);
+        box.left = (UINT)(x0 * S); box.right = (UINT)(x1 * S);
+        box.top = (UINT)(y0 * S); box.bottom = (UINT)(y1 * S);
+        box.front = 0; box.back = 1;
+        ID3D11DeviceContext_UpdateSubresource(s_ctx, (ID3D11Resource *)s_gc_tex, 0, &box,
+                                              s_gc_rgba + ((size_t)box.top * M + box.left) * 4, M * 4, 0);
+        ID3D11DeviceContext_GenerateMips(s_ctx, s_gc_srv);
+        memcpy(s_gc_prev, cur, sizeof cur);
+        s_gc_have = 1;
+        {
+            static unsigned builds;
+            if (++builds <= 3 || builds % 200 == 0)
+                fprintf(stderr, "[GPU-D3D11] crisp text: glyph cache region %dx%d redrawn at 4x (%u times)\n",
+                        x1 - x0, y1 - y0, builds);
+        }
+    }
+    ID3D11Texture2D_AddRef(s_gc_tex);
+    ID3D11ShaderResourceView_AddRef(s_gc_srv);
+    *otex = s_gc_tex;
+    *osrv = s_gc_srv;
+    *olevels = 11;
     return 1;
 }
 
@@ -6813,7 +7003,12 @@ static ID3D11ShaderResourceView *get_texture(const Nv2aTexture *t, int cube, uns
             }
         }
         LONG epoch = s_tex_epoch;
+        /* Halo 2's glyph cache (LIN_A4R4G4B4 256x256) takes no shortcut: the game writes a letter into it
+         * right before drawing that letter, so it is compared in full at every use. Settled, a new letter was
+         * missed by the sampled compare until the next full one 16-31 frames later, and checked once a frame,
+         * a letter written between two text draws waited for the next frame: letters popped in (issue #18). */
         if (cached && !cached->unsupported && cached->snapshot_bytes == layout.span &&
+            !(t->color == 0x1D && t->width == 256 && t->height == 256 && !cube) &&
             (tex_verified(cached, t->offset, layout.span, 0, 0) ||
              (tex_verify_settled(cached, t->offset, layout.span) &&
               tex_mark_verified(cached, epoch)))) {
@@ -7217,7 +7412,8 @@ static ID3D11ShaderResourceView *get_texture(const Nv2aTexture *t, int cube, uns
         ID3D11Texture2D *ftex;
         ID3D11ShaderResourceView *fsrv;
         unsigned flevels;
-        if (sharp_text_build(snapshot + s0->offset, s0->size / 256u, &ftex, &fsrv, &flevels)) {
+        if (sharp_text_mode() == 2 ? sharp_text_build(snapshot + s0->offset, s0->size / 256u, &ftex, &fsrv, &flevels)
+                                   : glyph_cache_build(snapshot + s0->offset, s0->size / 256u, &ftex, &fsrv, &flevels)) {
             e->orig_tex = e->tex;
             e->orig_srv = e->srv;
             e->orig_levels = e->uploaded_levels ? e->uploaded_levels : 1;
