@@ -7,9 +7,10 @@ Idempotent; run after every `tools.recomp` regeneration of src/recomp/gen.
    stops at the first zero entry and misses the 4 live cases at index 12-15
    (0x1939D8/E1/EA/F3, which store 12..15). Same hand extension as 1.0 recomp_0038.c.
 """
-import re, sys
+import os, re, sys
 from pathlib import Path
-gen = Path(__file__).resolve().parents[1] / "src" / "recomp" / "gen"
+# H2_GEN_DIR: patch another folder (a test copy of a fresh lift) instead of src/recomp/gen
+gen = Path(os.environ.get("H2_GEN_DIR") or Path(__file__).resolve().parents[1] / "src" / "recomp" / "gen")
 
 def patch(path, old, new, marker):
     s = path.read_text(encoding="utf-8")
@@ -603,7 +604,7 @@ patch(p21e, "loc_0008C27C: ;\n",
       "channel client asks close")
 patch(p21e, "void h2_coop_backtrace(const char *what, uint32_t a, uint32_t sp);\n",
       "void h2_coop_backtrace(const char *what, uint32_t a, uint32_t sp);\nvoid h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\n",
-      "void h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\nvoid h2_coop_backtrace")
+      "uint32_t sp);\nvoid h2_coop_trace(")   # (the marker is what it inserts: the old one never matched, so every run added a copy)
 #     ... and the receive decode failure that flags the connection (sub_0009F8C0: decoder [edx+0x18] via the
 #     message table; 0x0009FBA7 is reached when sub_00092710 or the decoder fails, then [ebp+5] = 1 -> the channel
 #     closes with reason 12). Logs the decoder that failed (0 = the header check sub_00092710).
@@ -1012,3 +1013,177 @@ patch(p51, "loc_00160780: ;\n",
       "loc_00160780: ;\n    if (h2_server_hold_spawn(eax)) { SET_LO8(eax, 0); g_ebp = ebp; g_seh_ebp = ebp; esp += 4; return; }   /* dedicated server spectator (hand hook) */\n",
       "h2_server_hold_spawn(eax)")
 patch(p51, "#include <math.h>\n", "#include <math.h>\n\nint h2_server_hold_spawn(uint32_t player);\n", "int h2_server_hold_spawn(uint32_t player);")
+
+# 52. Hand hooks that lived only in the generated code until 2026-12-09 (written from a diff of a fresh lift, patched
+#     by 1-51, against the hand-edited gen): co-op fixes (h2_coop_hold_starve_close: wait for the other PC's level
+#     load; h2_coop_cam_near / fx_nolinger / fx_seen / cam_dist2 / frame_sounds_skip: effects and impact sounds decided
+#     the same on both PCs; h2_coop_dmgresp: damage response call), the server's traces (countdown, map, variant) and
+#     co-op debug traces (h2_coop_ostep, h2_coop_phase, h2_ls_trace, h2_imp_trace, h2_impfx_trace).
+#     After this script, run: python analysis/recover-functions.py 0023E5A2:514 00331F68:2 00412A20:268
+types_h = gen / "recomp_types.h"
+patch(types_h, "#define RECOMP_ABI_CALL(va, fn) (fn)()\n",
+      "/* co-op debug (h2_coop.c): while g_h2_ctrace is set (a dying unit's own update), every direct call's target, return\n"
+      " * value, first stack words and the unit's pose hash are recorded, so two PCs' traces name the first call that differs */\n"
+      "extern volatile int g_h2_ctrace;\n"
+      "void h2_ctrace_ret(uint32_t va);\n"
+      "#define RECOMP_ABI_CALL(va, fn) do { (fn)(); if (g_h2_ctrace) h2_ctrace_ret(va); } while(0)\n",
+      "extern volatile int g_h2_ctrace;")
+# recomp_0007.c
+p52 = find('void sub_00065980(void)\n')
+patch(p52, 'loc_00065980: ;\n    PUSH32(esp, ecx);\n',
+      'loc_00065980: ;\n    h2_server_trace_countdown(ecx, edx, MEM32(esp + 4), MEM32(esp + 8), MEM32(esp + 12), MEM32(esp));   /* dedicated server (hand hook) */\n    PUSH32(esp, ecx);\n',
+      'h2_server_trace_countdown(ecx, edx, MEM32(esp + 4), MEM32(esp + 8), MEM32(esp + 12), MEM32(esp));   /* dedicated server (hand hook) */')
+patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'void h2_server_trace_countdown(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);\n', 'void h2_server_trace_countdown(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);')
+# recomp_0010.c
+p52 = find('void sub_0007B1F0(void)\n')
+patch(p52, 'loc_0007B28F: ;\n    edi = 0x10;\n',
+      'loc_0007B28F: ;\n    if (h2_coop_hold_starve_close()) goto loc_0007B2C4;   /* co-op: the other PC is still loading the level */\n    edi = 0x10;\n',
+      'if (h2_coop_hold_starve_close()) goto loc_0007B2C4;   /* co-op: the other PC is still loading the level */')
+patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'int h2_coop_hold_starve_close(void);\n', 'int h2_coop_hold_starve_close(void);')
+# recomp_0019.c
+p52 = find('void sub_000BE850(void)\n')
+patch(p52, "    int _flags = 0; /* fallback flag var */\n    uint32_t _fa = 0, _fb = 0;\n    int32_t _fas = 0, _fbs = 0;\n    (void)_fa; (void)_fb; (void)_fas; (void)_fbs;\n    ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */\n\nloc_000BE850: ;\n    ecx = MEM32(0x4ECBD0);\n",
+      "    int _flags = 0; /* fallback flag var */\n    uint32_t _h2o = 0;   /* co-op debug: the object */\n    uint32_t _fa = 0, _fb = 0;\n    int32_t _fas = 0, _fbs = 0;\n    (void)_fa; (void)_fb; (void)_fas; (void)_fbs;\n    ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */\n\nloc_000BE850: ;\n    _h2o = MEM32(esp + 4); h2_coop_ostep(_h2o, 0);   /* co-op debug: checkpoint */\n    ecx = MEM32(0x4ECBD0);\n",
+      'uint32_t _h2o = 0;   /* co-op debug: the object */')
+p52 = find('void sub_000BE850(void)\n')
+patch(p52, '    PUSH32(esp, 0x000BE883u); RECOMP_ABI_CALL(0x000BE610u, sub_000BE610); /* call 0x000BE610 */\n\n',
+      '    PUSH32(esp, 0x000BE883u); RECOMP_ABI_CALL(0x000BE610u, sub_000BE610); /* call 0x000BE610 */\n    h2_coop_ostep(_h2o, 1);   /* co-op debug: checkpoint */\n\n',
+      'h2_coop_ostep(_h2o, 1);   /* co-op debug: checkpoint */')
+p52 = find('void sub_000BE850(void)\n')
+patch(p52, '    PUSH32(esp, 0x000BE897u); RECOMP_ABI_CALL(0x000BF0C0u, sub_000BF0C0); /* call 0x000BF0C0 */\n\n',
+      '    PUSH32(esp, 0x000BE897u); RECOMP_ABI_CALL(0x000BF0C0u, sub_000BF0C0); /* call 0x000BF0C0 */\n    h2_coop_ostep(_h2o, 2);   /* co-op debug: checkpoint */\n\n',
+      'h2_coop_ostep(_h2o, 2);   /* co-op debug: checkpoint */')
+p52 = find('void sub_000BE850(void)\n')
+patch(p52, '    PUSH32(esp, 0x000BE911u); RECOMP_ABI_CALL(0x001DBBD0u, sub_001DBBD0); /* call 0x001DBBD0 */\n\n',
+      '    PUSH32(esp, 0x000BE911u); RECOMP_ABI_CALL(0x001DBBD0u, sub_001DBBD0); /* call 0x001DBBD0 */\n    h2_coop_ostep(_h2o, 3);   /* co-op debug: checkpoint */\n\n',
+      'h2_coop_ostep(_h2o, 3);   /* co-op debug: checkpoint */')
+p52 = find('void sub_000BE850(void)\n')
+patch(p52, '    PUSH32(esp, 0x000BE91Bu); RECOMP_ABI_CALL(0x0010DD80u, sub_0010DD80); /* call 0x0010DD80 */\n\n',
+      '    PUSH32(esp, 0x000BE91Bu); RECOMP_ABI_CALL(0x0010DD80u, sub_0010DD80); /* call 0x0010DD80 */\n    h2_coop_ostep(_h2o, 4);   /* co-op debug: checkpoint */\n\n',
+      'h2_coop_ostep(_h2o, 4);   /* co-op debug: checkpoint */')
+p52 = find('void sub_000BE850(void)\n')
+patch(p52, '    PUSH32(esp, 0x000BE946u); RECOMP_ABI_CALL(0x000BFF20u, sub_000BFF20); /* call 0x000BFF20 */\n\n',
+      '    PUSH32(esp, 0x000BE946u); RECOMP_ABI_CALL(0x000BFF20u, sub_000BFF20); /* call 0x000BFF20 */\n    h2_coop_ostep(_h2o, 5);   /* co-op debug: checkpoint */\n\n',
+      'h2_coop_ostep(_h2o, 5);   /* co-op debug: checkpoint */')
+p52 = find('void sub_000BE850(void)\n')
+patch(p52, '    PUSH32(esp, 0x000BE95Eu); RECOMP_ABI_CALL(0x000C0F60u, sub_000C0F60); /* call 0x000C0F60 */\n\n',
+      '    PUSH32(esp, 0x000BE95Eu); RECOMP_ABI_CALL(0x000C0F60u, sub_000C0F60); /* call 0x000C0F60 */\n    h2_coop_ostep(_h2o, 6);   /* co-op debug: checkpoint */\n\n',
+      'h2_coop_ostep(_h2o, 6);   /* co-op debug: checkpoint */')
+p52 = find('void sub_000BE850(void)\n')
+patch(p52, '    PUSH32(esp, 0x000BE96Cu); RECOMP_ABI_CALL(0x000BE850u, sub_000BE850); /* call 0x000BE850 */\n\n',
+      '    PUSH32(esp, 0x000BE96Cu); RECOMP_ABI_CALL(0x000BE850u, sub_000BE850); /* call 0x000BE850 */\n    h2_coop_ostep(_h2o, 7);   /* co-op debug: checkpoint */\n\n',
+      'h2_coop_ostep(_h2o, 7);   /* co-op debug: checkpoint */')
+p52 = find('void sub_000BE850(void)\n')
+patch(p52, '    PUSH32(esp, 0x000BE991u); RECOMP_ABI_CALL(0x000C0200u, sub_000C0200); /* call 0x000C0200 */\n\n',
+      '    PUSH32(esp, 0x000BE991u); RECOMP_ABI_CALL(0x000C0200u, sub_000C0200); /* call 0x000C0200 */\n    h2_coop_ostep(_h2o, 8);   /* co-op debug: checkpoint */\n\n',
+      'h2_coop_ostep(_h2o, 8);   /* co-op debug: checkpoint */')
+patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'void h2_coop_ostep(uint32_t handle, int k);\n', 'void h2_coop_ostep(uint32_t handle, int k);')
+# recomp_0021.c
+p52 = find('void sub_000CC590(void)\n')
+patch(p52, '    g_seh_ebp = ebp;\n    PUSH32(esp, 0x000CC7C5u); RECOMP_ABI_CALL(0x00156840u, sub_00156840); /* call 0x00156840 */\n\n',
+      '    g_seh_ebp = ebp;\n    PUSH32(esp, 0x000CC7C5u); RECOMP_ABI_CALL(0x00156840u, h2_coop_dmgresp); /* call 0x00156840 */\n\n',
+      'PUSH32(esp, 0x000CC7C5u); RECOMP_ABI_CALL(0x00156840u, h2_coop_dmgresp); /* call 0x00156840 */')
+p52 = find('void sub_000D18C0(void)\n')
+patch(p52, '    g_seh_ebp = ebp;\n    PUSH32(esp, 0x000D211Cu); RECOMP_ABI_CALL(0x00156840u, sub_00156840); /* call 0x00156840 */\n\n',
+      '    g_seh_ebp = ebp;\n    PUSH32(esp, 0x000D211Cu); RECOMP_ABI_CALL(0x00156840u, h2_coop_dmgresp); /* call 0x00156840 */\n\n',
+      'PUSH32(esp, 0x000D211Cu); RECOMP_ABI_CALL(0x00156840u, h2_coop_dmgresp); /* call 0x00156840 */')
+p52 = find('void sub_000D2920(void)\n')
+patch(p52, '    g_seh_ebp = ebp;\n    PUSH32(esp, 0x000D2A25u); RECOMP_ABI_CALL(0x00156840u, sub_00156840); /* call 0x00156840 */\n\n',
+      '    g_seh_ebp = ebp;\n    PUSH32(esp, 0x000D2A25u); RECOMP_ABI_CALL(0x00156840u, h2_coop_dmgresp); /* call 0x00156840 */\n\n',
+      'PUSH32(esp, 0x000D2A25u); RECOMP_ABI_CALL(0x00156840u, h2_coop_dmgresp); /* call 0x00156840 */')
+patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'void h2_coop_dmgresp(void);\n', 'void h2_coop_dmgresp(void);')
+# recomp_0022.c
+p52 = find('void sub_000D9A30(void)\n')
+patch(p52, '    g_seh_ebp = ebp;\n    PUSH32(esp, 0x000D9FC0u); RECOMP_ABI_CALL(0x00156840u, sub_00156840); /* call 0x00156840 */\n\n',
+      '    g_seh_ebp = ebp;\n    PUSH32(esp, 0x000D9FC0u); RECOMP_ABI_CALL(0x00156840u, h2_coop_dmgresp); /* call 0x00156840 */\n\n',
+      'PUSH32(esp, 0x000D9FC0u); RECOMP_ABI_CALL(0x00156840u, h2_coop_dmgresp); /* call 0x00156840 */')
+patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'void h2_coop_dmgresp(void);\n', 'void h2_coop_dmgresp(void);')
+# recomp_0030.c
+p52 = find('void sub_0013A9B0(void)\n')
+patch(p52, '    PUSH32(esp, ebx);\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013A9DDu); RECOMP_ABI_CALL(0x0018EE50u, sub_0018EE50); /* call 0x0018EE50 */\n\n',
+      '    PUSH32(esp, ebx);\n    if (h2_coop_frame_sounds_skip()) {   /* co-op: object looping sounds run on the update instead (h2_coop.c) */\n        esp += 4;\n    } else {\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013A9DDu); RECOMP_ABI_CALL(0x0018EE50u, sub_0018EE50); /* call 0x0018EE50 */\n    }\n\n',
+      'if (h2_coop_frame_sounds_skip()) {   /* co-op: object looping sounds run on the update instead (h2_coop.c) */')
+p52 = find('void sub_0013AAC0(void)\n')
+patch(p52, '    h2_coop_game_tick(MEM32(esp), MEM8(esp + 4), MEM32(MEM32(0x51DF54) + 8), MEM32(MEM32(0x4F3CD8)));   /* co-op experiment (hand hook) */\n    SET_LO8(eax, MEM8(esp + 4));\n',
+      '    h2_coop_game_tick(MEM32(esp), MEM8(esp + 4), MEM32(MEM32(0x51DF54) + 8), MEM32(MEM32(0x4F3CD8)));   /* co-op experiment (hand hook) */\n    h2_coop_phase(0);   /* co-op debug: checkpoint */\n    SET_LO8(eax, MEM8(esp + 4));\n',
+      'h2_coop_phase(0);   /* co-op debug: checkpoint */')
+p52 = find('void sub_0013AAC0(void)\n')
+patch(p52, 'loc_0013AB04: ;\n    ebx = esp + 4;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB0Du); RECOMP_ABI_CALL(0x0013B890u, sub_0013B890); /* call 0x0013B890 */\n\nloc_0013AB0D: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB12u); RECOMP_ABI_CALL(0x001D0670u, sub_001D0670); /* call 0x001D0670 */\n\nloc_0013AB12: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB17u); RECOMP_ABI_CALL(0x002037D0u, sub_002037D0); /* call 0x002037D0 */\n\nloc_0013AB17: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB1Cu); RECOMP_ABI_CALL(0x00213930u, sub_00213930); /* call 0x00213930 */\n\nloc_0013AB1C: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB21u); RECOMP_ABI_CALL(0x0015EBA0u, sub_0015EBA0); /* call 0x0015EBA0 */\n\nloc_0013AB21: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB26u); RECOMP_ABI_CALL(0x0019A830u, sub_0019A830); /* call 0x0019A830 */\n\nloc_0013AB26: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB2Bu); RECOMP_ABI_CALL(0x002115D0u, sub_002115D0); /* call 0x002115D0 */\n\nloc_0013AB2B: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB30u); RECOMP_ABI_CALL(0x0013B6F0u, sub_0013B6F0); /* call 0x0013B6F0 */\n\nloc_0013AB30: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB35u); RECOMP_ABI_CALL(0x000B8F40u, sub_000B8F40); /* call 0x000B8F40 */\n\nloc_0013AB35: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB3Au); RECOMP_ABI_CALL(0x001CC8D0u, sub_001CC8D0); /* call 0x001CC8D0 */\n\nloc_0013AB3A: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB3Fu); RECOMP_ABI_CALL(0x000B9090u, sub_000B9090); /* call 0x000B9090 */\n\nloc_0013AB3F: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB44u); RECOMP_ABI_CALL(0x000B9180u, sub_000B9180); /* call 0x000B9180 */\n\nloc_0013AB44: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB49u); RECOMP_ABI_CALL(0x0022D2E0u, sub_0022D2E0); /* call 0x0022D2E0 */\n\nloc_0013AB49: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB4Eu); RECOMP_ABI_CALL(0x00179CD0u, sub_00179CD0); /* call 0x00179CD0 */\n\nloc_0013AB4E: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB53u); RECOMP_ABI_CALL(0x000C3430u, sub_000C3430); /* call 0x000C3430 */\n\nloc_0013AB53: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB58u); RECOMP_ABI_CALL(0x0015F450u, sub_0015F450); /* call 0x0015F450 */\n\nloc_0013AB58: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB5Du); RECOMP_ABI_CALL(0x001503D0u, sub_001503D0); /* call 0x001503D0 */\n\nloc_0013AB5D: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB62u); RECOMP_ABI_CALL(0x001E77B0u, sub_001E77B0); /* call 0x001E77B0 */\n\nloc_0013AB62: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB67u); RECOMP_ABI_CALL(0x0013B920u, sub_0013B920); /* call 0x0013B920 */\n\nloc_0013AB67: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB6Cu); RECOMP_ABI_CALL(0x0013B990u, sub_0013B990); /* call 0x0013B990 */\n\nloc_0013AB6C: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB71u); RECOMP_ABI_CALL(0x0022CA50u, sub_0022CA50); /* call 0x0022CA50 */\n\nloc_0013AB71: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB76u); RECOMP_ABI_CALL(0x0013F160u, sub_0013F160); /* call 0x0013F160 */\n\nloc_0013AB76: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB7Bu); RECOMP_ABI_CALL(0x00125F40u, sub_00125F40); /* call 0x00125F40 */\n\nloc_0013AB7B: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB80u); RECOMP_ABI_CALL(0x0022C130u, sub_0022C130); /* call 0x0022C130 */\n\nloc_0013AB80: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB85u); RECOMP_ABI_CALL(0x00168CA1u, sub_00168CA1); /* call 0x00168CA1 */\n\nloc_0013AB85: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB8Au); RECOMP_ABI_CALL(0x00156480u, sub_00156480); /* call 0x00156480 */\n\nloc_0013AB8A: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB8Fu); RECOMP_ABI_CALL(0x00197772u, sub_00197772); /* call 0x00197772 */\n\nloc_0013AB8F: ;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB94u); RECOMP_ABI_CALL(0x00172060u, sub_00172060); /* call 0x00172060 */\n\nloc_0013AB94: ;\n    eax = MEM32(0x51DF6C);\n',
+      'loc_0013AB04: ;\n    h2_coop_phase(1);   /* co-op debug: checkpoint */\n    ebx = esp + 4;\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB0Du); RECOMP_ABI_CALL(0x0013B890u, sub_0013B890); /* call 0x0013B890 */\n\nloc_0013AB0D: ;\n    h2_coop_phase(2);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB12u); RECOMP_ABI_CALL(0x001D0670u, sub_001D0670); /* call 0x001D0670 */\n\nloc_0013AB12: ;\n    h2_coop_phase(3);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB17u); RECOMP_ABI_CALL(0x002037D0u, sub_002037D0); /* call 0x002037D0 */\n\nloc_0013AB17: ;\n    h2_coop_phase(4);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB1Cu); RECOMP_ABI_CALL(0x00213930u, sub_00213930); /* call 0x00213930 */\n\nloc_0013AB1C: ;\n    h2_coop_phase(5);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB21u); RECOMP_ABI_CALL(0x0015EBA0u, sub_0015EBA0); /* call 0x0015EBA0 */\n\nloc_0013AB21: ;\n    h2_coop_phase(6);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB26u); RECOMP_ABI_CALL(0x0019A830u, sub_0019A830); /* call 0x0019A830 */\n\nloc_0013AB26: ;\n    h2_coop_phase(7);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB2Bu); RECOMP_ABI_CALL(0x002115D0u, sub_002115D0); /* call 0x002115D0 */\n\nloc_0013AB2B: ;\n    h2_coop_phase(8);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB30u); RECOMP_ABI_CALL(0x0013B6F0u, sub_0013B6F0); /* call 0x0013B6F0 */\n\nloc_0013AB30: ;\n    h2_coop_phase(9);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB35u); RECOMP_ABI_CALL(0x000B8F40u, sub_000B8F40); /* call 0x000B8F40 */\n\nloc_0013AB35: ;\n    h2_coop_phase(10);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB3Au); RECOMP_ABI_CALL(0x001CC8D0u, sub_001CC8D0); /* call 0x001CC8D0 */\n\nloc_0013AB3A: ;\n    h2_coop_phase(11);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB3Fu); RECOMP_ABI_CALL(0x000B9090u, sub_000B9090); /* call 0x000B9090 */\n\nloc_0013AB3F: ;\n    h2_coop_phase(12);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB44u); RECOMP_ABI_CALL(0x000B9180u, sub_000B9180); /* call 0x000B9180 */\n\nloc_0013AB44: ;\n    h2_coop_phase(13);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB49u); RECOMP_ABI_CALL(0x0022D2E0u, sub_0022D2E0); /* call 0x0022D2E0 */\n\nloc_0013AB49: ;\n    h2_coop_phase(14);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB4Eu); RECOMP_ABI_CALL(0x00179CD0u, sub_00179CD0); /* call 0x00179CD0 */\n\nloc_0013AB4E: ;\n    h2_coop_phase(15);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB53u); RECOMP_ABI_CALL(0x000C3430u, sub_000C3430); /* call 0x000C3430 */\n\nloc_0013AB53: ;\n    h2_coop_phase(16);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB58u); RECOMP_ABI_CALL(0x0015F450u, sub_0015F450); /* call 0x0015F450 */\n\nloc_0013AB58: ;\n    h2_coop_phase(17);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB5Du); RECOMP_ABI_CALL(0x001503D0u, sub_001503D0); /* call 0x001503D0 */\n\nloc_0013AB5D: ;\n    h2_coop_phase(18);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB62u); RECOMP_ABI_CALL(0x001E77B0u, sub_001E77B0); /* call 0x001E77B0 */\n\nloc_0013AB62: ;\n    h2_coop_phase(19);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB67u); RECOMP_ABI_CALL(0x0013B920u, sub_0013B920); /* call 0x0013B920 */\n\nloc_0013AB67: ;\n    h2_coop_phase(20);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB6Cu); RECOMP_ABI_CALL(0x0013B990u, sub_0013B990); /* call 0x0013B990 */\n\nloc_0013AB6C: ;\n    h2_coop_phase(21);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB71u); RECOMP_ABI_CALL(0x0022CA50u, sub_0022CA50); /* call 0x0022CA50 */\n\nloc_0013AB71: ;\n    h2_coop_phase(22);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB76u); RECOMP_ABI_CALL(0x0013F160u, sub_0013F160); /* call 0x0013F160 */\n\nloc_0013AB76: ;\n    h2_coop_phase(23);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB7Bu); RECOMP_ABI_CALL(0x00125F40u, sub_00125F40); /* call 0x00125F40 */\n\nloc_0013AB7B: ;\n    h2_coop_phase(24);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB80u); RECOMP_ABI_CALL(0x0022C130u, sub_0022C130); /* call 0x0022C130 */\n\nloc_0013AB80: ;\n    h2_coop_phase(25);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB85u); RECOMP_ABI_CALL(0x00168CA1u, sub_00168CA1); /* call 0x00168CA1 */\n\nloc_0013AB85: ;\n    h2_coop_phase(26);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB8Au); RECOMP_ABI_CALL(0x00156480u, sub_00156480); /* call 0x00156480 */\n\nloc_0013AB8A: ;\n    h2_coop_phase(27);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB8Fu); RECOMP_ABI_CALL(0x00197772u, sub_00197772); /* call 0x00197772 */\n\nloc_0013AB8F: ;\n    h2_coop_phase(28);   /* co-op debug: checkpoint */\n    g_ebp = ebp; /* frame stays current across calls */\n    g_seh_ebp = ebp;\n    PUSH32(esp, 0x0013AB94u); RECOMP_ABI_CALL(0x00172060u, sub_00172060); /* call 0x00172060 */\n\nloc_0013AB94: ;\n    h2_coop_phase(29);   /* co-op debug: checkpoint */\n    eax = MEM32(0x51DF6C);\n',
+      'h2_coop_phase(1);   /* co-op debug: checkpoint */')
+patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'void h2_coop_phase(int k);\n', 'void h2_coop_phase(int k);')
+patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'int h2_coop_frame_sounds_skip(void);\n', 'int h2_coop_frame_sounds_skip(void);')
+# recomp_0035.c
+p52 = find('void sub_0016E8A0(void)\n')
+patch(p52, 'loc_0016E8A0: ;\n    PUSH32(esp, ebx);\n',
+      'loc_0016E8A0: ;\n    if (edx == MEM32(0x4F9B5C)) h2_ls_trace(4, eax, MEM32(esp), 0, 0);\n    PUSH32(esp, ebx);\n',
+      'if (edx == MEM32(0x4F9B5C)) h2_ls_trace(4, eax, MEM32(esp), 0, 0);')
+patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'void h2_ls_trace(int kind, uint32_t h, uint32_t caller, uint32_t a, uint32_t b);\n', 'void h2_ls_trace(int kind, uint32_t h, uint32_t caller, uint32_t a, uint32_t b);')
+# recomp_0036.c
+p52 = find('void sub_001755B0(void)\n')
+patch(p52, 'loc_001755B0: ;\n    PUSH32(esp, ebx);\n',
+      'loc_001755B0: ;\n    /* co-op: the answer comes from this PC\'s own cameras, and impacts make their sounds and effects (sub_0018B1D0)\n     * and effect parts skip or draw the local seed (sub_0017D730) by it. Inside a lockstep tick it is "near" on both\n     * PCs. */\n    if (h2_coop_cam_near()) { SET_LO8(eax, 1); g_ebp = ebp; g_seh_ebp = ebp; esp += 4; return; }\n    PUSH32(esp, ebx);\n',
+      "/* co-op: the answer comes from this PC's own cameras, and impacts make their sounds and effects (sub_0018B1D0)")
+p52 = find('void sub_00179CD0(void)\n')
+patch(p52, 'loc_00179D4E: ;\n    _fa = (uint32_t)(MEM32(eax + 0xFC)) & 0xFFFFFFFFu; _fb = (uint32_t)(0xFFFFFFFFu) & 0xFFFFFFFFu;\n',
+      'loc_00179D4E: ;\n    /* co-op: a finished effect waited here for its particle systems (+0xFC), which each PC makes from its own camera,\n     * so it lingered on one PC only and the next effects took other slots (processed, and pushing, in another order).\n     * Inside a lockstep tick it goes now; sub_0017A2F0 ends its particle systems with it. */\n    if (h2_coop_fx_nolinger()) goto loc_00179D57;\n    _fa = (uint32_t)(MEM32(eax + 0xFC)) & 0xFFFFFFFFu; _fb = (uint32_t)(0xFFFFFFFFu) & 0xFFFFFFFFu;\n',
+      '/* co-op: a finished effect waited here for its particle systems (+0xFC), which each PC makes from its own camera,')
+patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'int h2_coop_cam_near(void);\n', 'int h2_coop_cam_near(void);')
+patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'int h2_coop_fx_nolinger(void);\n', 'int h2_coop_fx_nolinger(void);')
+# recomp_0037.c
+p52 = find('void sub_0017C5C0(void)\n')
+patch(p52, 'loc_0017C5FC: ;\n    edx = SX16(LO16(ecx));\n',
+      "loc_0017C5FC: ;\n    /* co-op: whether an effect is seen came from this PC's own camera (cluster visibility, then the view cone), and an\n     * effect that went out of sight could be ended on that PC alone (sub_0017A4A0). Inside a lockstep tick every effect\n     * counts as seen, on both PCs. */\n    if (h2_coop_fx_seen()) { SET_LO8(eax, 0); goto loc_0017C646; }\n    edx = SX16(LO16(ecx));\n",
+      "/* co-op: whether an effect is seen came from this PC's own camera (cluster visibility, then the view cone), and an")
+patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'int h2_coop_fx_seen(void);\n', 'int h2_coop_fx_seen(void);')
+# recomp_0038.c
+p52 = find('void sub_0018BD80(void)\n')
+patch(p52, 'loc_0018BD93: ;\n    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0xFFFFFFFFu) & 0xFFFFFFFFu;\n',
+      'loc_0018BD93: ;\n    h2_ls_trace(3, eax, MEM32(esp), esi, edi);\n    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0xFFFFFFFFu) & 0xFFFFFFFFu;\n',
+      'h2_ls_trace(3, eax, MEM32(esp), esi, edi);')
+patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'void h2_ls_trace(int kind, uint32_t h, uint32_t caller, uint32_t a, uint32_t b);\n', 'void h2_ls_trace(int kind, uint32_t h, uint32_t caller, uint32_t a, uint32_t b);')
+# recomp_0039.c
+p52 = find('void sub_00194EE5(void)\n')
+patch(p52, 'loc_00194EE5: ;\n    eax = MEM32(esp + 4);\n',
+      'loc_00194EE5: ;\n    h2_server_trace_map(esi, MEM32(esp + 4), MEM32(esp));   /* dedicated server (hand hook) */\n    eax = MEM32(esp + 4);\n',
+      'h2_server_trace_map(esi, MEM32(esp + 4), MEM32(esp));   /* dedicated server (hand hook) */')
+p52 = find('void sub_00194F1B(void)\n')
+patch(p52, 'loc_00194F1B: ;\n    PUSH32(esp, ebx);\n',
+      'loc_00194F1B: ;\n    h2_server_trace_variant(MEM32(esp + 4), MEM32(esp));   /* dedicated server (hand hook) */\n    PUSH32(esp, ebx);\n',
+      'h2_server_trace_variant(MEM32(esp + 4), MEM32(esp));   /* dedicated server (hand hook) */')
+patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'void h2_server_trace_map(uint32_t, uint32_t, uint32_t);\n', 'void h2_server_trace_map(uint32_t, uint32_t, uint32_t);')
+patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'void h2_server_trace_variant(uint32_t, uint32_t);\n', 'void h2_server_trace_variant(uint32_t, uint32_t);')
+# recomp_0055.c
+p52 = find('void sub_0022CEA0(void)\n')
+patch(p52, 'loc_0022CEB3: ;\n    ebx = MEM32(edx + 0x44);\n',
+      'loc_0022CEB3: ;\n    h2_imp_trace(1, eax, MEM32(esp + 0x10), MEM32(ebp + 4), MEM32(ebp + 0x10));\n    ebx = MEM32(edx + 0x44);\n',
+      'h2_imp_trace(1, eax, MEM32(esp + 0x10), MEM32(ebp + 4), MEM32(ebp + 0x10));')
+p52 = find('void sub_0022D0A0(void)\n')
+patch(p52, 'loc_0022D0A0: ;\n    _fb = (uint32_t)(0xC) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* sub source, before the write */\n',
+      'loc_0022D0A0: ;\n    h2_imp_trace(2, MEM32(esp + 4), MEM32(esp), 0, 0);\n    _fb = (uint32_t)(0xC) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* sub source, before the write */\n',
+      'h2_imp_trace(2, MEM32(esp + 4), MEM32(esp), 0, 0);')
+p52 = find('void sub_0022D2E0(void)\n')
+patch(p52, '    eax = MEM32(edi + 0x30);\n    esi = esi | 0xFFFFFFFFu;\n    _fa = (uint32_t)(esi) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* or result */\n    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(esi) & 0xFFFFFFFFu;\n',
+      "    eax = MEM32(edi + 0x30);\n    esi = esi | 0xFFFFFFFFu;\n    /* co-op: the sound handles (+0x30..+0x3C) are cleared by the audio side from this PC's own listener, so an\n     * impact out of contact goes by its age alone (the rule for one whose sounds still play) on both PCs */\n    if (h2_coop_frame_sounds_skip()) goto loc_0022D434;\n    _fa = (uint32_t)(esi) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* or result */\n    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(esi) & 0xFFFFFFFFu;\n",
+      "/* co-op: the sound handles (+0x30..+0x3C) are cleared by the audio side from this PC's own listener, so an")
+p52 = find('void sub_0022FEA0(void)\n')
+patch(p52, 'loc_0022FEA0: ;\n    PUSH32(esp, ebp);\n',
+      'loc_0022FEA0: ;\n    h2_impfx_trace(ebx, MEM32(esp), xmm5.f[0]);   /* co-op debug: impact effect decision inputs */\n    PUSH32(esp, ebp);\n',
+      'h2_impfx_trace(ebx, MEM32(esp), xmm5.f[0]);   /* co-op debug: impact effect decision inputs */')
+p52 = find('void sub_0022FEA0(void)\n')
+patch(p52, '    MEM32(ebx + 0x30) = eax;\n    PUSH32(esp, edx);\n',
+      '    MEM32(ebx + 0x30) = eax;\n    h2_ls_trace(5, eax, 0x2305ECu, ebx, esi);   /* co-op debug: an impact made its looping sound */\n    PUSH32(esp, edx);\n',
+      'h2_ls_trace(5, eax, 0x2305ECu, ebx, esi);   /* co-op debug: an impact made its looping sound */')
+p52 = find('void sub_0022FEA0(void)\n')
+patch(p52, '    MEM32(ebx + 0x34) = eax;\n    PUSH32(esp, edx);\n',
+      '    MEM32(ebx + 0x34) = eax;\n    h2_ls_trace(5, eax, 0x230612u, ebx, esi);   /* co-op debug: an impact made its looping sound */\n    PUSH32(esp, edx);\n',
+      'h2_ls_trace(5, eax, 0x230612u, ebx, esi);   /* co-op debug: an impact made its looping sound */')
+p52 = find('void sub_00230F60(void)\n')
+patch(p52, 'loc_00230F60: ;\n    xmm0 = XMM_SCALAR(MEMF(0x455DC4)); /* movss */\n',
+      'loc_00230F60: ;\n    { float _d2; if (h2_coop_cam_dist2(ebx, &_d2)) { xmm0 = XMM_SCALAR(_d2); edx = MEM32(esp + 4); g_ebp = ebp; g_seh_ebp = ebp; esp += 8; return; } } /* Patch 49 */\n    xmm0 = XMM_SCALAR(MEMF(0x455DC4)); /* movss */\n',
+      '{ float _d2; if (h2_coop_cam_dist2(ebx, &_d2)) { xmm0 = XMM_SCALAR(_d2); edx = MEM32(esp + 4); g_ebp = ebp; g_seh_ebp = ebp; esp += 8; return; } } /* Patch 49 */')
+patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'void h2_ls_trace(int kind, uint32_t h, uint32_t caller, uint32_t a, uint32_t b);\n', 'void h2_ls_trace(int kind, uint32_t h, uint32_t caller, uint32_t a, uint32_t b);')
+patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'void h2_imp_trace(int kind, uint32_t h, uint32_t caller, uint32_t a, uint32_t b);\n', 'void h2_imp_trace(int kind, uint32_t h, uint32_t caller, uint32_t a, uint32_t b);')
+patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'void h2_impfx_trace(uint32_t imp, uint32_t ret, float x5);\n', 'void h2_impfx_trace(uint32_t imp, uint32_t ret, float x5);')
+patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'int h2_coop_frame_sounds_skip(void);\n', 'int h2_coop_frame_sounds_skip(void);')
+patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'int h2_coop_cam_dist2(uint32_t pt, float *out);\n', 'int h2_coop_cam_dist2(uint32_t pt, float *out);')
