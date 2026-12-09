@@ -39,6 +39,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 #include "h2_layout.h"
 #include "gen/recomp_types.h"
@@ -145,6 +146,44 @@ void h2_mouse_pad_end(unsigned short *buttons, unsigned char *analog)
 static float getf(uint32_t va) { uint32_t u = MEM32(va); float f; memcpy(&f, &u, 4); return f; }
 static void putf(uint32_t va, float f) { uint32_t u; memcpy(&u, &f, 4); MEM32(va) = u; }
 
+/* Scoped aim (GitHub issue #23: "aiming feels sluggish/floaty when using sniper rifle scopes"). The game divides
+ * the look stick's turn by the zoom's magnification (retail 0x185BE0: 1 / function_c8880(unit, zoom level)), so a
+ * scope turns the view as fast on screen as without it. The mouse is added after that, so through a 5x or 10x scope
+ * it turned 5 or 10 times as fast on screen and every small correction overshot. Here it is divided the same way:
+ * by how much narrower the view is than unzoomed, tan(v/2) / tan(v0/2), v the first player's vertical field of view
+ * (observer camera 0x48BA34 + 0x28) and v0 the last one seen unzoomed. The zoom level is the player's look entry's
+ * +0x2E (-1: not zoomed; entries 0x94 bytes from *0x4F9B54 + 0x14, as sub_0018A300 itself reads them). A ratio of
+ * tangents is the same whether or not the field of view setting widened both (h2_interp.c view_adjust). */
+#define LOOK_ENTRIES_PTR 0x4F9B54u
+#define LOOK_ZOOM_LEVEL  0x2Eu
+#define PLAYER0_FOV      (0x48BA34u + 0x28u)
+static float s_unzoomed_fov;
+static float zoom_scale(void)
+{
+    uint32_t look = MEM32(LOOK_ENTRIES_PTR);
+    float v = getf(PLAYER0_FOV), r;
+    int16_t zoom;
+    if (look < 0x10000u || !(v > 0.02f && v < 3.0f))
+        return 1.0f;
+    zoom = (int16_t)MEM16(look + 0x14u + LOOK_ZOOM_LEVEL);
+    if (zoom == -1) {
+        s_unzoomed_fov = v;
+        return 1.0f;
+    }
+    if (!(s_unzoomed_fov > 0.02f) || v >= s_unzoomed_fov)
+        return 1.0f;
+    r = tanf(v * 0.5f) / tanf(s_unzoomed_fov * 0.5f);
+    {   /* say each new zoom once (a test can read the log) */
+        static int16_t said = -1;
+        if (zoom != said) {
+            said = zoom;
+            fprintf(stderr, "[H2-MOUSE] zoom level %d: mouse turn x%.3f (field of view %.4f, unzoomed %.4f)\n",
+                    zoom, r, v, s_unzoomed_fov);
+        }
+    }
+    return r < 0.02f ? 0.02f : r;
+}
+
 /* Entry hook of the generated sub_0018A300 (its first line). The local player
  * comes in eax (the TU 1.5 build passes it in a register: `mov ecx, eax;
  * imul ecx, 0x94`); the stack is the caller's: [esp] return address,
@@ -176,7 +215,7 @@ void sub_0018A300_enter(void)
     }
     s_last_turn = now;
     s = halo2_settings_get();
-    scale = RAD_PER_COUNT * (float)s->mouse_sens / 100.0f;
+    scale = RAD_PER_COUNT * (float)s->mouse_sens / 100.0f * zoom_scale();
     /* Halo's yaw grows to the left and its pitch upwards; the mouse's x grows
      * to the right and its y downwards. */
     putf(esp + 4, getf(esp + 4) - (float)dx * scale);
