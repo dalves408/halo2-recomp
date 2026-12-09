@@ -615,6 +615,17 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         }
         return m == WM_XBUTTONDOWN || m == WM_XBUTTONUP ? TRUE : 0;
 
+    /* Alt pressed and let go on its own (lParam 0) asks Windows to enter the
+     * window's menu bar: the window has none, but the menu loop it starts
+     * held this thread until the next key or click, and the picture froze
+     * (2026-12-08, Halo 2: no new frame for 20 s and more, and the frame-rate
+     * policy took the stall for a slow PC). Alt+Space (the window menu) and
+     * Alt+F4 still work. */
+    case WM_SYSCOMMAND:
+        if ((w & 0xFFF0) == SC_KEYMENU && l == 0)
+            return 0;
+        break;
+
     /* Alt-tabbing away with a key held would leave it held for ever. */
     case WM_KILLFOCUS:
         xbox_InputKeysClear();

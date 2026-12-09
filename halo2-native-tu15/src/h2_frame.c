@@ -150,6 +150,14 @@ static LRESULT CALLBACK frame_proc(HWND h, UINT m, WPARAM w, LPARAM l)
             return 0;
         }
         break;
+    case WM_SYSCOMMAND:
+        /* Alt pressed and let go on its own (lParam 0): Windows starts this frame's menu loop (it has no menu),
+         * which held the game window's input with it (another process, attached to this thread's input): the
+         * picture froze until the next key or click (2026-12-08, MF: 20 s and more), and Auto frame rate took the
+         * stall for a slow PC and went to 30 fps (GitHub issue #23 follow-up). Alt+Space and Alt+F4 still work. */
+        if ((w & 0xFFF0) == SC_KEYMENU && l == 0)
+            return 0;
+        break;
     case WM_SIZE:
         fit_child();
         InvalidateRect(h, NULL, FALSE);

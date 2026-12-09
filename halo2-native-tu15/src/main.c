@@ -623,13 +623,44 @@ static void fps_apply(int setting, int in_match)
 
 #define FPS_WINDOW_MS 5000
 #define FPS_WINDOWS 4
+/* Is the foreground window ours (or, under RECOMP_FB_PARENT, does it hold one of ours)? */
+static BOOL CALLBACK fps_child_is_ours(HWND h, LPARAM found)
+{
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (pid != GetCurrentProcessId())
+        return TRUE;
+    *(int *)found = 1;
+    return FALSE;
+}
+static int fps_game_in_front(void)
+{
+    DWORD pid = 0;
+    int found = 0;
+    HWND fg = GetForegroundWindow();
+    if (!fg)
+        return 0;
+    GetWindowThreadProcessId(fg, &pid);
+    if (pid == GetCurrentProcessId())
+        return !IsIconic(fg);
+    EnumChildWindows(fg, fps_child_is_ours, (LPARAM)&found);
+    return found;
+}
+
+/* Only play the player is watching is judged (GitHub issue #23 follow-up, 2026-12-08): a 5-second window in which
+ * the game was not in front (another window, minimized) or the picture stalled -- under 3 frames in a half second:
+ * a window being dragged, the Alt menu loop (fb_present.c), a hitch -- says nothing about this PC's speed. On MF a
+ * 20-second stall counted as slow windows put Auto at 30 fps for the session, and at 30 fps the view turns 30 times a
+ * second: a mouse move took up to 33 ms to show instead of up to 17. Such windows are skipped (logged, the first few). */
+#define FPS_STALL_FLIPS 3
+
 static DWORD WINAPI halo2_fps_policy(LPVOID unused)
 {
     const char *live60 = getenv("RECOMP_HALO2_LIVE_60");
     int live_rule = getenv("RECOMP_NET") && !(live60 && *live60 == '1');
-    int setting_was = fps_setting(), in_match_was = 0, n = 0;
+    int setting_was = fps_setting(), in_match_was = 0, n = 0, unjudged = 0, said_unjudged = 0;
     double hist[FPS_WINDOWS];
-    uint32_t f0 = halo2_gpu_flip_count(), d0 = halo2_gpu_draw_count();
+    uint32_t f0 = halo2_gpu_flip_count(), d0 = halo2_gpu_draw_count(), f_last = f0;
     double c0 = halo2_gpu_compile_ms();
     DWORD t0 = GetTickCount();
     (void)unused;
@@ -640,8 +671,17 @@ static DWORD WINAPI halo2_fps_policy(LPVOID unused)
         setting = fps_setting();
         in_match = live_rule && nat_live_match_recent(10000);
         now = GetTickCount();
+        {   /* this half second: in front, and drawing? */
+            uint32_t f_now = halo2_gpu_flip_count();
+            if (f_now - f_last < FPS_STALL_FLIPS)
+                unjudged |= 1;
+            if (!fps_game_in_front())
+                unjudged |= 2;
+            f_last = f_now;
+        }
         if (halo2_overlay_active()) {            /* F1 or the shader build: paused, not slow */
             f0 = halo2_gpu_flip_count(); d0 = halo2_gpu_draw_count(); c0 = halo2_gpu_compile_ms(); t0 = now;
+            unjudged = 0;
             fps_apply(setting, in_match);
             continue;
         }
@@ -658,12 +698,22 @@ static DWORD WINAPI halo2_fps_policy(LPVOID unused)
             in_match_was = in_match;
             n = 0;                               /* judge afresh */
             f0 = halo2_gpu_flip_count(); d0 = halo2_gpu_draw_count(); c0 = halo2_gpu_compile_ms(); t0 = now;
+            unjudged = 0;
         } else if (now - t0 >= FPS_WINDOW_MS) {
             uint32_t f = halo2_gpu_flip_count(), d = halo2_gpu_draw_count();
             double c = halo2_gpu_compile_ms(), secs = (now - t0) / 1000.0;
             double play = secs - (c - c0) / 1000.0;     /* the window less its shader builds */
-            if (setting == 0 && !s_fps_auto_low && !in_match && !s_fps_forced30 && f != f0 &&
-                (double)(d - d0) / (f - f0) >= 100.0 && play >= secs / 2.0) {
+            int judged = setting == 0 && !s_fps_auto_low && !in_match && !s_fps_forced30 && f != f0 &&
+                         (double)(d - d0) / (f - f0) >= 100.0 && play >= secs / 2.0;
+            if (judged && unjudged) {
+                if (said_unjudged < 8) {
+                    said_unjudged++;
+                    fprintf(stderr, "[FPS] Auto: %.1f fps window not judged (%s)\n", (f - f0) / play,
+                            (unjudged & 2) ? "game not in front" : "the picture stalled");
+                }
+                judged = 0;
+            }
+            if (judged) {
                 int i, slow = 0;
                 double sum = 0.0;
                 hist[n % FPS_WINDOWS] = (f - f0) / play;
@@ -680,6 +730,7 @@ static DWORD WINAPI halo2_fps_policy(LPVOID unused)
                 }
             }
             f0 = f; d0 = d; c0 = c; t0 = now;
+            unjudged = 0;
         }
         fps_apply(setting, in_match);
     }
