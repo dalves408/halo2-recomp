@@ -57,9 +57,8 @@ target_include_directories(xbox_kernel PUBLIC
     ${XBOXRECOMP_SRC_DIR}
 )
 
-if(WIN32)
-    target_sources(xbox_kernel PRIVATE kernel_vdisk.c)
-endif()
+# The in-memory raw disk devices: Win32 and POSIX (kernel_vdisk.c).
+target_sources(xbox_kernel PRIVATE kernel_vdisk.c)
 
 if(WIN32)
     # platform is an INTERFACE target on Windows: it contributes the src/

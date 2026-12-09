@@ -1549,7 +1549,11 @@ LPVOID VirtualAlloc(LPVOID address, SIZE_T size, DWORD allocationType, DWORD pro
     /* MEM_COMMIT on a region already reserved by a prior VirtualAlloc:
      * just adjust protection. */
     if ((allocationType & MEM_COMMIT) && !(allocationType & MEM_RESERVE) && address) {
-        if (mprotect(address, size, prot) == 0)
+        /* Whole pages, as Win32 commits them (see VirtualProtect). */
+        uintptr_t pg = (uintptr_t)sysconf(_SC_PAGESIZE);
+        uintptr_t lo = (uintptr_t)address & ~(pg - 1);
+        uintptr_t hi = ((uintptr_t)address + size + pg - 1) & ~(pg - 1);
+        if (mprotect((void *)lo, hi - lo, prot) == 0)
             return address;
         /* fall through to a fresh mapping */
     }
@@ -1599,15 +1603,30 @@ BOOL VirtualFree(LPVOID address, SIZE_T size, DWORD freeType)
         if (size == 0) return FALSE;
         return munmap(address, size) == 0;
     }
-    if (freeType & MEM_DECOMMIT)
-        return mprotect(address, size, PROT_NONE) == 0;
+    if (freeType & MEM_DECOMMIT) {
+        uintptr_t pg = (uintptr_t)sysconf(_SC_PAGESIZE);
+        uintptr_t lo = (uintptr_t)address & ~(pg - 1);
+        uintptr_t hi = ((uintptr_t)address + size + pg - 1) & ~(pg - 1);
+        return mprotect((void *)lo, hi - lo, PROT_NONE) == 0;
+    }
     return TRUE;
 }
 
 BOOL VirtualProtect(LPVOID address, SIZE_T size, DWORD newProtect, PDWORD oldProtect)
 {
+    /* Win32 applies the change to every page the range touches: the address
+     * is rounded down and the end up. mprotect wants a page-aligned start and
+     * fails EINVAL otherwise, which left the pages as they were. Halo 2 opens
+     * part of a read-only pool with MmSetAddressProtect(0x8006E3C0, ...) and
+     * then writes there; with the call refused, the first write faulted. */
+    uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+    uintptr_t lo = (uintptr_t)address & ~(page - 1);
+    uintptr_t hi = ((uintptr_t)address + size + page - 1) & ~(page - 1);
+
     if (oldProtect) *oldProtect = PAGE_READWRITE;
-    return mprotect(address, size, prot_from_page(newProtect)) == 0;
+    if (size == 0)
+        hi = lo + page;
+    return mprotect((void *)lo, hi - lo, prot_from_page(newProtect)) == 0;
 }
 
 /* ===================================================================== */
@@ -1656,20 +1675,32 @@ VOID GetLocalTime(LPSYSTEMTIME st)
     fill_systemtime(st, &tm, ts.tv_nsec);
 }
 
+uint64_t xbox_HostNowNs(void);   /* host_time.c: CLOCK_MONOTONIC, or the TSC when the kernel's clock is slow */
+
+/* Milliseconds since this process started, plus an hour, not since the PC started. Code written against Windows
+ * starts its timers at 0 and tests (LONG)(now - t) > 0; past 24.8 days of uptime that is negative and the timer
+ * never comes due. A server on an Unraid box up 33 days never pressed a button (2026-12-08). The hour keeps
+ * "t = 0 means long ago" true from the first frame, as on a freshly started PC. */
 ULONGLONG GetTickCount64(void)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (ULONGLONG)ts.tv_sec * 1000ULL + (ULONGLONG)ts.tv_nsec / 1000000ULL;
+    static ULONGLONG base;
+    ULONGLONG ms = (ULONGLONG)(xbox_HostNowNs() / 1000000ULL);
+    ULONGLONG b = __atomic_load_n(&base, __ATOMIC_RELAXED);
+    if (!b) {
+        ULONGLONG want = ms - 3600000ULL + 1;          /* never 0 */
+        if (!__atomic_compare_exchange_n(&base, &b, want, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            ;                                          /* another thread set it: b holds its value */
+        else
+            b = want;
+    }
+    return ms - b + 1;
 }
 
 DWORD GetTickCount(void) { return (DWORD)GetTickCount64(); }
 
 BOOL QueryPerformanceCounter(PLARGE_INTEGER count)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    count->QuadPart = (LONGLONG)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+    count->QuadPart = (LONGLONG)xbox_HostNowNs();
     return TRUE;
 }
 

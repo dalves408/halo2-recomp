@@ -504,6 +504,10 @@ typedef struct {
 
 static WaveOutState g_waveout = { 0 };
 
+/* Set by the title before the APU starts (a dedicated server): open no audio device. The APU
+ * then paces on the host clock, as on a PC with no sound card (mcpx_apu_pace_step). */
+int xbox_audio_off;
+
 void mcpx_apu_monitor_init(MCPXAPUState *d, Error **errp)
 {
     (void)errp;
@@ -518,6 +522,11 @@ void mcpx_apu_monitor_init(MCPXAPUState *d, Error **errp)
         const char *secs = getenv("RECOMP_AUDIO_WAV_SECS");
         if (wav && *wav)
             apu_wav_open(wav, secs ? atof(secs) : 0.0);
+    }
+
+    if (xbox_audio_off) {
+        fprintf(stderr, "[APU] no audio device (sound output off for this process)\n");
+        return;
     }
 
     /* Try XAudio2 first (lower latency) */

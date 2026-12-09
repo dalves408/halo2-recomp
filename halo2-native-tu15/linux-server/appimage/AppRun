@@ -1,0 +1,203 @@
+#!/bin/sh
+# AppRun: the Halo 2 Server AppImage (2026-12-09).
+#
+#   Halo2-Server-x86_64.AppImage          the server with its tray icon (a desktop), else in this terminal
+#   Halo2-Server-x86_64.AppImage -cli     the server in this terminal only
+#   Halo2-Server-x86_64.AppImage console  the running server's console
+#
+# First start:
+#   1. the install folder: this AppImage's folder, or one the player picks. The folder holds everything
+#      (game_files/, data/: settings, logs, profiles); only a pointer to it is kept in
+#      ~/.config/halo2-server/install-dir, so the next start goes straight there.
+#   2. no game files yet: pick the Halo 2 disc image, and the Map Pack's image too if wanted. The server sets
+#      game_files/ (and the Map Pack's maps) up from them, with a progress window.
+#   3. the app menu gets "Halo 2 Server" (tray) and "Halo 2 Server (Terminal)".
+# Dialogs: zenity or kdialog on a desktop; questions in the terminal for -cli. H2_DIR skips step 1.
+
+HERE=$(dirname "$(readlink -f "$0")")
+BIN="$HERE/usr/bin"
+SELF=${APPIMAGE:-$HERE/AppRun}
+CFG="${XDG_CONFIG_HOME:-$HOME/.config}/halo2-server"
+TITLE="Halo 2 Server"
+
+CLI=0
+for a in "$@"; do
+    case "$a" in -cli|--cli) CLI=1 ;; esac
+done
+case "$1" in
+    console|-h|--help) PASS=1 ;;
+    *) PASS=0 ;;
+esac
+
+# ---- how to ask: a desktop dialog, the terminal, or nobody (a service) ----
+UI=none
+if [ "$CLI" = 0 ] && [ -n "$DISPLAY$WAYLAND_DISPLAY" ]; then
+    if command -v kdialog >/dev/null 2>&1 && [ -n "$KDE_FULL_SESSION$KDE_SESSION_VERSION" ]; then UI=kdialog
+    elif command -v zenity >/dev/null 2>&1; then UI=zenity
+    elif command -v kdialog >/dev/null 2>&1; then UI=kdialog
+    fi
+fi
+if [ "$UI" = none ] && [ -t 0 ] && [ -t 1 ]; then UI=tty; fi
+
+say() {     # an information message
+    case "$UI" in
+        zenity) zenity --info --title="$TITLE" --width=420 --text="$1" 2>/dev/null ;;
+        kdialog) kdialog --title "$TITLE" --msgbox "$1" 2>/dev/null ;;
+        *) printf '%s\n' "$1" >&2 ;;
+    esac
+}
+fail() {
+    case "$UI" in
+        zenity) zenity --error --title="$TITLE" --width=420 --text="$1" 2>/dev/null ;;
+        kdialog) kdialog --title "$TITLE" --error "$1" 2>/dev/null ;;
+        *) printf '%s\n' "$1" >&2 ;;
+    esac
+    exit 1
+}
+ask() {     # ask "question" "yes label" "no label": status 0 for yes
+    case "$UI" in
+        zenity) zenity --question --title="$TITLE" --width=460 --text="$1" --ok-label="$2" --cancel-label="$3" 2>/dev/null ;;
+        kdialog) kdialog --title "$TITLE" --yesno "$1" --yes-label "$2" --no-label "$3" 2>/dev/null ;;
+        tty)
+            printf '%s\n  1) %s\n  2) %s\nChoose 1 or 2: ' "$1" "$2" "$3"
+            read -r r
+            [ "$r" = 1 ] ;;
+        *) return 1 ;;
+    esac
+}
+pick_dir() {    # pick_dir start: prints the folder
+    case "$UI" in
+        zenity) zenity --file-selection --directory --title="Choose the Halo 2 Server's folder" --filename="$1/" 2>/dev/null ;;
+        kdialog) kdialog --title "Choose the Halo 2 Server's folder" --getexistingdirectory "$1" 2>/dev/null ;;
+        tty) printf 'Folder for the Halo 2 Server (it is made if missing): ' >&2; read -r r; printf '%s' "$r" ;;
+    esac
+}
+pick_iso() {    # pick_iso title start: prints the file
+    case "$UI" in
+        zenity) zenity --file-selection --title="$1" --filename="$2/" \
+                    --file-filter="Disc images (*.iso *.xiso) | *.iso *.ISO *.xiso *.XISO" --file-filter="All files | *" 2>/dev/null ;;
+        kdialog) kdialog --title "$1" --getopenfilename "$2" "Disc images (*.iso *.ISO *.xiso *.XISO)" 2>/dev/null ;;
+        tty) printf '%s\nPath to the disc image (empty: none): ' "$1" >&2; read -r r; printf '%s' "$r" ;;
+    esac
+}
+
+# ---- the install folder ----
+remember() { mkdir -p "$CFG" && printf '%s\n' "$1" > "$CFG/install-dir"; }
+if [ -n "$H2_DIR" ]; then
+    DIR=$H2_DIR
+else
+    DIR=
+    [ -f "$CFG/install-dir" ] && DIR=$(head -n 1 "$CFG/install-dir")
+    if [ -z "$DIR" ] || [ ! -d "$DIR" ]; then
+        HOME_DIR=$(dirname "$SELF")
+        if [ -f "$HOME_DIR/game_files/default.xbe" ] || [ -f "$HOME_DIR/data/server.ini" ] || [ "$PASS" = 1 ] || [ "$UI" = none ]; then
+            DIR=$HOME_DIR       # an install already there (or no one to ask): this folder
+        elif ask "Where should the Halo 2 Server keep its files (game files, settings, logs)?
+
+This folder: $HOME_DIR" "This folder" "Choose another"; then
+            DIR=$HOME_DIR
+        else
+            DIR=$(pick_dir "$HOME")
+            [ -n "$DIR" ] || exit 0      # cancelled
+        fi
+        mkdir -p "$DIR" 2>/dev/null || fail "The folder $DIR cannot be made."
+        [ -w "$DIR" ] || fail "The Halo 2 Server cannot write to $DIR. Choose a folder of your own."
+        DIR=$(cd "$DIR" && pwd)
+        remember "$DIR"
+    fi
+fi
+export H2_DIR="$DIR"
+[ "$PASS" = 1 ] && exec "$BIN/h2server" "$@"
+
+# ---- the files the server serves and copies (the page, the bots' profile template), refreshed each start ----
+mkdir -p "$DIR/data/webui" "$DIR/data/profile-template" "$DIR/data/logs"
+cp -f "$HERE/usr/share/halo2-server/webui/index.html" "$DIR/data/webui/index.html" 2>/dev/null
+cp -f "$HERE/usr/share/halo2-server/profile-template/profile" "$DIR/data/profile-template/profile" 2>/dev/null
+
+# ---- the app menu: the tray and the terminal (rewritten when the AppImage moves) ----
+if [ -n "$APPIMAGE" ]; then
+    APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+    ICONS="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps"
+    mkdir -p "$APPS" "$ICONS"
+    cp -f "$HERE/halo2-server.png" "$ICONS/halo2-server.png" 2>/dev/null
+    q=$(printf '%s' "$APPIMAGE" | sed 's/["`$\\]/\\&/g')
+    new=$(cat <<EOF
+[Desktop Entry]
+Type=Application
+Name=Halo 2 Server
+Comment=Halo 2 System Link dedicated server (tray icon)
+Exec="$q"
+Icon=halo2-server
+Terminal=false
+Categories=Game;Network;
+EOF
+)
+    if [ "$(cat "$APPS/halo2-server.desktop" 2>/dev/null)" != "$new" ]; then
+        printf '%s\n' "$new" > "$APPS/halo2-server.desktop"
+        cat > "$APPS/halo2-server-terminal.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Halo 2 Server (Terminal)
+Comment=Halo 2 System Link dedicated server in a terminal window
+Exec="$q" -cli
+Icon=halo2-server
+Terminal=true
+Categories=Game;Network;
+EOF
+        command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APPS" >/dev/null 2>&1
+    fi
+fi
+
+# ---- first start: the disc images ----
+if [ ! -f "$DIR/game_files/default.xbe" ] && [ "$UI" != none ] && [ -z "$H2_GAME_ISO" ]; then
+    GAME=$(pick_iso "Choose your Halo 2 disc image" "$DIR")
+    [ -n "$GAME" ] || { say "No Halo 2 disc image chosen. Start the Halo 2 Server again to choose it."; exit 0; }
+    [ -f "$GAME" ] || fail "$GAME was not found."
+    export H2_GAME_ISO="$GAME"
+    if [ ! -f "$DIR/data/mappack.txt" ] && [ -z "$H2_MAPPACK_ISO" ] &&
+       ask "Add the Halo 2 Multiplayer Map Pack too? It needs the Map Pack's disc image." "Choose the Map Pack" "Not now"; then
+        PACK=$(pick_iso "Choose the Map Pack disc image" "$(dirname "$GAME")")
+        [ -n "$PACK" ] && [ -f "$PACK" ] && export H2_MAPPACK_ISO="$PACK"
+    fi
+
+    LOG="$DIR/data/logs/setup-$(date +%Y%m%d-%H%M%S).log"
+    RC="$DIR/data/logs/.setup-status"
+    rm -f "$RC"
+    run_setup() { "$BIN/h2server" -setup 2>&1; echo $? > "$RC"; }
+    case "$UI" in
+        zenity)
+            # 100 only at the very end: the game files reach 100 before the Map Pack starts, and --auto-close
+            # would close the window then (and the setup's output pipe with it)
+            { run_setup | tee "$LOG" | sed -un 's/^\[SETUP\] *\([0-9][0-9]*\)% \(.*\)/\1\n# \2/p' | sed -u 's/^100$/99/'; echo 100; } |
+                zenity --progress --title="$TITLE" --width=480 --text="Setting up the game files..." --auto-close --no-cancel 2>/dev/null ;;
+        kdialog)
+            QD=
+            for q in qdbus qdbus6 qdbus-qt6 qdbus-qt5; do command -v $q >/dev/null 2>&1 && { QD=$q; break; }; done
+            if [ -n "$QD" ] && REF=$(kdialog --title "$TITLE" --progressbar "Setting up the game files..." 100 2>/dev/null); then
+                $QD $REF showCancelButton false >/dev/null 2>&1    # the setup cannot be stopped half-way
+                run_setup | tee "$LOG" | sed -un 's/^\[SETUP\] *\([0-9][0-9]*\)% \(.*\)/\1 \2/p' | while read -r pct text; do
+                    $QD $REF Set "" value "$pct" >/dev/null 2>&1
+                    $QD $REF setLabelText "$text" >/dev/null 2>&1
+                done
+                $QD $REF close >/dev/null 2>&1
+            else
+                kdialog --title "$TITLE" --passivepopup "Setting up the game files (a few minutes)..." 10 2>/dev/null &
+                run_setup > "$LOG"
+            fi ;;
+        *)
+            run_setup | tee "$LOG" ;;
+    esac
+    [ "$(cat "$RC" 2>/dev/null)" = 0 ] || {
+        why=$(grep '^\[SETUP\]' "$LOG" | grep -v '%' | tail -n 3)
+        rm -f "$RC"
+        fail "The game files could not be set up.
+
+$why
+
+Full log: $LOG"
+    }
+    rm -f "$RC"
+    [ "$UI" = tty ] || say "The game files are ready. The Halo 2 Server starts now: its icon is in the system tray."
+fi
+
+exec "$BIN/h2server" "$@"

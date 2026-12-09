@@ -27,6 +27,8 @@ void nvlink_kai_enable(int on);
  * broadcast) in the last `ms` while Kai is on and connected -- a System Link lobby or match joined through Kai. */
 int  nvlink_kai_playing(unsigned ms);
 /* At exit: tell XLink Kai we left. */
+/* The machines heard so far, for a console: one line each (address, frames, last heard); returns how many. */
+int  nvlink_peers(char *out, int n);
 void nvlink_close(void);
 
 #endif

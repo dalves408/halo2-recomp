@@ -32,9 +32,13 @@ input[type=number] { width:72px; }
 .tag { font-size:11px; padding:1px 6px; border-radius:4px; background:#263042; color:#9fb3c8; margin-left:6px; }
 .cur td { background:#12263b; }
 pre { background:#0b0f14; border:1px solid var(--line); border-radius:8px; padding:10px; max-height:320px; overflow:auto; font:12px/1.4 ui-monospace, Consolas, monospace; margin:0; white-space:pre-wrap; }
-#login { position:fixed; inset:0; display:none; place-items:center; background:var(--bg); z-index:20; }
+#login { position:fixed; inset:0; display:none; place-items:center; background:var(--bg); z-index:20; overflow:auto; padding:20px 0; }
 #login form { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:28px; width:320px; }
 #login h1 { font-size:18px; margin:0 0 14px; } #login input { width:100%; margin:6px 0 12px; }
+#login .pub { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 20px; width:320px; margin-top:14px; font-size:13px; }
+#login .pub h2 { font-size:13px; margin:0 0 8px; color:var(--dim); text-transform:uppercase; letter-spacing:.04em; }
+#login .pub ul { margin:6px 0; padding-left:18px; max-height:220px; overflow:auto; }
+.tag.pack { background:#3b2f12; color:#f2cc60; }
 #toast { position:fixed; bottom:18px; left:50%; transform:translateX(-50%); background:#21262d; border:1px solid var(--line); padding:8px 16px; border-radius:8px; display:none; z-index:30; }
 #modal { position:fixed; inset:0; background:rgba(0,0,0,.6); display:none; z-index:10; overflow:auto; }
 #modal .box { background:var(--card); border:1px solid var(--line); border-radius:12px; max-width:900px; margin:40px auto; padding:18px 20px; }
@@ -46,13 +50,15 @@ details { border-top:1px solid var(--line); padding:8px 0; } summary { cursor:po
 </style>
 </head>
 <body>
-<div id="login"><form id="loginForm">
+<div id="login"><div><form id="loginForm">
   <h1>Halo 2 Recomp server</h1>
-  <div class="muted">Password (data\server.ini, [web] password)</div>
+  <div class="muted" id="pwWhere">Password</div>
   <input id="pw" type="password" autocomplete="current-password" autofocus>
   <button class="primary" type="submit">Log in</button>
+  <div class="muted" style="margin-top:10px">This device stays signed in after this.<span id="qrHint"></span></div>
   <div id="loginErr" class="bad" style="margin-top:10px"></div>
-</form></div>
+</form>
+<div id="pubInfo" class="pub" style="display:none"></div></div></div>
 
 <header>
   <h1>Halo 2 Recomp &middot; System Link server</h1>
@@ -63,6 +69,7 @@ details { border-top:1px solid var(--line); padding:8px 0; } summary { cursor:po
   <button id="bSkip" title="Lobby: set up the next entry now. Match: play it after this match">Skip to next</button>
   <button id="bEnd" class="danger" title="End the running match for everyone">End match</button>
   <button id="bLock" title="While locked, anyone who wasn't in the lobby when you locked it is kicked">Lock lobby</button>
+  <button id="bRestart" class="danger" title="Stop and start the whole server again: everyone in the lobby or a match is dropped">Restart Server</button>
   <button id="bLogout" class="small">Log out</button>
 </header>
 
@@ -75,9 +82,14 @@ details { border-top:1px solid var(--line); padding:8px 0; } summary { cursor:po
 
   <section class="card">
     <h2>Server</h2>
+    <div class="row"><label title="The name players see in the System Link game list (the server's own profile). Up to 15 characters.">Server name <input id="sName" type="text" maxlength="15" style="width:170px"></label><span id="sNameNow" class="muted"></span></div>
+    <div class="row"><label title="Each bot's name in the game (up to 15 characters). Empty: the bot keeps the name it has.">Bot 1 <input id="sBot1" type="text" maxlength="15" style="width:130px"></label><label>Bot 2 <input id="sBot2" type="text" maxlength="15" style="width:130px"></label><label>Bot 3 <input id="sBot3" type="text" maxlength="15" style="width:130px"></label><label title="With 4 bots the server's own player is the 4th bot, so it plays under the server's name.">Bot 4 <input id="sBot4" type="text" disabled style="width:130px"></label></div>
+    <div class="muted" style="margin:-2px 0 6px">Names are used when the server starts next.</div>
     <div class="row"><label>Players needed besides the server <input id="sMin" type="number" min="1" max="15"></label></div>
     <div class="row"><label>Wait once enough have joined (s) <input id="sDelay" type="number" min="0" max="600"></label></div>
     <div class="row"><label>Countdown (s) <input id="sCount" type="number" min="3" max="60"></label></div>
+    <div class="row"><label title="Bot players on this PC, up to 4 (with 4 the server's own player is a bot too). They join or leave in the lobby, between matches, and don't count as players needed.">Bots on this server (0-4) <input id="sBots" type="number" min="0" max="4"></label></div>
+    <div class="row"><label title="People always come first: bots only fill the lobby up to this many players (the server's own player counts) and leave, one at a time, as people join. One seat is always kept free for the next person. They come back between matches when people leave.">Bots fill the lobby up to (players, 2-16) <input id="sBotLimit" type="number" min="2" max="16"></label></div>
     <div class="row"><label>Server's own player by default <select id="sHost"><option value="spectator">Spectator (never spawns)</option><option value="bot">Bot</option></select></label></div>
     <div class="row"><button id="bServer" class="primary">Save</button><span id="sDirty" class="dirty"></span></div>
   </section>
@@ -90,14 +102,23 @@ details { border-top:1px solid var(--line); padding:8px 0; } summary { cursor:po
       <button id="bAdd">Add entry</button>
       <button id="bSavePl" class="primary">Save playlist</button>
       <button id="bRevert">Undo changes</button>
-      <span class="muted">Empty score or time: the game type's own. Saved to data\server.ini; the running match keeps its settings.</span>
+      <label title="Play the entries in a random order. Every entry is played once before a new order is drawn, and nothing comes twice in a row. Takes effect from the next match."><input id="sShuffle" type="checkbox"> Shuffle</label>
+      <span class="muted">Empty score or time: the game type's own. Saved to server.ini; the running match keeps its settings.</span>
     </div>
+    <div id="packNote" class="muted" style="margin-top:6px;display:none">Maps marked Map Pack need the Halo 2 Multiplayer Map Pack. A player without it doesn't hold the server up: the game won't start those maps with them in the lobby, so the playlist skips them while they stay. Players see this playlist without the password on this page's sign-in screen.</div>
   </section>
 
   <section class="card">
     <h2>Bans</h2>
     <table><thead><tr><th>Name</th><th>Machine</th><th></th></tr></thead><tbody id="bans"></tbody></table>
     <div class="muted" style="margin-top:8px">A banned player is kicked whenever they join (by name or machine).</div>
+  </section>
+
+  <section class="card">
+    <h2>Signed-in devices</h2>
+    <table><thead><tr><th>Device</th><th>Last seen</th><th></th></tr></thead><tbody id="devices"></tbody></table>
+    <div class="row" style="margin-top:8px"><button id="bSignOthers">Sign out all others</button></div>
+    <div class="muted" style="margin-top:8px">Each device stays signed in (no password) until it's signed out here or isn't used for 180 days.<span id="qrHint2"></span></div>
   </section>
 
   <section class="card">
@@ -128,18 +149,82 @@ async function api(path, form) {
   const opt = form ? { method: "POST", headers: { "X-H2": "1", "Content-Type": "application/x-www-form-urlencoded" },
                        body: new URLSearchParams(form).toString() } : {};
   const r = await fetch(path, Object.assign({ credentials: "same-origin" }, opt));
-  if (r.status === 401 && path !== "/api/login") { showLogin(); throw new Error("login"); }
   const j = await r.json().catch(() => ({}));
+  if (r.status === 401 && path !== "/api/login") { showLogin(j); throw new Error("login"); }
   if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
   return j;
 }
-function showLogin() { $("login").style.display = "grid"; $("pw").focus(); }
+const PACK_NOTE = "Maps marked Map Pack need the Halo 2 Multiplayer Map Pack. Without it you can still play here: " +
+  "the server skips those maps while you're in the lobby. To add them, use your Map Pack disc in Config.exe (EXTRAS) " +
+  "or the Map Pack page in Setup.";
+// for players, without the password: what this server plays (GET /api/info)
+async function loadPubInfo() {
+  let d;
+  try { const r = await fetch("/api/info"); if (!r.ok) return; d = await r.json(); } catch (x) { return; }
+  const box = $("pubInfo"); box.textContent = "";
+  const h = document.createElement("h2"); h.textContent = "This server"; box.appendChild(h);
+  const PHN = { lobby: "in the lobby", match: "in a match", postgame: "after a match", starting: "starting up" };
+  const cur = d.list[d.entry];
+  const p = document.createElement("div");
+  p.textContent = (d.name || "Halo 2 server") + " · " + (PHN[d.phase] || d.phase) + (cur ? ": " + cur.type + " on " + cur.map : "") +
+                  " · " + d.people + (d.people === 1 ? " player" : " players");
+  box.appendChild(p);
+  if (d.list.length) {
+    const s = document.createElement("div"); s.className = "muted"; s.style.marginTop = "8px";
+    s.textContent = "Playlist" + (d.shuffle ? " (random order)" : "") + ":"; box.appendChild(s);
+    const ul = document.createElement("ul");
+    for (const e of d.list) {
+      const li = document.createElement("li"); li.textContent = e.type + " on " + e.map;
+      if (e.pack) { const t = document.createElement("span"); t.className = "tag pack"; t.textContent = "Map Pack"; li.appendChild(t); }
+      ul.appendChild(li);
+    }
+    box.appendChild(ul);
+  }
+  if (d.list.some(e => e.pack)) { const n = document.createElement("div"); n.className = "muted"; n.textContent = PACK_NOTE; box.appendChild(n); }
+  box.style.display = "block";
+}
+// the server says whether it has a tray icon (the Windows server; the Linux / Docker one has none) and where the
+// password is set (a Docker / Unraid container setting, or server.ini)
+function showLogin(h) {
+  h = h || {};
+  $("pwWhere").textContent = h.pw === "container" ? "Password (the Web page password in the container's settings, H2_WEB_PASSWORD)"
+                                                  : "Password (server.ini, [web] password)";
+  $("qrHint").textContent = h.tray ? " No password at all: scan the QR Code from the server's tray icon." : "";
+  $("login").style.display = "grid"; $("pw").focus();
+  loadPubInfo();
+  if (location.hash === "#code") { $("loginErr").textContent = "That QR code was already used or ran out. Scan the new one, or enter the password."; history.replaceState(null, "", "/"); }
+}
+function ago(t) {
+  const s = Date.now() / 1000 - t;
+  return s < 120 ? "now" : s < 7200 ? Math.round(s / 60) + " min ago" : s < 172800 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " days ago";
+}
+async function loadDevices() {
+  let d;
+  try { d = await api("/api/devices"); } catch (x) { return; }
+  const tb = $("devices"); tb.textContent = "";
+  for (const v of d.devices) {
+    const tr = tb.insertRow(), a = tr.insertCell(), b = tr.insertCell(), c = tr.insertCell();
+    a.textContent = v.name + (v.me ? "  (this one)" : ""); a.title = "Signed in " + new Date(v.made * 1000).toLocaleString() + " from " + v.ip;
+    b.textContent = ago(v.seen) + " · " + v.ip; b.className = "muted";
+    const btn = document.createElement("button"); btn.className = "small"; btn.textContent = "Sign out";
+    btn.onclick = async () => {
+      if (v.me && !confirm("Sign this device out? You'll need the password" + (S.tray ? " or a QR code" : "") + " again.")) return;
+      try { await api("/api/signout", { i: v.i }); if (v.me) { location.reload(); return; } loadDevices(); } catch (x) { toast(x.message, true); }
+    };
+    c.appendChild(btn);
+  }
+  if (!d.devices.length) { const tr = tb.insertRow(); tr.insertCell().textContent = "none"; }
+}
+$("bSignOthers").onclick = async () => {
+  if (!confirm("Sign out every other device? They'll need the password" + (S.tray ? " or a QR code" : "") + " again.")) return;
+  try { await api("/api/signout", { others: 1 }); toast("Other devices signed out"); loadDevices(); } catch (x) { toast(x.message, true); }
+};
 $("loginForm").onsubmit = async e => {
   e.preventDefault();
   try { await api("/api/login", { password: $("pw").value }); $("login").style.display = "none"; $("pw").value = ""; start(); }
   catch (x) { $("loginErr").textContent = x.message; }
 };
-$("bLogout").onclick = async () => { await api("/api/logout", {}).catch(() => {}); showLogin(); };
+$("bLogout").onclick = async () => { await api("/api/logout", {}).catch(() => {}); location.reload(); };
 
 /* ---- playlist lines <-> rows ---- */
 function parseLine(line) {
@@ -188,7 +273,14 @@ function renderPlaylist() {
     if (S && i === S.entry && !plDirty) n.innerHTML += '<span class="tag">now</span>';
     if (S && S.after === i && !plDirty) n.innerHTML += '<span class="tag">next</span>';
     td(sel(tables.types.map(t => t.name), e.type, v => { e.type = v; setDirty(true); }));
-    td(sel(tables.maps, e.map, v => { e.map = v; setDirty(true); }));
+    {
+      const isPack = m => S && (S.pack_maps || []).some(x => x.toLowerCase() === String(m).toLowerCase());
+      const t = document.createElement("span"); t.className = "tag pack"; t.textContent = "Map Pack";
+      t.title = "Needs the Multiplayer Map Pack. Skipped while someone without it is in the lobby.";
+      const s = sel(tables.maps, e.map, v => { e.map = v; t.style.display = isPack(v) ? "" : "none"; setDirty(true); });
+      t.style.display = isPack(e.map) ? "" : "none";
+      const w = document.createElement("span"); w.append(s, t); td(w);
+    }
     const h = document.createElement("select");
     h.appendChild(opt("spectator", "Spectator", e.host === "spectator")); h.appendChild(opt("bot", "Bot", e.host === "bot"));
     h.onchange = () => { e.host = h.value; setDirty(true); }; td(h);
@@ -295,14 +387,20 @@ function renderState() {
   const game = {}; for (const g of S.game) game[g.name] = g;
   $("thScore").textContent = S.phase === "match" ? "Score" : "";
   const others = S.lobby.filter(x => !x.self).length;
-  $("pcount").textContent = `${others} joined`;
+  $("pcount").textContent = `${others} joined` + (S.bots_now ? `, ${S.bots_now} bot${S.bots_now > 1 ? "s" : ""}` : "");
   for (const pl of S.lobby) {
     const tr = document.createElement("tr");
     const n = document.createElement("td"); n.textContent = pl.name || "(no name)";
-    if (pl.self) n.innerHTML += '<span class="tag">server</span>';
+    if (pl.self) n.innerHTML += pl.bot ? '<span class="tag">bot</span>' : '<span class="tag">server</span>';
     if (pl.banned) n.innerHTML += '<span class="tag" style="color:var(--bad)">banned</span>';
+    if (pl.missing && pl.missing.length) {
+      const t = document.createElement("span"); t.className = "tag pack";
+      t.textContent = "doesn't have " + pl.missing.join(", ");
+      t.title = "The game won't start these maps with this player in the lobby, so the playlist skips them while they stay.";
+      n.appendChild(t);
+    }
     const g = game[pl.name];
-    if (g && S.phase === "match" && !g.alive && !pl.self) n.innerHTML += '<span class="tag">dead</span>';
+    if (g && S.phase === "match" && !g.alive && (!pl.self || pl.bot)) n.innerHTML += '<span class="tag">dead</span>';
     const sc = document.createElement("td"); sc.textContent = g && S.phase === "match" && g.score >= 0 ? g.score : "";
     const a = document.createElement("td"); a.style.textAlign = "right";
     if (!pl.self) {
@@ -331,24 +429,50 @@ function renderState() {
 function renderRest() {
   // server settings (unless being edited)
   if (!$("sDirty").textContent) {
-    $("sMin").value = S.min_players; $("sDelay").value = S.start_delay; $("sCount").value = S.countdown; $("sHost").value = S.host;
+    $("sMin").value = S.min_players; $("sDelay").value = S.start_delay; $("sCount").value = S.countdown; $("sBots").value = S.bots; $("sBotLimit").value = S.bot_limit; $("sHost").value = S.host;
+    $("sName").value = S.name || ""; ["sBot1", "sBot2", "sBot3"].forEach((id, i) => $(id).value = (S.bot_names || [])[i] || "");
   }
+  $("sBot4").value = S.name || ""; $("sBot4").placeholder = "server's name";
+  $("sShuffle").checked = !!S.shuffle;
+  $("qrHint2").textContent = S.tray ? " To sign in a phone without the password, scan the tray icon's QR Code." : "";
+  $("sNameNow").textContent = S.name_now && S.name && S.name_now.toLowerCase() !== S.name.toLowerCase() ? "playing as " + S.name_now + " until the next start" : "";
   // the playlist is redrawn only while nobody is editing it (a redraw would take the focus away)
   const fresh = JSON.stringify([S.playlist, S.entry, S.after]);
   if (!plDirty && fresh !== renderState.last && $("modal").style.display !== "block") {
     renderState.last = fresh; pl = S.playlist.map(parseLine); renderPlaylist();
   }
+  $("packNote").style.display = (S.playlist || []).some(l => (S.pack_maps || []).some(x => x.toLowerCase() === String(parseLine(l).map).toLowerCase())) ? "" : "none";
 }
-for (const id of ["sMin", "sDelay", "sCount", "sHost"]) $(id).oninput = () => $("sDirty").textContent = "unsaved changes";
+for (const id of ["sMin", "sDelay", "sCount", "sBots", "sBotLimit", "sHost", "sName", "sBot1", "sBot2", "sBot3"]) $(id).oninput = () => $("sDirty").textContent = "unsaved changes";
+$("sShuffle").onchange = async () => {
+  const on = $("sShuffle").checked;
+  try { await api("/api/shuffle", { on: on ? 1 : 0 }); toast(on ? "Shuffle on: random order from the next match" : "Shuffle off: top to bottom from the next match"); refresh(); }
+  catch (x) { $("sShuffle").checked = !on; toast(x.message, true); }
+};
 $("bServer").onclick = async () => {
   try {
-    await api("/api/server", { min_players: $("sMin").value, start_delay: $("sDelay").value, countdown: $("sCount").value, host: $("sHost").value });
+    await api("/api/server", { min_players: $("sMin").value, start_delay: $("sDelay").value, countdown: $("sCount").value, bots: $("sBots").value, bot_limit: $("sBotLimit").value, host: $("sHost").value,
+      name: $("sName").value, bot1: $("sBot1").value, bot2: $("sBot2").value, bot3: $("sBot3").value });
     $("sDirty").textContent = ""; toast("Server settings saved"); refresh();
   } catch (x) { toast(x.message, true); }
 };
 $("bStart").onclick = async () => { try { await api("/api/start", {}); toast("Starting"); } catch (x) { toast(x.message, true); } };
 $("bSkip").onclick = async () => { try { await api("/api/skip", {}); toast(S.phase === "lobby" ? "Next entry" : "The next entry plays after this match"); refresh(); } catch (x) { toast(x.message, true); } };
 $("bEnd").onclick = async () => { if (!confirm("End the match for everyone now?")) return; try { await api("/api/end", {}); toast("Ending the match"); } catch (x) { toast(x.message, true); } };
+$("bRestart").onclick = async () => {
+  if (!confirm("Restart the server now? Everyone in the lobby or a match is dropped, and the server starts again in about half a minute.")) return;
+  try { await api("/api/restart", {}); } catch (x) { toast(x.message, true); return; }
+  toast("Restarting the server...");
+  $("bRestart").disabled = true;
+  /* the page waits until the server answers again (its sign-in is kept), then loads afresh */
+  await new Promise(r => setTimeout(r, 4000));
+  for (let i = 0; i < 90; i++) {
+    try { const r = await fetch("/api/state", { cache: "no-store" }); if (r.ok || r.status === 401) { location.reload(); return; } } catch (x) {}
+    await new Promise(r => setTimeout(r, 2000));
+  }
+  $("bRestart").disabled = false;
+  toast("The server has not come back yet: check it on its computer", true);
+};
 $("bLock").onclick = async () => { try { await api("/api/lock", { on: S.locked ? 0 : 1 }); refresh(); } catch (x) { toast(x.message, true); } };
 
 async function refresh() {
@@ -363,8 +487,9 @@ let timers = [];
 async function start() {
   timers.forEach(clearInterval); timers = [];
   try { tables = await api("/api/tables"); } catch (x) { return; }
-  await refresh(); refreshLog();
-  timers.push(setInterval(refresh, 2000), setInterval(refreshLog, 5000));
+  if (location.hash === "#code") history.replaceState(null, "", "/");
+  await refresh(); refreshLog(); loadDevices();
+  timers.push(setInterval(refresh, 2000), setInterval(refreshLog, 5000), setInterval(loadDevices, 30000));
 }
 start();
 </script>

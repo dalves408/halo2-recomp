@@ -86,6 +86,11 @@ set(GAME_SOURCES
     src/h2_first_setup.c
     src/h2_diag.c
     src/h2_coop.c
+    src/h2_coop_net.c
+    src/h2_bot.c
+    src/h2_bot_p2.c
+    src/h2_bot_p3.c
+    src/h2_bot_p4.c
     src/h2_content.c
     src/h2_server.c
     src/gpu/d3d11_backend.c
@@ -282,6 +287,11 @@ set_target_properties(halo2_updater PROPERTIES OUTPUT_NAME "Halo2 Updater")
 target_include_directories(halo2_updater PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(halo2_updater PRIVATE user32 gdi32 shell32 winhttp)
 
+# h2server.exe: the dedicated server in the terminal it is started from (starts halo2_recomp.exe -cli beside it;
+# src/h2server_launch.c). Plain halo2_recomp.exe with the server on keeps the tray icon.
+add_executable(h2server src/h2server_launch.c res/tools.rc)
+target_compile_definitions(h2server PRIVATE UNICODE _UNICODE)
+
 # halo2_import.exe: Setup and RecompLauncher copy the game's files from the player's disc and title update with it,
 # checking every file's pinned size and SHA-256 (installer/manifest.h, installer/gen_manifest.py).
 add_executable(halo2_import installer/halo2_import.c res/tools.rc)
@@ -353,7 +363,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_S
 # Generated code: analysis-downloader/run-pipeline.ps1 -> src/downloader/gen.
 file(GLOB DOWNLOADER_GEN_SOURCES CONFIGURE_DEPENDS "src/downloader/gen/*.c")
 set(DOWNLOADER_SOURCES ${GAME_SOURCES})
-list(REMOVE_ITEM DOWNLOADER_SOURCES src/recomp_manual.c src/h2_switch_cases.c src/h2_account.c src/h2_coop.c src/h2_server.c src/h2_first_setup.c)
+list(REMOVE_ITEM DOWNLOADER_SOURCES src/recomp_manual.c src/h2_switch_cases.c src/h2_account.c src/h2_coop.c src/h2_coop_net.c src/h2_bot.c src/h2_bot_p2.c src/h2_bot_p3.c src/h2_bot_p4.c src/h2_server.c src/h2_first_setup.c)
 list(APPEND DOWNLOADER_SOURCES src/downloader/manual.c)
 add_executable(halo2_downloader ${DOWNLOADER_SOURCES} ${DOWNLOADER_GEN_SOURCES} res/halo2.rc)
 target_compile_definitions(halo2_downloader PRIVATE H2_DOWNLOADER=1 RECOMP_ABI_CHECK=1)

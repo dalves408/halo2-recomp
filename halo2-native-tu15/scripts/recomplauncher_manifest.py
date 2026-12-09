@@ -173,9 +173,18 @@ def main():
         # first start instead of mid-level (src/gpu/d3d11_backend.c). Shipped, never committed.
         if (ROOT / 'installer' / 'shader_keys.bin').is_file():
             package.write(ROOT / 'installer' / 'shader_keys.bin', 'shader_keys.bin')
+        # the bots' starter memory: copied to data\bot_memory per map when a PC has none (src/h2_bot.c mem_seed)
+        for path in sorted((ROOT / 'installer' / 'bot_starter').glob('*.txt')):
+            package.write(path, f'bot_starter/{path.name}')
         # title update 1.5 made from the disc when the player has none (halo2_import.c; scripts/convert_tu_patches.py)
         for name in TU_PATCHES:
             package.write(ROOT / 'installer' / 'patches' / name, f'patches/{name}')
+        # the System Link dedicated server: halo2_recomp.exe -server (or h2server.exe in a terminal) keeps all its
+        # data in server\, never in the player's data\ (src/h2_layout.h); its web page and first profile ship there
+        if (args.build / 'h2server.exe').is_file():
+            package.write(args.build / 'h2server.exe', 'h2server.exe')
+        package.write(ROOT / 'src' / 'webui' / 'index.html', 'server/webui/index.html')
+        package.write(ROOT / 'linux-server' / 'docker' / 'profile-template' / 'profile', 'server/profile-template/profile')
         package.writestr('recomplauncher.json', text)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     archive.with_suffix('.zip.sha256').write_text(f'{digest}  {archive.name}\n')

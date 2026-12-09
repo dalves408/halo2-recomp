@@ -2328,6 +2328,25 @@ void h2_interp_first_person(uint32_t sets, uint32_t count)
     phase_probe('F');
     uint32_t si, j;
     int k;
+    {   /* Debug (2026-12-06, co-op auto108): the user saw the shotgun drawn twice (a second one in the left hand) while
+         * holding it, gone with the other weapon. Log the first-person sets (count, each 12-byte header) whenever they
+         * change, so the extra set can be named. */
+        static uint32_t last[1 + FP_SETS * 3], said;
+        uint32_t now_h[1 + FP_SETS * 3] = { 0 }, c = count > FP_SETS ? FP_SETS : count, q;
+        now_h[0] = count;
+        for (q = 0; q < c; q++) {
+            now_h[1 + q * 3] = MEM32(sets + q * FP_SET_BYTES);
+            now_h[2 + q * 3] = MEM32(sets + q * FP_SET_BYTES + 4);
+            now_h[3 + q * 3] = MEM32(sets + q * FP_SET_BYTES + 8);
+        }
+        if (memcmp(now_h, last, sizeof last) && said < 300) {
+            memcpy(last, now_h, sizeof last);
+            said++;
+            fprintf(stderr, "[FP] first-person sets %u (handle %08X): %08X %08X %08X | %08X %08X %08X | %08X %08X %08X | %08X %08X %08X\n",
+                    count, MEM32(0x4CE3F0), now_h[1], now_h[2], now_h[3], now_h[4], now_h[5], now_h[6], now_h[7], now_h[8], now_h[9],
+                    now_h[10], now_h[11], now_h[12]);
+        }
+    }
     if (s_on <= 0 || s_probe > 0 || s_trackonly || !s_fp_rule || s_fp_frame == s_frame)
         return;                                     /* once a frame: the main view */
     s_fp_frame = s_frame;

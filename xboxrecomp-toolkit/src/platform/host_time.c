@@ -29,6 +29,57 @@
 #endif
 #endif
 
+#if !defined(_WIN32) && defined(__x86_64__) && defined(__linux__)
+#include <cpuid.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <x86intrin.h>
+
+static uint64_t s_fc_tsc0, s_fc_ns0, s_fc_mult;   /* ns = ns0 + ((tsc - tsc0) * mult >> 32) */
+static int s_fc_on;
+static pthread_once_t s_fc_once = PTHREAD_ONCE_INIT;
+
+static uint64_t mono_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static void fast_clock_init(void)
+{
+    const char *env = getenv("H2_FAST_CLOCK");
+    unsigned a, b, c, d;
+    char src[32] = "";
+    FILE *f;
+    uint64_t t0, n0, t1, n1;
+    struct timespec nap = { 0, 100000000 };
+
+    if (env && env[0] == '0') return;
+    /* invariant TSC: CPUID 0x80000007 EDX bit 8 */
+    if (!__get_cpuid(0x80000007, &a, &b, &c, &d) || !(d & (1u << 8))) return;
+    f = fopen("/sys/devices/system/clocksource/clocksource0/current_clocksource", "r");
+    if (f) { if (!fgets(src, sizeof src, f)) src[0] = 0; fclose(f); }
+    if (!strncmp(src, "tsc", 3) && !(env && env[0] == '1')) return;   /* the kernel's clock is already fast */
+    n0 = mono_ns(); t0 = __rdtsc();
+    nanosleep(&nap, NULL);
+    n1 = mono_ns(); t1 = __rdtsc();
+    if (t1 <= t0 || n1 <= n0) return;
+    s_fc_mult = (uint64_t)(((unsigned __int128)(n1 - n0) << 32) / (t1 - t0));
+    s_fc_tsc0 = t1; s_fc_ns0 = n1;
+    s_fc_on = 1;
+    fprintf(stderr, "[TIME] kernel clock source \"%.*s\": reading the TSC instead (%.0f MHz)\n",
+            (int)strcspn(src, "\n"), src, (double)(t1 - t0) * 1000.0 / (double)(n1 - n0));
+}
+
+static int fast_clock_on(void)
+{
+    pthread_once(&s_fc_once, fast_clock_init);
+    return s_fc_on;
+}
+#endif
+
 uint64_t xbox_HostNowNs(void)
 {
 #ifdef _WIN32
@@ -44,6 +95,20 @@ uint64_t xbox_HostNowNs(void)
            + (uint64_t)(t.QuadPart % freq.QuadPart) * 1000000000ull
              / (uint64_t)freq.QuadPart;
 #else
+#if defined(__x86_64__) && defined(__linux__)
+    /* When Linux has dropped the TSC as its clock source (it marks it unstable
+     * and falls back to HPET or acpi_pm), every clock_gettime is a system call
+     * that reads the HPET: 1.5 us instead of 20 ns. The game reads the clock
+     * millions of times, and on an Unraid server (Ryzen 5 3400G, HPET) it ran
+     * at 20 fps and missed the dedicated server's menu presses (2026-12-08).
+     * With an invariant TSC the counter itself is still good: read it and
+     * scale, calibrated against CLOCK_MONOTONIC once. H2_FAST_CLOCK=0 turns it
+     * off, =1 uses it even when the kernel uses the TSC. */
+    if (fast_clock_on()) {
+        uint64_t d = __rdtsc() - s_fc_tsc0;
+        return s_fc_ns0 + (uint64_t)(((unsigned __int128)d * s_fc_mult) >> 32);
+    }
+#endif
     struct timespec ts;
 
     clock_gettime(CLOCK_MONOTONIC, &ts);

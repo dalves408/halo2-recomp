@@ -40,6 +40,38 @@ extern int halo2_overlay_active(void);
 
 #include <SDL3/SDL.h>
 
+/* The dedicated server (-server on Windows; data/server.ini [server] enabled=1 on Linux) uses no host
+ * controller: no pad is read and nothing rumbles. Its bots drive the ports through the USB pad
+ * script (toolkit usb_gamepad.c), which does not come through here. Read here rather than asked
+ * of h2_server.c, which the downloader does not link. 2026-12-08. */
+static int server_no_pads(void)
+{
+    static volatile LONG v = -1;
+    if (v < 0) {
+        LONG on = 0;
+#ifdef H2_LINUX_SERVER
+        char ini[MAX_PATH], *sl;
+        if (GetModuleFileNameA(NULL, ini, sizeof ini) && (sl = strrchr(ini, '\\')) != NULL) {
+            sl[1] = 0;
+            if (strlen(ini) + 16 < sizeof ini) {
+                strcat(ini, "data\\server.ini");
+                on = GetPrivateProfileIntA("server", "enabled", 0, ini) ? 1 : 0;
+            }
+        }
+#else
+        {   /* Windows: the server is -server on the command line (src/h2_layout.h h2_server_mode, 2026-12-09) */
+            const char *c = GetCommandLineA(), *p;
+            on = GetEnvironmentVariableA("H2_SERVER_MODE", NULL, 0) > 0;
+            for (p = c; p && (p = strstr(p, "-server")) != NULL; p += 7)
+                if (p > c && (p[-1] == ' ' || p[-1] == '"' || p[-1] == '-') && (!p[7] || p[7] == ' ' || p[7] == '"')) on = 1;
+        }
+#endif
+        if (on) fprintf(stderr, "[PAD] dedicated server: host controllers are not used (no input, no rumble)\n");
+        InterlockedExchange(&v, on);
+    }
+    return (int)v;
+}
+
 static BOOL g_xi_ok[XBOX_MAX_CONTROLLERS];          /* XInput answered on this port last time */
 static BOOL g_controller_connected[XBOX_MAX_CONTROLLERS];
 
@@ -229,7 +261,8 @@ static void ensure_init(void)
 
 void xbox_InputInit(void)
 {
-    ensure_init();
+    if (!server_no_pads())
+        ensure_init();
 }
 
 /* XInput first, then an SDL pad on the same port. 1 when a pad answered. */
@@ -301,7 +334,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
 {
     DWORD result = ERROR_DEVICE_NOT_CONNECTED;
 
-    if (dwPort >= XBOX_MAX_CONTROLLERS || !pState)
+    if (dwPort >= XBOX_MAX_CONTROLLERS || !pState || server_no_pads())
         return ERROR_DEVICE_NOT_CONNECTED;
 
     ensure_init();
@@ -362,7 +395,7 @@ int hitz_PadPeek(DWORD port, WORD *buttons, BYTE *lt, BYTE *rt,
 {
     XBOX_INPUT_STATE st;
     WORD b;
-    if (port >= XBOX_MAX_CONTROLLERS || !pad_read(port, &st, NULL))
+    if (port >= XBOX_MAX_CONTROLLERS || server_no_pads() || !pad_read(port, &st, NULL))
         return 0;
     b = st.Gamepad.wButtons & 0x00FF;
     if (st.Gamepad.bAnalogButtons[XBOX_BUTTON_A]) b |= 0x1000;
@@ -438,6 +471,8 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
 
     if (dwPort >= XBOX_MAX_CONTROLLERS || !pVibration)
         return ERROR_DEVICE_NOT_CONNECTED;
+    if (server_no_pads())
+        return ERROR_SUCCESS;                /* the game's rumble goes nowhere */
 
     ensure_init();
     if (!g_xi_ok[dwPort] && sdlpad_slot_used((int)dwPort)) {
@@ -453,7 +488,7 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
 
 BOOL xbox_InputIsConnected(DWORD dwPort)
 {
-    if (dwPort >= XBOX_MAX_CONTROLLERS) return FALSE;
+    if (dwPort >= XBOX_MAX_CONTROLLERS || server_no_pads()) return FALSE;
     return g_controller_connected[dwPort] || sdlpad_slot_used((int)dwPort);
 }
 
@@ -462,7 +497,7 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
     XINPUT_CAPABILITIES xi_caps;
     DWORD result;
 
-    if (dwPort >= XBOX_MAX_CONTROLLERS || !pCaps)
+    if (dwPort >= XBOX_MAX_CONTROLLERS || !pCaps || server_no_pads())
         return ERROR_DEVICE_NOT_CONNECTED;
 
     {

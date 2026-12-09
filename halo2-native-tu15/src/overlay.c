@@ -11,6 +11,7 @@
 #include "texture_job.h"      /* installer/texture_job.c: the hi-res texture pack's download */
 
 #include <stdint.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -235,6 +236,438 @@ static void fps_create(HINSTANCE inst)
                                  "Halo2NativeFps", "FPS", WS_POPUP, 0, 0, 16, 16, s_game, NULL, inst, NULL);
     fprintf(stderr, "[OVERLAY] debug FPS counter %s\n", s_fps_hwnd ? "on" : "could not be created");
 }
+#endif
+
+/* Notices (co-op: the other player left, the games went out of sync): one line of text in a dark box at the top
+ * centre of the picture for a few seconds. A layered window of its own that lets the mouse through. Any thread may
+ * post one (halo2_overlay_notice); the overlay's timer shows and hides it. */
+static HWND s_note_hwnd;
+static CRITICAL_SECTION s_note_lock;
+static INIT_ONCE s_note_once = INIT_ONCE_STATIC_INIT;
+static char s_note_text[200];
+static DWORD s_note_ms, s_note_until;
+static volatile LONG s_note_seq;
+static LONG s_note_shown;
+
+static BOOL CALLBACK note_lock_init(PINIT_ONCE o, PVOID p, PVOID *c)
+{
+    (void)o; (void)p; (void)c;
+    InitializeCriticalSection(&s_note_lock);
+    return TRUE;
+}
+
+void halo2_overlay_notice(const char *text, int ms)
+{
+    InitOnceExecuteOnce(&s_note_once, note_lock_init, NULL, NULL);
+    EnterCriticalSection(&s_note_lock);
+    snprintf(s_note_text, sizeof s_note_text, "%s", text);
+    s_note_ms = ms > 0 ? (DWORD)ms : 8000;
+    LeaveCriticalSection(&s_note_lock);
+    InterlockedIncrement(&s_note_seq);
+    fprintf(stderr, "[OVERLAY] notice: %s\n", text);
+}
+
+static void note_paint(const char *text)
+{
+    RECT cr, tr;
+    POINT o = { 0, 0 }, src = { 0, 0 }, dst;
+    SIZE size, ts;
+    BITMAPINFO bi;
+    BLENDFUNCTION blend;
+    unsigned int *px = NULL;
+    HDC sdc, mem;
+    HBITMAP bm, old;
+    HFONT font, oldf;
+    int fh, w, h, i;
+
+    if (!s_note_hwnd || !s_game || !GetClientRect(s_game, &cr) || cr.bottom <= 0 || !ClientToScreen(s_game, &o))
+        return;
+    fh = cr.bottom / 28 < 16 ? 16 : cr.bottom / 28;
+    sdc = GetDC(NULL);
+    mem = CreateCompatibleDC(sdc);
+    font = CreateFontA(-fh, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                       CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, "Segoe UI");
+    oldf = SelectObject(mem, font);
+    GetTextExtentPoint32A(mem, text, (int)strlen(text), &ts);
+    w = ts.cx + fh * 2;
+    if (w > cr.right - 16) w = cr.right - 16;
+    if (w < 64) w = 64;
+    h = fh * 2;
+    memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bm = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, (void **)&px, NULL, 0);
+    if (!bm || !px) {
+        if (bm) DeleteObject(bm);
+        SelectObject(mem, oldf);
+        DeleteObject(font);
+        DeleteDC(mem);
+        ReleaseDC(NULL, sdc);
+        return;
+    }
+    old = SelectObject(mem, bm);
+    memset(px, 0, (size_t)w * h * 4);
+    SetBkMode(mem, TRANSPARENT);
+    SetTextColor(mem, RGB(255, 255, 255));
+    SetRect(&tr, 0, 0, w, h);
+    DrawTextA(mem, text, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    GdiFlush();
+    for (i = 0; i < w * h; i++) {                 /* white text over a 70 % black box, premultiplied */
+        unsigned v = px[i] & 0xFF;
+        unsigned a = 180 + (75 * v) / 255;
+        unsigned c = v * a / 255;
+        px[i] = (a << 24) | (c << 16) | (c << 8) | c;
+    }
+    size.cx = w;
+    size.cy = h;
+    dst.x = o.x + (cr.right - w) / 2;
+    dst.y = o.y + cr.bottom / 8;
+    memset(&blend, 0, sizeof blend);
+    blend.BlendOp = AC_SRC_OVER;
+    blend.SourceConstantAlpha = 255;
+    blend.AlphaFormat = AC_SRC_ALPHA;
+    UpdateLayeredWindow(s_note_hwnd, sdc, &dst, &size, mem, &src, 0, &blend, ULW_ALPHA);
+    if (!IsWindowVisible(s_note_hwnd))
+        ShowWindow(s_note_hwnd, SW_SHOWNOACTIVATE);
+    SelectObject(mem, oldf);
+    DeleteObject(font);
+    SelectObject(mem, old);
+    DeleteObject(bm);
+    DeleteDC(mem);
+    ReleaseDC(NULL, sdc);
+}
+
+/* the overlay's 16 ms timer: show a new notice, keep it placed over the game, hide it when its time is up */
+static void note_tick(void)
+{
+    static DWORD placed;
+    char text[200];
+    DWORD now = GetTickCount();
+    LONG seq = s_note_seq;
+    if (!s_note_hwnd) return;
+    if (seq != s_note_shown) {
+        s_note_shown = seq;
+        EnterCriticalSection(&s_note_lock);
+        s_note_until = now + s_note_ms;
+        LeaveCriticalSection(&s_note_lock);
+        placed = 0;
+    }
+    if (!s_note_until) return;
+    if ((LONG)(now - s_note_until) >= 0) {
+        s_note_until = 0;
+        if (IsWindowVisible(s_note_hwnd)) ShowWindow(s_note_hwnd, SW_HIDE);
+        return;
+    }
+    if (placed && now - placed < 250) return;      /* repaint 4x a second: follows the window when it moves */
+    placed = now;
+    EnterCriticalSection(&s_note_lock);
+    memcpy(text, s_note_text, sizeof text);
+    LeaveCriticalSection(&s_note_lock);
+    note_paint(text);
+}
+
+static void note_create(HINSTANCE inst)
+{
+    WNDCLASSA wc;
+    InitOnceExecuteOnce(&s_note_once, note_lock_init, NULL, NULL);
+    memset(&wc, 0, sizeof wc);
+    wc.lpfnWndProc = DefWindowProcA;
+    wc.hInstance = inst;
+    wc.lpszClassName = "Halo2NativeNotice";
+    RegisterClassA(&wc);
+    s_note_hwnd = CreateWindowExA(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW,
+                                  "Halo2NativeNotice", "Notice", WS_POPUP, 0, 0, 16, 16, s_game, NULL, inst, NULL);
+}
+
+/* ---- Choose Profile (the four boxes): "Y ADD BOT  X REMOVE BOT" beside the game's own "A SELECT B CANCEL"
+ * (user, 2026-12-09). h2_bot.c catches player 1's Y and X there and says when the boxes are on top. ---- */
+#ifndef H2_DOWNLOADER
+extern volatile LONG g_h2_boxes_top;          /* h2_bot.c */
+static HWND s_bp_hwnd;
+
+/* The prompt is drawn to look like the game's own "A SELECT B CANCEL" (user, 2026-12-09): glossy button circles
+ * (a top-to-bottom shade, a lighter cap, a darker rim and a dark edge) with an outlined white letter, and light
+ * letter-spaced words with a dark outline. Drawn at BP_SS times the size and scaled down, so the edges are smooth;
+ * done again only when the window's height changes. */
+#define BP_SS 4
+static unsigned int *s_bp_img;                /* premultiplied BGRA, s_bp_w x s_bp_h */
+static int s_bp_w, s_bp_h, s_bp_uh, s_bp_textend;
+
+static void bp_over(int *c, int r, int g, int b, int a)      /* straight colour over premultiplied, 0..255 */
+{
+    c[0] = (r * a + c[0] * (255 - a)) / 255;
+    c[1] = (g * a + c[1] * (255 - a)) / 255;
+    c[2] = (b * a + c[2] * (255 - a)) / 255;
+    c[3] = (255 * a + c[3] * (255 - a)) / 255;
+}
+
+static void bp_dilate(const unsigned char *in, unsigned char *out, unsigned char *tmp, int w, int h, int r)
+{
+    int x, y, k;
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) {
+            unsigned char m = 0;
+            for (k = -r; k <= r; k++) {
+                int xx = x + k;
+                if (xx >= 0 && xx < w && in[y * w + xx] > m) m = in[y * w + xx];
+            }
+            tmp[y * w + x] = m;
+        }
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) {
+            unsigned char m = 0;
+            for (k = -r; k <= r; k++) {
+                int yy = y + k;
+                if (yy >= 0 && yy < h && tmp[yy * w + x] > m) m = tmp[yy * w + x];
+            }
+            out[y * w + x] = m;
+        }
+}
+
+/* one glossy button at (cx, cy), radius R (big pixels) */
+static void bp_button(int *img, int W, int H, int cx, int cy, int R, const int top[3], const int bot[3])
+{
+    int x, y, i;
+    for (y = cy - R - 1; y <= cy + R + 1; y++) {
+        if (y < 0 || y >= H) continue;
+        for (x = cx - R - 1; x <= cx + R + 1; x++) {
+            double dx = x - cx + 0.5, dy = y - cy + 0.5, d = sqrt(dx * dx + dy * dy), t, hx, hy, q;
+            int col[3], a;
+            if (x < 0 || x >= W || d > R + 0.5) continue;
+            a = d > R - 0.5 ? (int)((R + 0.5 - d) * 255) : 255;
+            t = (dy + R) / (2.0 * R);
+            for (i = 0; i < 3; i++) col[i] = (int)(top[i] + (bot[i] - top[i]) * t);
+            hx = dx / (0.62 * R); hy = (dy + 0.42 * R) / (0.40 * R); q = hx * hx + hy * hy;
+            if (q < 1.0) for (i = 0; i < 3; i++) col[i] += (int)((255 - col[i]) * 0.42 * (1.0 - q));
+            if (d > R * 0.84) for (i = 0; i < 3; i++) col[i] = col[i] * 70 / 100;          /* rim */
+            if (d > R - BP_SS * 1.1) { col[0] = 18; col[1] = 22; col[2] = 30; }             /* edge */
+            bp_over(&img[(y * W + x) * 4], col[0], col[1], col[2], a);
+        }
+    }
+}
+
+/* the whole prompt for a menu picture uh pixels high, into s_bp_img */
+static void bp_render(int uh)
+{
+    static const int ytop[3] = { 255, 214, 70 }, ybot[3] = { 196, 120, 0 };
+    static const int xtop[3] = { 110, 170, 255 }, xbot[3] = { 14, 58, 170 };
+    static const char *letters[2] = { "Y", "X" }, *words[2] = { "ADD BOT", "REMOVE BOT" };
+    int D = uh * 34 / 1080, em, m, W, H, x, i, k, n, gap1, gap2, lx[2], wx[2];
+    int extra;
+    HDC sdc, dc;
+    HBITMAP bm, old;
+    HFONT wf, lf;
+    BITMAPINFO bi;
+    unsigned int *px = NULL;
+    unsigned char *mw = NULL, *ml = NULL, *ow = NULL, *ol = NULL, *tmp = NULL;
+    int *img = NULL;
+    SIZE sz;
+    RECT r;
+
+    if (D < 14) D = 14;
+    D *= BP_SS;
+    em = D * 84 / 100;                       /* the words' caps are about 0.65 of the circle, as the game's */
+    m = D / 6; gap1 = D * 14 / 100; gap2 = D * 42 / 100;
+    extra = em * 3 / 100;
+    sdc = GetDC(NULL);
+    dc = CreateCompatibleDC(sdc);
+    wf = CreateFontA(-em, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                     ANTIALIASED_QUALITY, DEFAULT_PITCH, "Bahnschrift SemiCondensed");
+    lf = CreateFontA(-(D * 80 / 100), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                     ANTIALIASED_QUALITY, DEFAULT_PITCH, "Segoe UI");
+    /* layout: circle, gap1, word, gap2, circle, gap1, word */
+    SelectObject(dc, wf);
+    SetTextCharacterExtra(dc, extra);
+    x = m;
+    for (i = 0; i < 2; i++) {
+        lx[i] = x;
+        x += D + gap1;
+        wx[i] = x;
+        GetTextExtentPoint32A(dc, words[i], (int)strlen(words[i]), &sz);
+        x += sz.cx - extra;
+        if (!i) x += gap2;
+    }
+    W = x + m; H = D + 2 * m;
+    memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = W;
+    bi.bmiHeader.biHeight = -H;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bm = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, (void **)&px, NULL, 0);
+    n = W * H;
+    mw = calloc(n, 1); ml = calloc(n, 1); ow = calloc(n, 1); ol = calloc(n, 1); tmp = calloc(n, 1);
+    img = calloc((size_t)n * 4, sizeof *img);
+    if (!bm || !px || !mw || !ml || !ow || !ol || !tmp || !img) goto out;
+    old = SelectObject(dc, bm);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(255, 255, 255));
+    /* the words' coverage, then the letters' (white on black: the blue channel is the coverage) */
+    memset(px, 0, (size_t)n * 4);
+    SelectObject(dc, wf);
+    SetTextCharacterExtra(dc, extra);
+    for (i = 0; i < 2; i++) {
+        SetRect(&r, wx[i], m - em / 30, W, m + D - em / 30);   /* caps centred on the buttons, as the game's */
+        DrawTextA(dc, words[i], -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+    GdiFlush();
+    for (k = 0; k < n; k++) mw[k] = (unsigned char)(px[k] & 0xFF);
+    memset(px, 0, (size_t)n * 4);
+    SelectObject(dc, lf);
+    SetTextCharacterExtra(dc, 0);
+    for (i = 0; i < 2; i++) {
+        SetRect(&r, lx[i], m - D / 30, lx[i] + D, m + D - D / 30);
+        DrawTextA(dc, letters[i], -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+    GdiFlush();
+    for (k = 0; k < n; k++) ml[k] = (unsigned char)(px[k] & 0xFF);
+    bp_dilate(mw, ow, tmp, W, H, BP_SS * 3 / 4);
+    bp_dilate(ml, ol, tmp, W, H, BP_SS * 5 / 4);
+    /* paint: buttons, the letters' outline and fill, the words' outline and fill */
+    for (i = 0; i < 2; i++) {
+        int cx = lx[i] + D / 2 + BP_SS * 3 / 2, cy = m + D / 2 + BP_SS * 3 / 2, R = D / 2, x2, y2;
+        for (y2 = cy - R - 2; y2 <= cy + R + 2; y2++)
+            for (x2 = cx - R - 2; x2 <= cx + R + 2; x2++) {
+                double dd;
+                int a;
+                if (x2 < 0 || y2 < 0 || x2 >= W || y2 >= H) continue;
+                dd = sqrt((double)(x2 - cx) * (x2 - cx) + (double)(y2 - cy) * (y2 - cy));
+                if (dd > R + 1) continue;
+                a = dd > R - BP_SS ? (int)((R + 1 - dd) * 110 / (BP_SS + 1)) : 110;
+                bp_over(&img[(y2 * W + x2) * 4], 0, 0, 8, a < 0 ? 0 : a);
+            }
+        bp_button(img, W, H, lx[i] + D / 2, m + D / 2, D / 2, i ? xtop : ytop, i ? xbot : ybot);
+    }
+    for (k = 0; k < n; k++) {
+        if (ol[k]) bp_over(&img[k * 4], 14, 18, 26, ol[k] * 92 / 100);
+        if (ml[k]) bp_over(&img[k * 4], 255, 255, 255, ml[k]);
+        {
+            int sh = BP_SS * 3 / 2, ks = k - sh * W - sh, yy = k / W;
+            int top = m + D / 2 - em * 36 / 100, cap = em * 66 / 100, t;
+            if (ks >= 0 && ow[ks]) bp_over(&img[k * 4], 0, 4, 14, ow[ks] * 55 / 100);   /* shadow */
+            if (ow[k]) bp_over(&img[k * 4], 8, 12, 22, ow[k] * 90 / 100);
+            t = cap > 0 ? (yy - top) * 255 / cap : 0;
+            if (t < 0) t = 0;
+            if (t > 255) t = 255;
+            if (mw[k]) bp_over(&img[k * 4], 173, 173, 173, mw[k]);   /* the game's flat grey (sampled) */
+        }
+    }
+    /* scale down: the average of each BP_SS x BP_SS block */
+    free(s_bp_img);
+    s_bp_w = W / BP_SS; s_bp_h = H / BP_SS;
+    s_bp_img = malloc((size_t)s_bp_w * s_bp_h * 4);
+    if (s_bp_img) {
+        int bx, by, sx, sy;
+        for (by = 0; by < s_bp_h; by++)
+            for (bx = 0; bx < s_bp_w; bx++) {
+                int sum[4] = { 0, 0, 0, 0 };
+                for (sy = 0; sy < BP_SS; sy++)
+                    for (sx = 0; sx < BP_SS; sx++) {
+                        int *c = &img[((by * BP_SS + sy) * W + bx * BP_SS + sx) * 4];
+                        sum[0] += c[0]; sum[1] += c[1]; sum[2] += c[2]; sum[3] += c[3];
+                    }
+                for (k = 0; k < 4; k++) sum[k] /= BP_SS * BP_SS;
+                s_bp_img[by * s_bp_w + bx] = ((unsigned)sum[3] << 24) | ((unsigned)sum[0] << 16) |
+                                             ((unsigned)sum[1] << 8) | (unsigned)sum[2];
+            }
+        s_bp_uh = uh;
+        s_bp_textend = (x) / BP_SS;              /* where the last word ends */
+    }
+    SelectObject(dc, old);
+out:
+    if (bm) DeleteObject(bm);
+    free(mw); free(ml); free(ow); free(ol); free(tmp); free(img);
+    DeleteObject(wf); DeleteObject(lf);
+    DeleteDC(dc);
+    ReleaseDC(NULL, sdc);
+}
+
+static void bp_paint(void)
+{
+    RECT cr;
+    POINT o = { 0, 0 }, src = { 0, 0 }, dst;
+    SIZE size;
+    BITMAPINFO bi;
+    BLENDFUNCTION blend;
+    unsigned int *px = NULL;
+    HDC sdc, mem;
+    HBITMAP bm, old;
+    int uw, uh, ux, uy, D;
+
+    if (!s_bp_hwnd || !s_game || !GetClientRect(s_game, &cr) || cr.bottom <= 0 || !ClientToScreen(s_game, &o))
+        return;
+    /* the game's menus are a 4:3 picture centred in the window: its bottom bar's "A SELECT" starts at 71.9 % */
+    uh = cr.bottom; uw = uh * 4 / 3;
+    if (uw > cr.right) { uw = cr.right; uh = uw * 3 / 4; }
+    ux = (cr.right - uw) / 2; uy = (cr.bottom - uh) / 2;
+    if (uh != s_bp_uh || !s_bp_img) bp_render(uh);
+    if (!s_bp_img) return;
+    D = uh * 34 / 1080;
+    sdc = GetDC(NULL);
+    mem = CreateCompatibleDC(sdc);
+    memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = s_bp_w;
+    bi.bmiHeader.biHeight = -s_bp_h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bm = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, (void **)&px, NULL, 0);
+    if (bm && px) {
+        memcpy(px, s_bp_img, (size_t)s_bp_w * s_bp_h * 4);
+        old = SelectObject(mem, bm);
+        size.cx = s_bp_w;
+        size.cy = s_bp_h;
+        /* the last word ends the game's own gap (about a third of a button) before its "A" */
+        dst.x = o.x + ux + uw * 719 / 1000 - D * 42 / 100 - s_bp_textend;
+        dst.y = o.y + uy + uh * 911 / 1000 - s_bp_h / 2;
+        memset(&blend, 0, sizeof blend);
+        blend.BlendOp = AC_SRC_OVER;
+        blend.SourceConstantAlpha = 255;
+        blend.AlphaFormat = AC_SRC_ALPHA;
+        UpdateLayeredWindow(s_bp_hwnd, sdc, &dst, &size, mem, &src, 0, &blend, ULW_ALPHA);
+        if (!IsWindowVisible(s_bp_hwnd))
+            ShowWindow(s_bp_hwnd, SW_SHOWNOACTIVATE);
+        SelectObject(mem, old);
+    }
+    if (bm) DeleteObject(bm);
+    DeleteDC(mem);
+    ReleaseDC(NULL, sdc);
+}
+
+/* the overlay's 16 ms timer: shown while the four boxes are on top and no overlay menu is open */
+static void bp_tick(void)
+{
+    static DWORD placed;
+    DWORD now = GetTickCount();
+    int want = g_h2_boxes_top && s_mode == MODE_NONE && s_game && !IsIconic(s_game);
+    if (!s_bp_hwnd) return;
+    if (!want) {
+        if (IsWindowVisible(s_bp_hwnd)) ShowWindow(s_bp_hwnd, SW_HIDE);
+        placed = 0;
+        return;
+    }
+    if (placed && now - placed < 250) return;      /* follows the window when it moves or resizes */
+    placed = now;
+    bp_paint();
+}
+
+static void bp_create(HINSTANCE inst)
+{
+    WNDCLASSA wc;
+    memset(&wc, 0, sizeof wc);
+    wc.lpfnWndProc = DefWindowProcA;
+    wc.hInstance = inst;
+    wc.lpszClassName = "Halo2NativeBotPrompt";
+    RegisterClassA(&wc);
+    s_bp_hwnd = CreateWindowExA(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW,
+                                "Halo2NativeBotPrompt", "Bot prompt", WS_POPUP, 0, 0, 16, 16, s_game, NULL, inst, NULL);
+}
+#else
+static void bp_tick(void) {}
+static void bp_create(HINSTANCE inst) { (void)inst; }
 #endif
 
 /* A menu opened: mouse aim lets go of the pointer, which is unpinned and
@@ -1505,6 +1938,8 @@ static LRESULT CALLBACK overlay_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 #ifdef RECOMP_DEBUG_TOOLS
         fps_tick();
 #endif
+        note_tick();
+        bp_tick();
         if (s_mode != MODE_NONE && s_mode != MODE_BUILD)
             paint();
         return 0;
@@ -1546,6 +1981,8 @@ static DWORD WINAPI overlay_thread(LPVOID unused)
 #ifdef RECOMP_DEBUG_TOOLS
     fps_create(wc.hInstance);
 #endif
+    note_create(wc.hInstance);
+    bp_create(wc.hInstance);
     SetTimer(s_hwnd, 1, 16, NULL);
     {   /* the quiet update check, once at launch (at most once every 2 hours) */
         char root[MAX_PATH];

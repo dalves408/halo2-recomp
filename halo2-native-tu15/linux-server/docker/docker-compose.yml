@@ -1,0 +1,16 @@
+# Halo 2 Recomp dedicated server: docker compose up -d
+# /srv/halo2 is the install folder on this machine: put game_files/ (copied from a Halo 2 Recomp
+# install) in it. data/ is made on the first start; settings are in data/server.ini and on the web
+# page (port 8080; its password is in data/server.ini [web]).
+services:
+  halo2-server:
+    image: halo2-server:dev
+    container_name: halo2-server
+    network_mode: host          # System Link finds games by LAN broadcast
+    volumes:
+      - /srv/halo2:/halo2
+      - /etc/localtime:/etc/localtime:ro   # log times in the host's time zone
+    environment:
+      H2_SERVER_NAME: "Halo 2 Server"   # the name players see, used on the first start only
+    restart: on-failure
+    stop_grace_period: 15s

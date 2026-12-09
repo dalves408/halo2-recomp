@@ -346,10 +346,28 @@ patch(p19c, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_options(ui
 #     players on any machines. sub_00069FF0 sets the simulation world type (+8); the hook after it logs it.
 p20 = find("void sub_00194ABC(void)\n")
 patch(p20, "loc_00194C04: ;\n",
-      "loc_00194C04: ;\n    if (h2_coop_allow_players(esi, ebx)) goto loc_00194CB8;   /* co-op experiment (hand hook) */\n",
+      "loc_00194C04: ;\n    { int _ca = h2_coop_allow_players(esi, ebx); if (_ca > 0) goto loc_00194CB8; if (_ca < 0) goto loc_00194CB1; }   /* co-op (hand hook; -1: bots, player builds) */\n",
       "h2_coop_allow_players(esi, ebx)")
 patch(p20, "#include <math.h>\n", "#include <math.h>\n\nint h2_coop_allow_players(uint32_t total, uint32_t local);\n",
       "int h2_coop_allow_players(uint32_t total, uint32_t local);")
+# 20c. Bots play multiplayer only (player builds; 2026-12-09): the co-op check above is not reached when every
+#      player is on this PC (a human and a bot started co-op Outskirts on hpvictus), so the status the function
+#      returns is checked at its common exit too: ready (9 / 0xA) in a campaign lobby with a local bot -> 7.
+patch(p20, "loc_00194CF8: ;\n    eax = MEM32(ebp + -4);\n",
+      "loc_00194CF8: ;\n    MEM32(ebp + -4) = h2_coop_start_status(MEM32(ebp + -4));   /* hand hook: bots play multiplayer only */\n    eax = MEM32(ebp + -4);\n",
+      "h2_coop_start_status(MEM32(ebp + -4))")
+patch(p20, "#include <math.h>\n", "#include <math.h>\n\nuint32_t h2_coop_start_status(uint32_t status);\n",
+      "uint32_t h2_coop_start_status(uint32_t status);")
+# 20d. The lobby's status text (sub_0025620D) asks sub_00194ABC too and shows status 7 as "Playing a co-op campaign
+#      requires 2 players on a single Xbox console". With System Link co-op on that is wrong (the user, 2026-12-09:
+#      "remove this message since coop will work over system link"): in a campaign lobby the text uses 9 ("Waiting
+#      for you to start the game") instead. Only the text: START GAME still asks sub_00194ABC itself.
+p20d = find("void sub_0025620D(void)\n")
+patch(p20d, "loc_0025625F: ;\n    ecx = eax;\n",
+      "loc_0025625F: ;\n    eax = h2_coop_lobby_text_status(eax);   /* hand hook: no \"single Xbox\" co-op text with System Link co-op */\n    ecx = eax;\n",
+      "h2_coop_lobby_text_status(eax)")
+patch(p20d, "#include <math.h>\n", "#include <math.h>\n\nuint32_t h2_coop_lobby_text_status(uint32_t status);\n",
+      "uint32_t h2_coop_lobby_text_status(uint32_t status);")
 p20b = find("void sub_00069FF0(void)\n")
 patch(p20b, "loc_0006A037: ;\n    SET_LO8(eax, MEM8(0x51D048));\n",
       "loc_0006A037: ;\n    h2_coop_world_set(MEM32(esi + 8));   /* co-op experiment (hand hook) */\n    SET_LO8(eax, MEM8(0x51D048));\n",
@@ -640,10 +658,11 @@ patch(p24f, "loc_00069732: ;\n    MEM8(ecx + 0x2C) = 1;\n",
       "    h2_coop_trace(\"desync: update tick, world next tick\", MEM32(esi), MEM32(ecx + 0x28), 0);   /* co-op experiment (hand hook) */\n"
       "    h2_coop_trace(\"desync: update game time, local\", MEM32(esi + 0x4040), MEM32(MEM32(0x51DF54) + 8), 0);\n"
       "    h2_coop_trace(\"desync: update seed, local\", MEM32(esi + 0x4044), MEM32(MEM32(0x4F3CD8)), 0);\n"
-      "    MEM8(ecx + 0x2C) = 1;\n",
+      "    if (!h2_coop_resync_desync(esi)) MEM8(ecx + 0x2C) = 1;   /* auto resync: the client asks the host for its checkpoint */\n",
       "desync: update tick")
 patch(p24f, "#include <math.h>\n", "#include <math.h>\n\nvoid h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\n",
       "void h2_coop_trace(const char *what, uint32_t a, uint32_t b, uint32_t ret);\n")
+patch(p24f, "#include <math.h>\n", "#include <math.h>\n\nint h2_coop_resync_desync(uint32_t update);\n", "int h2_coop_resync_desync(uint32_t update);")
 #     ... seed watch: mark the game tick (sub_0013AAC0 entry .. after its sub_000698D0 call).
 p24i = find("loc_0013AAC0: ;\n")
 patch(p24i, "loc_0013AAC0: ;\n    eax = 0x4048;\n",
@@ -814,6 +833,151 @@ patch(p34, "loc_00211C1E: ;\n    goto loc_00211C30;",
 patch(p34, "#include <math.h>\n", "#include <math.h>\nvoid h2_coop_hs_call(uint32_t fn, uint32_t thread, uint32_t sleep_after);\n",
       "void h2_coop_hs_call(uint32_t fn")
 
+# 35. co-op: the pause menu (sub_00193FBA, when the game options say campaign) and two other places set the game
+# time's paused byte (0x51DF54 -> +1). Retail never had a networked campaign, so a PC that paused stopped ticking, the
+# other waited for its input and the link dropped. In a lockstep world h2_coop_no_pause() leaves game time running.
+for fn, anchor in (("void sub_00193FBA(void)", "loc_00194044: ;\n    eax = MEM32(0x51DF54);\n    MEM8(eax + 1) = 1;"),
+                   ("void sub_001927BB(void)", "loc_00192839: ;\n    eax = MEM32(0x51DF54);\n    MEM8(eax + 1) = 1;"),
+                   ("void sub_00238AC2(void)", "loc_00238B00: ;\n    eax = MEM32(0x51DF54);\n    MEM8(eax + 1) = 1;")):
+    p35 = find(fn)
+    patch(p35, anchor, anchor.replace("    MEM8(eax + 1) = 1;",
+          "    if (!h2_coop_no_pause()) MEM8(eax + 1) = 1;   /* co-op: no pause in a networked campaign (hand hook) */"),
+          anchor.split(":")[0] + ": ;\n    eax = MEM32(0x51DF54);\n    if (!h2_coop_no_pause())")
+    patch(p35, "#include <math.h>\n", "#include <math.h>\nint h2_coop_no_pause(void);\n", "int h2_coop_no_pause(void);")
+
+# 36. co-op: the campaign pause list's choice handler (sub_00238A67, retail handle_item 0x231fe3; items 0 resume,
+# 1 revert, 2 restart, 3 settings, 4 save and quit). Revert and Restart act on one PC's world, so on the joining PC of
+# a lockstep world h2_coop_menu_block(item) ignores them (the host's choice already runs on both PCs). Save and Quit
+# stays available to both.
+p36 = find("void sub_00238A67(void)")
+patch(p36, "    edx = edx & 0xFFFF;\n",
+      "    edx = edx & 0xFFFF;\n"
+      "    if (h2_coop_menu_block(edx)) goto loc_00238ABF;   /* co-op: host-only pause items (hand hook) */\n",
+      "h2_coop_menu_block(edx)")
+patch(p36, "#include <math.h>\n", "#include <math.h>\nint h2_coop_menu_block(uint32_t item);\n", "int h2_coop_menu_block(uint32_t item);")
+
+# 37. co-op: the effect distance gate (sub_001790A0, retail 0x176210). An effect whose definition has a distance range
+# spawns only if one of this PC's local players is within it, and then only if its source cluster is visible in this
+# PC's last render. Both are per-machine, and an effect marked deterministic draws from the main seed (accelerations,
+# spawned objects), so at Outskirts update 23268 an effect ran on the host only and the seed split. In a lockstep world
+# h2_coop_effect_gate(parameters) decides from every player's unit and ignores visibility (0/1), or returns -1.
+p37 = find("void sub_001790A0(void)")
+patch(p37, "loc_001790A0: ;\n    eax = MEM32(edi + 4);\n",
+      "loc_001790A0: ;\n"
+      "    { int _gate = h2_coop_effect_gate(edi);   /* co-op: same effect gate on both PCs (hand hook) */\n"
+      "      if (_gate >= 0) { SET_LO8(eax, (uint8_t)_gate); g_ebp = ebp; g_seh_ebp = ebp; esp += 4; return; } }\n"
+      "    eax = MEM32(edi + 4);\n",
+      "h2_coop_effect_gate(edi)")
+patch(p37, "#include <math.h>\n", "#include <math.h>\nint h2_coop_effect_gate(uint32_t parameters);\n", "int h2_coop_effect_gate(uint32_t parameters);")
+
+# 38. co-op debug: every effect_new_from_parameters call (sub_00178E30, retail 0x175fa0) goes in the tick record
+# (h2_coop_effect_trace: tag, guest caller, source position), to find effects that run on one PC only.
+p38 = find("void sub_00178E30(void)")
+patch(p38, "loc_00178E30: ;\n    PUSH32(esp, ecx);\n",
+      "loc_00178E30: ;\n    h2_coop_effect_trace(MEM32(esp + 4), MEM32(esp));   /* co-op debug: effect log (hand hook) */\n    PUSH32(esp, ecx);\n",
+      "h2_coop_effect_trace(MEM32(esp + 4)")
+patch(p38, "#include <math.h>\n", "#include <math.h>\nvoid h2_coop_effect_trace(uint32_t parameters, uint32_t caller);\n",
+      "void h2_coop_effect_trace(uint32_t parameters, uint32_t caller);")
+
+# 39. co-op: unit look-at target (sub_001159D0, retail 0x1132f0), run from the node update (retail 0xbd610). A unit
+# with flag +0x137 bit 0 turns two nodes (head, eyes) toward the first active LOCAL player's view position. The local
+# player is per machine (host: the host's player, joined PC: its own), so the same unit got another pose on each PC.
+# In a lockstep world h2_coop_look_target(unit) names the nearest player unit's centre instead (guest address, 0 for
+# none), or returns 0xFFFFFFFF to leave the game's own choice.
+p39 = find("void sub_001159D0(void)")
+patch(p39, "loc_00115A1B: ;\n",
+      "loc_00115A1B: ;\n"
+      "    { uint32_t _look = h2_coop_look_target(edi);   /* co-op: same look-at target on both PCs (hand hook) */\n"
+      "      if (_look != 0xFFFFFFFFu) { ebp = _look; goto loc_00115A32; } }\n",
+      "h2_coop_look_target(edi)")
+patch(p39, "#include <math.h>\n", "#include <math.h>\nuint32_t h2_coop_look_target(uint32_t unit);\n",
+      "uint32_t h2_coop_look_target(uint32_t unit);")
+
+# 40. co-op: a player whose PC left the game no longer counts as dead for the safe-to-save check and the all-dead revert
+#     (sub_00154E70 recomputes players_globals +4 all dead / +5 one dead each tick; ecx = the player).
+p40 = find("loc_00154ED2: ;\n")
+patch(p40, "loc_00154ED2: ;\n",
+      "loc_00154ED2: ;\n    if (h2_coop_player_gone(ecx)) goto loc_00154E90;   /* co-op: the other PC left (hand hook) */\n",
+      "h2_coop_player_gone(ecx)")
+patch(p40, "#include <math.h>\n", "#include <math.h>\nint h2_coop_player_gone(uint32_t player);\n",
+      "int h2_coop_player_gone(uint32_t player);")
+
+# 41. co-op debug: Havok's pool memory (vtable 0x4638B8, one object at 0x01342040, reset at each map load) hands out
+#     blocks from LIFO free lists, so any allocation or free that runs on one PC only (outside the game tick) changes
+#     where later physics objects land, and Havok's address-ordered work then runs in another order. Every allocate
+#     (sub_00233250: size) and free (sub_00233420: pointer, size) reports to h2_coop_hk_op with the guest caller.
+p41 = find("void sub_00233250(void)")
+patch(p41, "loc_00233250: ;\n    PUSH32(esp, esi);\n",
+      "loc_00233250: ;\n    h2_coop_hk_op(0, ecx, MEM32(esp + 4), 0, MEM32(esp), MEM32(esp + 0x14), esp);   /* co-op debug: Havok pool (hand hook) */\n    PUSH32(esp, esi);\n",
+      "h2_coop_hk_op(0, ecx")
+patch(p41, "loc_00233420: ;\n    eax = MEM32(esp + 8);\n",
+      "loc_00233420: ;\n    h2_coop_hk_op(1, ecx, MEM32(esp + 8), MEM32(esp + 4), MEM32(esp), MEM32(esp + 0x14), esp);   /* co-op debug: Havok pool (hand hook) */\n    eax = MEM32(esp + 8);\n",
+      "h2_coop_hk_op(1, ecx")
+patch(p41, "#include <math.h>\n", "#include <math.h>\nvoid h2_coop_hk_op(int op, uint32_t pool, uint32_t size, uint32_t ptr, uint32_t caller, uint32_t caller2, uint32_t sp);\n",
+      "void h2_coop_hk_op(int op, uint32_t pool, uint32_t size, uint32_t ptr, uint32_t caller, uint32_t caller2, uint32_t sp);")
+
+# 42. co-op: the joining PC's extra Havok rebuild. After a checkpoint save the host marks its next update (sub_0006A680
+#     sets +0x403C from +0x2E; sub_0008BC90 decodes it on the joining PC), and in the joining PC's world modes (world
+#     +8 = 3 or 5) the tick's sub_00069790 then runs the four load callbacks at 0x47A8E0 (and 0x47A8F0): the whole
+#     Havok world is torn down and built again. Both PCs already rebuilt it identically while saving; this second
+#     rebuild runs on one PC only, inside a tick, and reshuffles that PC's Havok pool, so bodies are processed in
+#     another order from then on and physics drifts apart (2026-12-05: the layouts split at every checkpoint, the
+#     desyncs followed). In a lockstep world h2_coop_skip_reload drops it.
+p42 = find("void sub_00069790(void)")
+patch(p42, "loc_00069865: ;\n    SET_LO8(eax, MEM8(edi + 0x403C));\n",
+      "loc_00069865: ;\n    if (h2_coop_skip_reload(edi)) goto loc_000698AC;   /* co-op: no one-PC Havok rebuild (hand hook) */\n    SET_LO8(eax, MEM8(edi + 0x403C));\n",
+      "h2_coop_skip_reload(edi)")
+patch(p42, "#include <math.h>\n", "#include <math.h>\nint h2_coop_skip_reload(uint32_t sim);\n",
+      "int h2_coop_skip_reload(uint32_t sim);")
+
+# 43. a cluster index from another structure bsp. sub_0014D0E0 (the clusters within a radius: a flood fill through
+#     the cluster portals of the loaded bsp, 0x4ECC18 -> +0x9C count, +0xA0 clusters of 0xB0 bytes) trusts its start
+#     cluster. During a checkpoint revert that crosses a bsp switch, sub_0011E8E0 runs the dispose callbacks while the
+#     old bsp is still loaded, and objects reconnected there (sub_000D73A0 -> sub_000BA630 -> sub_001D2F10) can carry
+#     a cluster of the checkpoint's bsp: past the end of the loaded one, the portal list pointer is garbage (2026-12-05
+#     co-op host crash in the resync revert, guest 0x7A509A50) and the visited table 0x4F3CE8 is written out of
+#     bounds. h2_cluster_out_of_range returns 0 clusters for such a start; the reconnect after the switch fills them.
+p43 = find("void sub_0014D0E0(void)")
+patch(p43, 'loc_0014D0E0: ;\n    PUSH32(esp, ecx);\n    edx = MEM32(0x4ECC18);\n', 'loc_0014D0E0: ;\n    if (h2_cluster_out_of_range(MEM16(esp + 4))) { eax = 0; g_ebp = ebp; g_seh_ebp = ebp; esp += 24; return; }   /* hand hook: patch 43 */\n    PUSH32(esp, ecx);\n    edx = MEM32(0x4ECC18);\n', "h2_cluster_out_of_range(MEM16(esp + 4))")
+patch(p43, '#include <math.h>\n', '#include <math.h>\nint h2_cluster_out_of_range(uint32_t cluster);\n', "int h2_cluster_out_of_range(uint32_t cluster);")
+
+# 44. co-op: weapon events of the other PC's player. sub_0010B060 (a weapon event: pickup, ready, ...) finds the local
+#     user whose HUD holds the weapon (sub_00169112) and sub_000F0BE0 then, for that user's player only, writes the
+#     body's weapon timers (+0x1FA / +0x1FB, read by sub_000D39D0 in the weapon update) and raises body events
+#     (sub_000E8E10), and sub_0016B736 updates the HUD hints. With no local user (the other PC's player in System
+#     Link), sub_0016B736 instead runs sub_0010ACF0, which gives the weapon a lock-on target (+0x250/254/258) that the
+#     owner's PC never sets; the projectiles then fly differently (2026-12-05 auto36: weapon +0x250 split at update
+#     25292, projectiles at 25484, desync 25587). In a lockstep world: a player's weapon gets a virtual user 0x100
+#     (h2_coop_virtual_user) so both PCs run the timers and events for every player, sub_0016B736 skips its HUD part for
+#     it, and sub_0010ACF0 gives no player's weapon a target (as the owner's PC, where it never runs for them).
+def proto44(path, line):
+    t = path.read_text(encoding="utf-8")
+    if line not in t:
+        path.write_text(t.replace("#include <math.h>\n", "#include <math.h>\n" + line + "\n", 1), encoding="utf-8")
+p44 = find("void sub_0010B060(void)")
+patch(p44, "loc_0010B068: ;\n    edi = eax;\n",
+      "loc_0010B068: ;\n    edi = eax;\n    if (edi == 0xFFFFFFFFu) edi = h2_coop_virtual_user(ebx);   /* hand hook: patch 44 */\n",
+      "edi = h2_coop_virtual_user(ebx)")
+patch(p44, "loc_0010B06F: ;\n    eax = MEM32(0x4F54F0);\n    eax = MEM32(eax + edi * 4 + 0xC);\n",
+      "loc_0010B06F: ;\n    eax = MEM32(0x4F54F0);\n    eax = h2_coop_user_player(eax, edi);   /* hand hook: patch 44 */\n",
+      "loc_0010B06F: ;\n    eax = MEM32(0x4F54F0);\n    eax = h2_coop_user_player")
+proto44(p44, "uint32_t h2_coop_virtual_user(uint32_t weapon);")
+proto44(p44, "uint32_t h2_coop_user_player(uint32_t table, uint32_t user);")
+p44 = find("void sub_000F0BE0(void)")
+patch(p44, "loc_000F0BEF: ;\n    eax = MEM32(0x4F54F0);\n    eax = MEM32(eax + edi * 4 + 0xC);\n",
+      "loc_000F0BEF: ;\n    eax = MEM32(0x4F54F0);\n    eax = h2_coop_user_player(eax, edi);   /* hand hook: patch 44 */\n",
+      "h2_coop_user_player(eax, edi)")
+proto44(p44, "uint32_t h2_coop_user_player(uint32_t table, uint32_t user);")
+p44 = find("void sub_0016B736(void)")
+patch(p44, "loc_0016B736: ;\n    PUSH32(esp, ebp);\n    ebp = esp;\n",
+      "loc_0016B736: ;\n    if (MEM32(esp + 4) != 0xFFFFFFFFu && MEM32(esp + 4) >= 0x100u) { g_ebp = ebp; g_seh_ebp = ebp; esp += 16; return; }   /* hand hook: patch 44, no HUD for the other PC's player */\n    PUSH32(esp, ebp);\n    ebp = esp;\n",
+      "no HUD for the other PC's player")
+p44 = find("void sub_0010ACF0(void)")
+patch(p44, "loc_0010AD7E: ;\n    edx = MEM32(0x4F54F4);\n",
+      "loc_0010AD7E: ;\n    if (h2_coop_lockstep_now()) goto loc_0010AE77;   /* hand hook: patch 44, no lock-on for players' weapons */\n    edx = MEM32(0x4F54F4);\n",
+      "no lock-on for players' weapons")
+proto44(p44, "int h2_coop_lockstep_now(void);")
+
 # 50. Bots in the background (src/h2_interp.c, g_h2_bots_hidden; 2026-12-07, the user: "have a user play fullscreen
 #     deathmatch and the bots being integrated into the game"). When player 1 is a person and every other local player
 #     is a bot (set by the dev build's bot code; never in other builds): sub_00229EF0 tells every window it sets up
@@ -833,7 +997,6 @@ patch(p50, 'loc_0002B670: ;\n',
       "loc_0002B670: ;\n    if (h2_split_skip_window(esi)) goto loc_0002B6C9;   /* hand hook: patch 50, bots' views not drawn */\n",
       "h2_split_skip_window(esi)")
 patch(p50, "#include <math.h>\n", "#include <math.h>\n\nint h2_split_skip_window(uint32_t window);\n", 'int h2_split_skip_window(uint32_t window);')
-
 # 51. Dedicated System Link server (src/h2_server.c, idle unless data\server.ini enables it).
 #     Its game-thread work (lobby calls, web page jobs, kicks, end game) runs once per network update,
 #     right after the co-op tick in sub_0006EDF0 (patch 21b).

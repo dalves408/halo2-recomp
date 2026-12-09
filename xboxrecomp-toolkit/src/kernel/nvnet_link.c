@@ -45,10 +45,31 @@
  * Kai would otherwise get every frame twice). Only the state and the arena are
  * logged, never names or addresses.
  */
+/* Windows, and Linux for the dedicated server (2026-12-08): BSD sockets, getifaddrs for the LAN broadcast,
+ * `tailscale status --json` through popen. Other hosts get the stubs at the end. */
+#if defined(_WIN32) || defined(__linux__)
 #if defined(_WIN32)
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
+typedef int nvl_socklen;
+#else
+#include "platform/win32_compat.h"
+#include <sys/socket.h>
+#include <sys/select.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <unistd.h>
+#include <errno.h>
+typedef int SOCKET;
+typedef socklen_t nvl_socklen;
+#define INVALID_SOCKET (-1)
+#define closesocket close
+#define WSAGetLastError() errno
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -98,6 +119,49 @@ static HANDLE s_ts_wake;
 static int s_ts_allowed;
 
 /* Runs `"<exe>" status --json` with no window; returns its stdout (malloc'd) or NULL. */
+#if !defined(_WIN32)
+static char *ts_run(const char *exe)
+{
+    char cmd[MAX_PATH + 64];
+    char *out = NULL;
+    size_t len = 0, cap = 0;
+    FILE *f;
+    snprintf(cmd, sizeof cmd, "timeout 5 '%s' status --json 2>/dev/null", exe);   /* hung: timeout stops it */
+    if ((f = popen(cmd, "r")) == NULL)
+        return NULL;
+    for (;;) {
+        size_t got;
+        if (len + 4097 > cap) {
+            char *n;
+            cap = (len + 4097) * 2;
+            if (cap > 8u * 1024 * 1024) break;
+            n = (char *)realloc(out, cap);
+            if (!n) break;
+            out = n;
+        }
+        got = fread(out + len, 1, 4096, f);
+        if (got == 0) break;
+        len += got;
+    }
+    pclose(f);
+    if (out) out[len] = 0;
+    return out;
+}
+
+/* `name` on PATH (executable): its path in out */
+static int ts_find(const char *name, char *out, size_t n)
+{
+    const char *path = getenv("PATH");
+    char dirs[4096], *d, *ctx = NULL;
+    if (!path || !*path) path = "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin";
+    snprintf(dirs, sizeof dirs, "%s", path);
+    for (d = strtok_r(dirs, ":", &ctx); d; d = strtok_r(NULL, ":", &ctx)) {
+        snprintf(out, n, "%s/%s", d, name);
+        if (access(out, X_OK) == 0) return 1;
+    }
+    return 0;
+}
+#else
 static char *ts_run(const char *exe)
 {
     SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
@@ -154,6 +218,7 @@ static char *ts_run(const char *exe)
     CloseHandle(rd);
     return out;
 }
+#endif
 
 /* The end of the JSON value starting at p (an object or array), honouring strings. */
 static const char *json_skip(const char *p)
@@ -248,6 +313,10 @@ static DWORD WINAPI ts_thread(LPVOID unused)
             WaitForSingleObject(s_ts_wake, INFINITE);
             continue;
         }
+#if !defined(_WIN32)
+        (void)pf;
+        found = ts_find("tailscale", exe, sizeof exe);
+#else
         DWORD got = GetEnvironmentVariableA("ProgramFiles", pf, sizeof pf);
         if (got && got < sizeof pf - 32) {
             snprintf(exe, sizeof exe, "%s\\Tailscale\\tailscale.exe", pf);
@@ -255,6 +324,7 @@ static DWORD WINAPI ts_thread(LPVOID unused)
         }
         if (!found)
             found = SearchPathA(NULL, "tailscale.exe", NULL, sizeof exe, exe, NULL) != 0;
+#endif
         if (found) {
             char *json = ts_run(exe);
             if (json) { n = ts_parse(json, ip, TS_MAX_PEERS); free(json); }
@@ -314,10 +384,35 @@ static void add_dest(uint32_t addr_be, unsigned short port)
  * is reached too. */
 static void scan_dests(void)
 {
+    const char *peers = getenv("RECOMP_NET_PEERS");
+    int ts_up = 0;
+#if !defined(_WIN32)
+    struct ifaddrs *ifs = NULL, *a;
+
+    s_ndest = 0;
+    if (getifaddrs(&ifs) == 0) {
+        for (a = ifs; a; a = a->ifa_next) {
+            const struct sockaddr_in *sa = (const struct sockaddr_in *)a->ifa_addr;
+            const struct sockaddr_in *nm = (const struct sockaddr_in *)a->ifa_netmask;
+            uint32_t ip, mask;
+            int prefix = 0;
+            if (!sa || !nm || sa->sin_family != AF_INET || !(a->ifa_flags & IFF_UP) || (a->ifa_flags & IFF_LOOPBACK))
+                continue;
+            mask = ntohl(nm->sin_addr.s_addr);
+            while (prefix < 32 && (mask & (0x80000000u >> prefix))) prefix++;
+            ip = ntohl(sa->sin_addr.s_addr);
+            if (strstr(a->ifa_name, "tailscale") || (prefix == 32 && (ip & 0xFFC00000u) == 0x64400000u))
+                ts_up = 1;                      /* tailscale0, or 100.64.0.0/10 alone: Tailscale's */
+            if (prefix == 0 || prefix >= 31)
+                continue;
+            add_dest(htonl(ip | ~mask), s_port);
+        }
+        freeifaddrs(ifs);
+    }
+#else
     ULONG size = 16 * 1024;
     IP_ADAPTER_ADDRESSES *aa = NULL, *a;
-    const char *peers = getenv("RECOMP_NET_PEERS");
-    int tries, ts_up = 0;
+    int tries;
 
     s_ndest = 0;
     for (tries = 0; tries < 3; tries++) {
@@ -351,6 +446,7 @@ static void scan_dests(void)
         }
     }
     free(aa);
+#endif
     ts_seen(ts_up);
     if (s_ndest == 0)
         add_dest(htonl(INADDR_BROADCAST), s_port);
@@ -447,6 +543,11 @@ static void kai_open(void)
     s_kai_to.sin_addr = ((struct sockaddr_in *)res->ai_addr)->sin_addr;
     s_kai_to.sin_port = htons(port);
     freeaddrinfo(res);
+#if !defined(_WIN32)
+    s_kai = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP);
+    if (s_kai == INVALID_SOCKET)
+        return;
+#else
     s_kai = WSASocketW(AF_INET, SOCK_DGRAM, IPPROTO_UDP, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
     if (s_kai == INVALID_SOCKET)
         return;
@@ -455,6 +556,7 @@ static void kai_open(void)
         DWORD got = 0;
         WSAIoctl(s_kai, _WSAIOW(IOC_VENDOR, 12) /* SIO_UDP_CONNRESET */, &off, sizeof off, NULL, 0, &got, NULL, NULL);
     }
+#endif
     memset(&me, 0, sizeof me);
     me.sin_family = AF_INET;
     me.sin_addr.s_addr = htonl(INADDR_ANY);    /* any port: the engine answers where "connect" came from */
@@ -548,6 +650,102 @@ static void kai_text(const char *buf, int n)
     }
 }
 
+/* ---- the machines heard (for the log and a server's console): first frame, and quiet for PEER_QUIET_MS ---- */
+#define PEER_MAX 32
+#define PEER_QUIET_MS 30000
+typedef struct { uint8_t mac[6]; uint32_t ip; unsigned short port; char via; DWORD first, last; unsigned long long rx, rx_bytes; int quiet; } LinkPeer;
+static LinkPeer s_peer[PEER_MAX];
+static CRITICAL_SECTION s_peer_lock;
+static volatile LONG s_peer_ready;
+static unsigned long long s_tx, s_tx_bytes;
+static const char *peer_via(char v) { return v == 'k' ? "XLink Kai" : v == 'x' ? "xemu" : "LAN"; }
+static void peer_line(const LinkPeer *p, const char *what, DWORD now)
+{
+    if (p->via == 'k')
+        fprintf(stderr, "  [NVNET] peer %02X:%02X:%02X:%02X:%02X:%02X %s (through XLink Kai)", p->mac[0], p->mac[1], p->mac[2],
+                p->mac[3], p->mac[4], p->mac[5], what);
+    else
+        fprintf(stderr, "  [NVNET] peer %02X:%02X:%02X:%02X:%02X:%02X %s (%s %u.%u.%u.%u:%u)", p->mac[0], p->mac[1], p->mac[2],
+                p->mac[3], p->mac[4], p->mac[5], what, peer_via(p->via), p->ip & 255, (p->ip >> 8) & 255, (p->ip >> 16) & 255,
+                p->ip >> 24, ntohs(p->port));
+    if (p->quiet) fprintf(stderr, " after %lu s, %llu frames\n", (unsigned long)((p->last - p->first) / 1000), p->rx);
+    else fprintf(stderr, "\n");
+    (void)now;
+}
+static void peer_heard(const uint8_t *mac, const struct sockaddr_in *from, char via, int bytes)
+{
+    DWORD now = GetTickCount();
+    int i, free_i = -1, old = 0;
+    if (!s_peer_ready) return;
+    EnterCriticalSection(&s_peer_lock);
+    for (i = 0; i < PEER_MAX; i++) {
+        if (s_peer[i].first && !memcmp(s_peer[i].mac, mac, 6)) break;
+        if (!s_peer[i].first && free_i < 0) free_i = i;
+        if (now - s_peer[i].last > now - s_peer[old].last) old = i;
+    }
+    if (i == PEER_MAX) {
+        i = free_i >= 0 ? free_i : old;
+        memset(&s_peer[i], 0, sizeof s_peer[i]);
+        memcpy(s_peer[i].mac, mac, 6);
+        s_peer[i].first = now ? now : 1;
+        s_peer[i].ip = from ? from->sin_addr.s_addr : 0;
+        s_peer[i].port = from ? from->sin_port : 0;
+        s_peer[i].via = via;
+        s_peer[i].last = now;
+        peer_line(&s_peer[i], "heard", now);
+    } else if (s_peer[i].quiet) {
+        s_peer[i].quiet = 0;
+        s_peer[i].first = now ? now : 1;
+        s_peer[i].rx = 0; s_peer[i].rx_bytes = 0;
+        if (from) { s_peer[i].ip = from->sin_addr.s_addr; s_peer[i].port = from->sin_port; }
+        s_peer[i].via = via;
+        peer_line(&s_peer[i], "back", now);
+    }
+    s_peer[i].last = now;
+    s_peer[i].rx++;
+    s_peer[i].rx_bytes += (unsigned)bytes;
+    LeaveCriticalSection(&s_peer_lock);
+}
+static void peer_tick(void)
+{
+    static DWORD last;
+    DWORD now = GetTickCount();
+    int i;
+    if (!s_peer_ready || now - last < 1000) return;
+    last = now;
+    EnterCriticalSection(&s_peer_lock);
+    for (i = 0; i < PEER_MAX; i++)
+        if (s_peer[i].first && !s_peer[i].quiet && now - s_peer[i].last > PEER_QUIET_MS) {
+            s_peer[i].quiet = 1;
+            peer_line(&s_peer[i], "went quiet", now);
+        }
+    LeaveCriticalSection(&s_peer_lock);
+}
+int nvlink_peers(char *out, int n)
+{
+    DWORD now = GetTickCount();
+    int i, o = 0, k = 0;
+    if (n <= 0) return 0;
+    out[0] = 0;
+    if (!s_peer_ready) return 0;
+    EnterCriticalSection(&s_peer_lock);
+    o += snprintf(out + o, n - o, "link: UDP port %u, sent %llu frames (%llu KB)\n", s_port, s_tx, s_tx_bytes / 1024);
+    for (i = 0; i < PEER_MAX && o < n - 200; i++) {
+        const LinkPeer *p = &s_peer[i];
+        if (!p->first) continue;
+        k++;
+        o += snprintf(out + o, n - o, "  %02X:%02X:%02X:%02X:%02X:%02X  %-9s ", p->mac[0], p->mac[1], p->mac[2], p->mac[3], p->mac[4],
+                      p->mac[5], peer_via(p->via));
+        if (p->via != 'k')
+            o += snprintf(out + o, n - o, "%u.%u.%u.%u:%u  ", p->ip & 255, (p->ip >> 8) & 255, (p->ip >> 16) & 255, p->ip >> 24, ntohs(p->port));
+        o += snprintf(out + o, n - o, "%s, %llu frames (%llu KB), last %lu s ago\n", p->quiet ? "quiet" : "active", p->rx,
+                      p->rx_bytes / 1024, (unsigned long)((now - p->last) / 1000));
+    }
+    LeaveCriticalSection(&s_peer_lock);
+    if (!k && o < n - 40) o += snprintf(out + o, n - o, "  (no other machine heard yet)\n");
+    return k;
+}
+
 static void lan_seen(const uint8_t *src)
 {
     DWORD now = GetTickCount();
@@ -572,7 +770,10 @@ static int lan_fresh(const uint8_t *src)
 
 int nvlink_open(const uint8_t mac[6])
 {
+#if defined(_WIN32)
     WSADATA wd;
+#endif
+    if (!s_peer_ready) { InitializeCriticalSection(&s_peer_lock); InterlockedExchange(&s_peer_ready, 1); }
     struct sockaddr_in me;
     BOOL on = TRUE;
     const char *p = getenv("RECOMP_NET_PORT");
@@ -581,24 +782,35 @@ int nvlink_open(const uint8_t mac[6])
     memcpy(s_mac, mac, 6);
     if (p && atoi(p) > 0 && atoi(p) < 65536)
         s_port = (unsigned short)atoi(p);
+#if defined(_WIN32)
     if (WSAStartup(MAKEWORD(2, 2), &wd) != 0)
         return -1;
+#endif
     /* Not inheritable: a title that relaunches itself (XLaunchNewImage as a new
      * process) would hand this socket to its successor, keep the port bound
      * after it exits, and the frames sent to it would go to a socket nobody
      * reads. */
+#if !defined(_WIN32)
+    s_sock = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP);
+    if (s_sock == INVALID_SOCKET)
+        return -1;
+#else
     s_sock = WSASocketW(AF_INET, SOCK_DGRAM, IPPROTO_UDP, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
     if (s_sock == INVALID_SOCKET)
         return -1;
     SetHandleInformation((HANDLE)s_sock, HANDLE_FLAG_INHERIT, 0);
+#endif
     setsockopt(s_sock, SOL_SOCKET, SO_REUSEADDR, (const char *)&on, sizeof on);
     setsockopt(s_sock, SOL_SOCKET, SO_BROADCAST, (const char *)&on, sizeof on);
     {   /* A datagram to a closed port (a peer not started yet, xemu between
          * restarts) makes Windows fail the socket's next receive with
-         * WSAECONNRESET. Turn that report off: UDP has no connection. */
+         * WSAECONNRESET. Turn that report off: UDP has no connection. (Linux: an ICMP error reaches only
+         * a connected UDP socket; this one never connects.) */
+#if defined(_WIN32)
         BOOL off = FALSE;
         DWORD got = 0;
         WSAIoctl(s_sock, _WSAIOW(IOC_VENDOR, 12) /* SIO_UDP_CONNRESET */, &off, sizeof off, NULL, 0, &got, NULL, NULL);
+#endif
     }
     memset(&me, 0, sizeof me);
     me.sin_family = AF_INET;
@@ -654,6 +866,7 @@ int nvlink_open(const uint8_t mac[6])
 
 void nvlink_send(const uint8_t *frame, int len)
 {
+    s_tx++; s_tx_bytes += (unsigned)len;
     char buf[4 + NVLINK_MAX_FRAME];
     int i;
     if (s_sock == INVALID_SOCKET || len < 14 || len > NVLINK_MAX_FRAME)
@@ -689,14 +902,16 @@ int nvlink_recv(uint8_t *frame, int max, int timeout_ms)
 
     if (s_sock == INVALID_SOCKET) { Sleep((DWORD)timeout_ms); return 0; }
     kai_tick();
+    peer_tick();
     FD_ZERO(&rs); FD_SET(s_sock, &rs);
     if (s_kai != INVALID_SOCKET) FD_SET(s_kai, &rs);
-    tv.tv_sec = 0; tv.tv_usec = timeout_ms * 1000;
-    if (select(0, &rs, NULL, NULL, &tv) <= 0)
+    tv.tv_sec = timeout_ms / 1000; tv.tv_usec = (timeout_ms % 1000) * 1000;
+    /* nfds: ignored by Windows, the highest descriptor + 1 elsewhere */
+    if (select((int)((s_kai != INVALID_SOCKET && s_kai > s_sock ? s_kai : s_sock) + 1), &rs, NULL, NULL, &tv) <= 0)
         return 0;
     if (s_kai != INVALID_SOCKET && FD_ISSET(s_kai, &rs)) {
         struct sockaddr_in from;
-        int fl = sizeof from;
+        nvl_socklen fl = sizeof from;
         n = recvfrom(s_kai, buf, sizeof buf, 0, (struct sockaddr *)&from, &fl);
         if (n > 0 && from.sin_addr.s_addr == s_kai_to.sin_addr.s_addr && from.sin_port == s_kai_to.sin_port) {
             s_kai_heard = GetTickCount();
@@ -709,6 +924,7 @@ int nvlink_recv(uint8_t *frame, int max, int timeout_ms)
                         s_kai_play = now ? now : 1u;         /* never in the future (| 1 was, by 1 ms) */
                     }
                     n -= 4;
+                    peer_heard((const uint8_t *)buf + 4 + 6, NULL, 'k', n);
                     if (n > max) n = max;
                     memcpy(frame, buf + 4, (size_t)n);
                     s_last_xemu = 0;
@@ -722,10 +938,10 @@ int nvlink_recv(uint8_t *frame, int max, int timeout_ms)
             return 0;
     }
     int off = 4;
+    struct sockaddr_in from;
     s_last_xemu = 0;
     {
-        struct sockaddr_in from;
-        int fl = sizeof from;
+        nvl_socklen fl = sizeof from;
         n = recvfrom(s_sock, buf, sizeof buf, 0, (struct sockaddr *)&from, &fl);
         if (n >= 14 && s_xemu.sin_port && from.sin_port == s_xemu.sin_port &&
             from.sin_addr.s_addr == s_xemu.sin_addr.s_addr && memcmp(buf, LINK_MAGIC, 4) != 0)
@@ -738,12 +954,13 @@ int nvlink_recv(uint8_t *frame, int max, int timeout_ms)
     if (memcmp(buf + off + 6, s_mac, 6) == 0)   /* our own, looped back */
         return 0;
     lan_seen((const uint8_t *)buf + off + 6);
+    peer_heard((const uint8_t *)buf + off + 6, &from, off == 0 ? 'x' : 'l', n);
     if (n > max) n = max;
     memcpy(frame, buf + off, (size_t)n);
     return n;
 }
 
-#else   /* POSIX: not yet */
+#else   /* other hosts: not yet */
 #include <stdint.h>
 #include "nvnet_link.h"
 int  nvlink_open(const uint8_t mac[6]) { (void)mac; return -1; }
@@ -751,6 +968,7 @@ void nvlink_send(const uint8_t *frame, int len) { (void)frame; (void)len; }
 int  nvlink_recv(uint8_t *frame, int max, int timeout_ms) { (void)frame; (void)max; (void)timeout_ms; return 0; }
 int  nvlink_last_from_xemu(void) { return 0; }
 void nvlink_send_xemu(const uint8_t *frame, int len) { (void)frame; (void)len; }
+int  nvlink_peers(char *out, int n) { if (n > 0) out[0] = 0; return 0; }
 int  nvlink_kai_status(char *arena, int n) { if (arena && n > 0) arena[0] = 0; return NVLINK_KAI_OFF; }
 void nvlink_kai_enable(int on) { (void)on; }
 void nvlink_close(void) { }

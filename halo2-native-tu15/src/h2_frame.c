@@ -45,7 +45,22 @@
 static int s_server;   /* dedicated server, headless (h2_server.c) */
 int h2_server_headless(void);
 void h2_server_console_open(HWND frame);
+void h2_server_terminal_open(HWND frame);   /* -cli: a terminal instead of the tray (h2_server_ui.inc) */
+int h2_server_cli(void);
+int h2_server_on(void);
 void h2_server_console_tick(void);
+int h2_server_ui_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res);
+#ifdef H2_DOWNLOADER
+/* the content downloader has no dedicated server (h2_server.c is not in it): never a server, nothing to show.
+ * Without these it did not link (2026-12-09, found before the release build). */
+int h2_server_headless(void) { return 0; }
+void h2_server_console_open(HWND frame) { (void)frame; }
+void h2_server_terminal_open(HWND frame) { (void)frame; }
+int h2_server_cli(void) { return 0; }
+int h2_server_on(void) { return 0; }
+void h2_server_console_tick(void) {}
+int h2_server_ui_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res) { (void)h; (void)m; (void)w; (void)l; (void)res; return 0; }
+#endif
 #define TIMER_CLOSE 2
 
 static HWND s_frame;
@@ -136,6 +151,10 @@ static void paint(HWND h)
 
 static LRESULT CALLBACK frame_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+    if (s_server) {                    /* dedicated server: its tray icon and console (h2_server_ui.inc) */
+        LRESULT r = 0;
+        if (h2_server_ui_msg(h, m, w, l, &r)) return r;
+    }
     switch (m) {
     case WM_FB_TOGGLE_FULLSCREEN:
         toggle_fullscreen();
@@ -279,9 +298,11 @@ static int start_game(void)
     si.cb = sizeof si;
     si.dwFlags = STARTF_USESTDHANDLES;
     si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-    si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);   /* the log's pipe (h2_diag.c), never the -cli terminal */
     si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-    ok = CreateProcessA(exe, GetCommandLineA(), NULL, NULL, TRUE, CREATE_SUSPENDED, NULL, NULL, &si, &pi);
+    /* -cli: the game shares no console with the server's terminal (its keys and Ctrl+C are the frame's) */
+    ok = CreateProcessA(exe, GetCommandLineA(), NULL, NULL, TRUE,
+                        CREATE_SUSPENDED | (s_server && h2_server_cli() ? CREATE_NO_WINDOW : 0), NULL, NULL, &si, &pi);
     SetEnvironmentVariableA("H2_FRAME_HWND", NULL);
     if (!ok) return 0;
     if (!AssignProcessToJobObject(s_job, pi.hProcess)) {
@@ -309,6 +330,12 @@ int h2_frame_main(int *exit_code)
 
     if (getenv("H2_FRAME_HWND") || (no && *no && *no != '0'))
         return 0;
+    if (h2_server_cli() && !h2_server_on()) {
+        MessageBoxA(NULL, "-cli runs the dedicated server in a terminal, and the server is off.\n\n"
+                          "Turn it on in data\\server.ini:\n\n[server]\nenabled=1", "Halo 2 server", MB_ICONINFORMATION);
+        *exit_code = 1;
+        return 1;
+    }
 
     /* The window the toolkit would have made: the 640x480 frame at 2x, smaller
      * until it fits the work area, centred (fb_present.c, RECOMP_WINDOW_SCALE). */
@@ -343,9 +370,10 @@ int h2_frame_main(int *exit_code)
         return 0;                      /* no frame: the game makes its own window */
     memset(&set, 0, sizeof set);
     halo2_settings_load(&set);
-    s_server = h2_server_headless();   /* dedicated server: no window, a console with its log (h2_server.c) */
+    s_server = h2_server_headless();   /* dedicated server: no window, a tray icon (h2_server_ui.inc) */
     if (s_server) {
-        h2_server_console_open(s_frame);
+        if (h2_server_cli()) h2_server_terminal_open(s_frame);   /* -cli: this terminal */
+        else h2_server_console_open(s_frame);                    /* the tray icon */
     } else {
         ShowWindow(s_frame, SW_SHOWNORMAL);
         if (h2_start_fullscreen(set.fullscreen)) toggle_fullscreen();

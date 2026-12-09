@@ -810,7 +810,12 @@ static void ac97_arm_write_trap(void)
     return;
 #endif
     g_ac97_page = (char *)g_mcpx_memory + AC97_NABM_OFFSET;
-#if !defined(_WIN32) && defined(__aarch64__)
+    /* POSIX with a store decoder (arm64, and x86-64 Linux for the dedicated
+     * server): the page goes read-only and xbox_Ac97PosixFault services the
+     * write. x86-64 Linux used to fall through to the VEH path below, whose
+     * shim does nothing there, so the first channel reset spun forever. */
+#if !defined(_WIN32) && (defined(__aarch64__) \
+        || (defined(__x86_64__) && defined(__linux__)))
     (void)old;
     g_ac97_hsize = (size_t)sysconf(_SC_PAGESIZE);
     if (g_ac97_hsize < AC97_TRAP_BYTES)
@@ -934,6 +939,10 @@ int xbox_PosixMmioFault(void *ucv, uintptr_t fault)
             && apu_hook_handle_mmio_posix(ucv, fault, va, 0);
     if (xbox_Ac97PosixFault(ucv, fault))
         return 1;
+#if defined(__x86_64__) && defined(__linux__)
+    if (xbox_NvnetOwnsAddress(va))          /* the NIC (nvnet.c): System Link on the Linux server */
+        return xbox_NvnetHandleMmio(ucv, va);
+#endif
     if (xbox_OhciOwnsAddress(va))
         return xbox_OhciHandleMmio(ucv, va);
 #else
@@ -2145,9 +2154,59 @@ static void watch_report(void)
     const uint8_t *mem = (const uint8_t *)g_memory_offset;
     uint32_t now = *(const uint32_t *)(mem + g_watch_va);
     uint32_t esp = g_esp, i, shown = 0;
+    const char *tag = "";
 
     if (now == g_watch_last)
         return;
+    {   /* RECOMP_WATCH_ONLY=<hex>[,<hex>...]: report only changes to these values (a busy dword written by many
+         * callers; the reports are marked [TRACE] so a capped log keeps them) */
+        static int init;
+        static uint32_t only[8];
+        static int nonly;
+        int k, hit = 0;
+        if (!init) {
+            const char *e = getenv("RECOMP_WATCH_ONLY");
+            init = 1;
+            while (e && *e && nonly < 8) {
+                char *end;
+                only[nonly++] = (uint32_t)strtoul(e, &end, 16);
+                e = *end == ',' ? end + 1 : NULL;
+            }
+        }
+        for (k = 0; k < nonly; k++)
+            if (only[k] == now)
+                hit = 1;
+        if (nonly && !hit) {
+            g_watch_last = now;
+            return;
+        }
+        if (getenv("RECOMP_WATCH_UNIQUE")) {
+            /* one report per distinct call chain (the first four code addresses on the stack) */
+            static uint32_t seen[64][4];
+            static int nseen;
+            uint32_t ch[4] = { 0, 0, 0, 0 }, j, c = 0;
+            const uint8_t *m2 = (const uint8_t *)g_memory_offset;
+            for (j = 0; esp && j < 256u && c < 4; j++) {
+                uint32_t v2;
+                if (!peek_readable(esp + j * 4u))
+                    break;
+                v2 = *(const uint32_t *)(m2 + esp + j * 4u);
+                if (watch_is_code(v2))
+                    ch[c++] = v2;
+            }
+            for (k = 0; k < nseen; k++)
+                if (!memcmp(seen[k], ch, sizeof ch))
+                    break;
+            if (k < nseen || nseen >= 64) {
+                g_watch_last = now;
+                return;
+            }
+            memcpy(seen[nseen++], ch, sizeof ch);
+            hit = 2;                        /* tag the report [TRACE] below */
+        }
+        tag = (nonly || hit == 2) ? "[TRACE] " : "";
+        fprintf(stderr, "%s", tag);
+    }
     fprintf(stderr, "[WATCH] [%08X] %08X -> %08X  (esp=%08X)\n",
             g_watch_va, g_watch_last, now, esp);
     g_watch_last = now;
@@ -2163,7 +2222,7 @@ static void watch_report(void)
             break;
         v = *(const uint32_t *)(mem + slot);
         if (watch_is_code(v)) {
-            fprintf(stderr, "         [esp+%-4u] %08X\n", i * 4u, v);
+            fprintf(stderr, "%s         [esp+%-4u] %08X\n", tag, i * 4u, v);
             shown++;
         }
     }
@@ -2177,7 +2236,7 @@ static void watch_report(void)
             uint32_t slot = esp + i * 4u;
             if (!peek_readable(slot))
                 break;
-            fprintf(stderr, "         raw[esp+%-4u] %08X\n", i * 4u,
+            fprintf(stderr, "%s         raw[esp+%-4u] %08X\n", tag, i * 4u,
                     *(const uint32_t *)(mem + slot));
         }
     }
@@ -2456,6 +2515,14 @@ static DWORD WINAPI watch_resolver(LPVOID unused)
         fprintf(stderr, "  WATCH: %u-deep chain from 0x%08X never resolved\n",
                 g_watch_derefs, g_watch_root);
     return 0;
+}
+
+/* Test hook: arm the watch on a guest dword chosen at run time (a game-side test log found it). Once only. */
+int xbox_WatchArmNow(uint32_t va)
+{
+    if (g_watch_page || g_memory_base == NULL)
+        return 0;
+    return watch_arm(va);
 }
 
 void xbox_WatchInit(void)

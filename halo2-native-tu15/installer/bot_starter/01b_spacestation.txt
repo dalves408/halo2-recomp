@@ -1,0 +1,166 @@
+# Halo 2 co-op bot memory for 01b_spacestation (written by the bot; delete the file to forget the map)
+runs 1
+minutes 0.0
+deaths 0
+falls 1
+stucks 12
+push 0.00
+cover 0.00
+spot stuck 60.66 -8.35 7.01 1 1
+spot fall 59.47 -9.99 8.09 1 -1
+spot stuck 61.70 -9.81 5.01 3 1
+spot stuck 61.72 -11.42 5.01 1 -1
+spot stuck 67.36 -15.37 5.01 2 2
+spot stuck 75.90 -14.46 5.01 1 1
+spot stuck 70.04 -17.75 5.01 1 2
+spot stuck 69.22 -15.65 5.01 1 1
+spot stuck 73.30 -14.08 5.01 2 -1
+node 60.58 -8.21 7.06
+node 61.24 -9.33 7.01
+node 59.96 -9.20 7.73
+node 59.35 -10.23 7.98
+node 59.14 -10.83 7.04
+node 59.07 -11.08 6.10
+node 59.03 -11.24 5.09
+node 59.65 -10.19 5.01
+node 61.89 -10.27 7.42
+node 60.83 -9.77 5.01
+node 62.10 -11.37 7.86
+node 62.04 -9.53 5.01
+node 62.81 -11.86 7.01
+node 63.88 -11.29 6.86
+node 64.90 -11.43 6.12
+node 65.81 -11.72 5.31
+node 61.41 -9.35 5.92
+node 66.71 -12.40 5.73
+node 67.63 -12.94 5.17
+node 68.68 -13.57 5.01
+node 69.73 -14.19 5.01
+node 62.61 -9.23 5.94
+node 70.77 -14.64 5.45
+node 63.26 -9.23 5.04
+node 71.02 -15.75 5.01
+node 72.11 -16.32 5.01
+node 73.18 -16.89 5.01
+node 62.01 -10.43 5.94
+node 62.56 -11.49 5.71
+node 63.04 -10.64 5.01
+node 61.65 -10.97 5.04
+node 72.20 -17.59 5.01
+node 74.37 -16.65 5.01
+node 75.52 -16.30 5.01
+node 76.65 -16.06 5.40
+node 63.97 -11.42 5.03
+node 64.58 -12.58 5.94
+node 65.45 -13.46 5.82
+node 66.11 -14.11 5.02
+node 66.97 -14.98 5.01
+node 67.11 -15.11 5.92
+node 76.32 -14.90 5.30
+node 76.42 -13.68 5.12
+node 75.46 -12.95 5.01
+node 71.09 -18.11 5.01
+node 70.03 -17.74 5.45
+node 62.00 -12.35 5.01
+node 61.14 -13.29 5.01
+node 60.83 -13.65 5.92
+node 60.20 -14.05 5.01
+node 59.46 -13.06 5.01
+node 66.52 -10.74 5.01
+node 65.34 -10.39 5.01
+node 68.17 -14.87 5.40
+node 67.99 -15.99 5.92
+node 68.77 -16.63 5.22
+node 69.20 -14.73 6.00
+node 69.32 -15.33 5.01
+node 72.39 -15.12 5.01
+node 73.16 -14.18 5.01
+node 74.05 -13.33 5.04
+prog 60.49 -9.18 7.06 0 0 0 0
+prog 63.92 -11.29 6.85 0 0 0 0
+prog 67.34 -12.78 5.42 0 0 0 0
+prog 70.39 -15.43 5.01 0 0 0 0
+prog 74.20 -16.71 5.01 0 0 0 0
+prog 75.41 -12.89 5.01 0 0 0 0
+edge 0 1 0
+edge 0 2 0
+edge 1 8 0
+edge 2 3 0
+edge 3 4 0
+edge 4 5 0
+edge 5 6 0
+edge 6 7 0
+edge 7 9 0
+edge 8 10 0
+edge 9 11 0
+edge 10 12 0
+edge 11 16 0
+edge 11 23 0
+edge 11 29 0
+edge 11 27 0
+edge 11 30 0
+edge 12 13 0
+edge 13 14 0
+edge 14 15 0
+edge 14 35 0
+edge 14 36 0
+edge 15 17 0
+edge 15 35 0
+edge 15 51 0
+edge 15 52 0
+edge 16 21 0
+edge 16 27 0
+edge 17 18 0
+edge 17 38 0
+edge 18 19 0
+edge 19 20 0
+edge 20 22 0
+edge 20 56 0
+edge 20 57 0
+edge 21 23 0
+edge 22 24 0
+edge 23 29 0
+edge 24 25 0
+edge 25 26 0
+edge 25 31 0
+edge 25 58 0
+edge 26 31 0
+edge 26 32 0
+edge 27 28 0
+edge 27 30 0
+edge 27 29 0
+edge 28 29 0
+edge 28 30 0
+edge 28 46 0
+edge 28 35 0
+edge 29 30 0
+edge 29 35 0
+edge 31 44 0
+edge 32 33 0
+edge 33 34 0
+edge 33 41 0
+edge 34 41 0
+edge 35 52 0
+edge 36 37 0
+edge 37 38 0
+edge 38 39 0
+edge 39 40 0
+edge 39 53 0
+edge 40 53 0
+edge 40 54 0
+edge 41 42 0
+edge 42 43 0
+edge 44 45 0
+edge 45 55 0
+edge 46 47 0
+edge 47 48 0
+edge 47 49 0
+edge 47 50 0
+edge 49 50 0
+edge 51 52 0
+edge 53 56 0
+edge 54 55 0
+edge 55 57 0
+edge 56 57 0
+edge 58 59 0
+edge 59 60 0

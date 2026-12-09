@@ -830,6 +830,69 @@ static int sdk_prepare_game(const WCHAR *source, const WCHAR *destination)
 
 /* The Map Pack disc after the game files: halo2_mappack.exe <disc> <install>\data [--videos <install>\extras], its
  * "PROGRESS done total" lines turned into this step's progress and its "ERROR ..." line passed on. */
+#ifdef H2_IMPORT_POSIX
+/* Linux (installer/posix): the same through popen; paths in single quotes */
+static void sh_quote(const WCHAR *in, char *out, size_t n)
+{
+    char p[MAX_PATH * 4], *s;
+    size_t o = 0;
+    WideCharToMultiByte(CP_UTF8, 0, in, -1, p, sizeof p, NULL, NULL);
+    for (s = p; *s; s++)
+        if (*s == '\\') *s = '/';
+    if (o < n) out[o++] = '\'';
+    for (s = p; *s && o + 5 < n; s++) {
+        if (*s == '\'') { memcpy(out + o, "'\\''", 4); o += 4; }
+        else out[o++] = *s;
+    }
+    if (o + 1 < n) out[o++] = '\'';
+    out[o] = 0;
+}
+static int sdk_mappack(const WCHAR *disc, const WCHAR *destination, int videos)
+{
+    WCHAR dest[MAX_PATH], root[MAX_PATH], exe[MAX_PATH], data[MAX_PATH], extras[MAX_PATH], *sl;
+    char q_exe[MAX_PATH * 5], q_disc[MAX_PATH * 5], q_data[MAX_PATH * 5], q_extras[MAX_PATH * 5], cmd[MAX_PATH * 22];
+    char line[512];
+    FILE *p;
+    int st;
+    const char *what = videos ? "Map Pack disc: maps and bonus videos" : "Map Pack disc: maps";
+    DWORD n;
+    GetFullPathNameW(destination, MAX_PATH, dest, NULL);
+    n = (DWORD)wcslen(dest);
+    while (n > 1 && dest[n - 1] == L'\\') dest[--n] = 0;
+    wcscpy_s(root, MAX_PATH, dest);
+    if ((sl = wcsrchr(root, L'\\')) != NULL) *sl = 0;
+    GetModuleFileNameW(NULL, exe, MAX_PATH);
+    if ((sl = wcsrchr(exe, L'\\')) != NULL) wcscpy_s(sl + 1, MAX_PATH - (sl + 1 - exe), L"halo2_mappack");
+    swprintf_s(data, MAX_PATH, L"%s\\data", root);
+    swprintf_s(extras, MAX_PATH, L"%s\\extras", root);
+    sh_quote(exe, q_exe, sizeof q_exe);
+    sh_quote(disc, q_disc, sizeof q_disc);
+    sh_quote(data, q_data, sizeof q_data);
+    sh_quote(extras, q_extras, sizeof q_extras);
+    snprintf(cmd, sizeof cmd, "%s %s %s%s%s 2>&1", q_exe, q_disc, q_data, videos ? " --videos " : "", videos ? q_extras : "");
+    printf("progress %.4f %s\n", g_sdk_span, what);
+    fflush(stdout);
+    if (!(p = popen(cmd, "r"))) { printf("ERROR halo2_mappack could not be started.\n"); return 6; }
+    while (fgets(line, sizeof line, p)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!strncmp(line, "PROGRESS ", 9)) {
+            unsigned long long done = 0, total = 0;
+            if (sscanf(line + 9, "%llu %llu", &done, &total) == 2 && total)
+                printf("progress %.4f %s\n", g_sdk_span + (1.0 - g_sdk_span) * (double)done / (double)total, what);
+        } else if (!strncmp(line, "ERROR ", 6))
+            printf("%s\n", line);
+        fflush(stdout);
+    }
+    st = pclose(p);
+    st = st >= 0 && (st & 0x7f) == 0 ? (st >> 8) & 0xff : 99;
+    if (st == 0) {
+        printf("progress 1 %s installed\n", videos ? "Map Pack maps and videos" : "Map Pack maps");
+        fflush(stdout);
+        return 0;
+    }
+    return st == 6 ? 6 : st == 5 ? 9 : 8;
+}
+#else
 static int sdk_mappack(const WCHAR *disc, const WCHAR *destination, int videos)
 {
     WCHAR dest[MAX_PATH], root[MAX_PATH], exe[MAX_PATH], data[MAX_PATH], extras[MAX_PATH], *sl;
@@ -904,6 +967,7 @@ static int sdk_mappack(const WCHAR *disc, const WCHAR *destination, int videos)
     }
     return code == 6 ? 6 : code == 5 ? 9 : 8;
 }
+#endif
 
 /* RecompLauncher's "wrong-input <id> <reason>": Easy Setup goes back to that pick and shows the reason. */
 static void wrong_input(int code)

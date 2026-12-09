@@ -33,7 +33,32 @@ static __inline int h2_dev_layout(void)
     return dev;
 }
 
-static __inline const char *h2_data_name(void) { return h2_dev_layout() ? "SaveData" : "data"; }
+/* 1 when this is the Windows dedicated server: -server on the command line (h2server.exe, the "Halo 2 Recomp
+ * Server" shortcut). The server shares the game files but keeps all its data in <install>\server, so its
+ * profiles, settings, identity and logs never mix with the player's own (user, 2026-12-09). The Linux server
+ * has an install folder of its own and keeps data. */
+static __inline int h2_server_mode(void)
+{
+#ifdef H2_LINUX_SERVER
+    return 0;
+#else
+    static int on = -1;
+    if (on < 0) {
+        const char *c = GetCommandLineA(), *p;
+        on = GetEnvironmentVariableA("H2_SERVER_MODE", NULL, 0) > 0;   /* a hand-over or restart of the server */
+        for (p = c; p && (p = strstr(p, "-server")) != NULL; p += 7)
+            if (p > c && (p[-1] == ' ' || p[-1] == '"' || p[-1] == '-') && (!p[7] || p[7] == ' ' || p[7] == '"')) on = 1;
+        if (on) SetEnvironmentVariableA("H2_SERVER_MODE", "1");      /* every process this one starts */
+    }
+    return on;
+#endif
+}
+
+static __inline const char *h2_data_name(void)
+{
+    if (h2_server_mode()) return "server";
+    return h2_dev_layout() ? "SaveData" : "data";
+}
 static __inline const char *h2_game_name(void) { return h2_dev_layout() ? "game" : "game_files"; }
 
 /* <root>\<program>: a program beside the game (build-ninja\ in a development tree) */

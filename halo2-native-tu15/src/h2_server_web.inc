@@ -14,7 +14,7 @@
  *   POST /api/playlist list=         playlist lines, "Type | Map | host | score=N | time=M | o<setting>=<value>"
  *   POST /api/server                 min_players, start_delay, countdown, host
  *   POST /api/goto i=  /api/skip  /api/start  /api/end
- *   POST /api/kick slot=  /api/ban slot=  /api/unban i=  /api/lock on=
+ *   POST /api/kick slot=  /api/ban slot=  /api/unban i=  /api/lock on= /api/shuffle on=
  *   GET  /api/log                    the last lines of data\logs\server.log
  *   GET  /api/debug                  raw session player records (dev)
  *
@@ -27,7 +27,11 @@
  * members +0x58 (0x10C each, identity = first 0x24 bytes). */
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#if !defined(_WIN32)
+#include <ifaddrs.h>
+#endif
 #include <ntsecapi.h>
+#include <time.h>
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "advapi32.lib")
 
@@ -79,22 +83,37 @@ static void sb_free(Sb *b) { free(b->p); b->p = NULL; b->n = b->cap = 0; }
 /* guest wide string -> UTF-8 */
 static void wide_to_utf8(uint32_t a, int max, char *out, int outn)
 {
-    wchar_t w[128];
-    int i;
+    /* the game's text is UTF-16; encoded here rather than through wchar_t + WideCharToMultiByte, because wchar_t is
+     * 4 bytes on Linux and the shim read the names as one letter (2026-12-08, Docker test) */
+    uint16_t w[128];
+    int i, n = 0;
     if (max > 127) max = 127;
     int o = 0;
     for (i = 0; i < max; i++) {
-        wchar_t ch = (wchar_t)MEM16(a + i * 2);
+        uint16_t ch = MEM16(a + i * 2);
         if (!ch) break;
         if (ch >= 32 && ch != 0x7F && (ch < 0xE000 || ch > 0xF8FF)) w[o++] = ch;   /* no control or private glyphs */
     }
     while (o > 0 && (w[o - 1] == L' ' || w[o - 1] == 0xA0 || w[o - 1] == 0x3000)) o--;
-    w[o] = 0;
-    if (!WideCharToMultiByte(CP_UTF8, 0, w, -1, out, outn, NULL, NULL)) out[0] = 0;
+    for (i = 0; i < o; i++) {
+        uint32_t c = w[i];
+        char b[4];
+        int k;
+        if (c >= 0xD800 && c <= 0xDBFF && i + 1 < o && w[i + 1] >= 0xDC00 && w[i + 1] <= 0xDFFF)
+            c = 0x10000 + ((c - 0xD800) << 10) + (w[++i] - 0xDC00);
+        else if (c >= 0xD800 && c <= 0xDFFF) c = 0xFFFD;
+        if (c < 0x80) { b[0] = (char)c; k = 1; }
+        else if (c < 0x800) { b[0] = (char)(0xC0 | (c >> 6)); b[1] = (char)(0x80 | (c & 0x3F)); k = 2; }
+        else if (c < 0x10000) { b[0] = (char)(0xE0 | (c >> 12)); b[1] = (char)(0x80 | ((c >> 6) & 0x3F)); b[2] = (char)(0x80 | (c & 0x3F)); k = 3; }
+        else { b[0] = (char)(0xF0 | (c >> 18)); b[1] = (char)(0x80 | ((c >> 12) & 0x3F)); b[2] = (char)(0x80 | ((c >> 6) & 0x3F)); b[3] = (char)(0x80 | (c & 0x3F)); k = 4; }
+        if (n + k >= outn) break;
+        memcpy(out + n, b, k); n += k;
+    }
+    if (outn > 0) out[n < outn ? n : outn - 1] = 0;
 }
 
 /* ---- settings ---- */
-static int s_web_on, s_web_port = 8080;
+static int s_web_on, s_web_port = 8080, s_web_thread_up;   /* s_web_thread_up: the listener runs (h2_server_web_set_password) */
 static char s_web_pw[128];
 
 /* ---- moderation state ---- */
@@ -138,7 +157,8 @@ static int lobby_list(WebLobbyPlayer *out, int max)
     return n;
 }
 
-static void bans_path(char *p, int n) { snprintf(p, n, "%s\\data\\server_bans.txt", s_dir); }
+static DWORD WINAPI web_restart_thread(void *arg);   /* Restart Server: below */
+static void bans_path(char *p, int n) { snprintf(p, n, "%s\\%s\\server_bans.txt", s_dir, h2_data_name()); }
 static void bans_load(void)
 {
     char p[MAX_PATH], line[256];
@@ -208,6 +228,227 @@ static void web_moderate(void)
         }
     }
     LeaveCriticalSection(&s_mod_cs);
+}
+
+/* ---- maps a lobby player doesn't have ----
+ * Each machine in the session reports its status for the lobby's map: member +0x88 (members +0x58, 0x10C each),
+ * 3 = has it (+0x8C = 100), 1 = doesn't (+0x8C = 0) (2026-12-08 WSL: a client without the Map Pack on Sanctuary
+ * = 1, on Lockout = 3; Start Game was refused on Sanctuary). The game's own data, so it works for every client
+ * (recomp, xemu, Xbox). Held 3 s (the status changes a moment after the map does), then remembered by the
+ * player's identity for as long as they stay in the lobby; the playlist skips the maps someone there lacks. */
+#define MISS_MAX 32
+#define MISS_MAPS 32
+typedef struct { char id[80], name[48]; char map[MISS_MAPS][32]; int n; } WebMiss;
+static WebMiss s_miss[MISS_MAX];
+static int s_miss_n;                                   /* s_mod_cs */
+static const char *const s_pack_maps[] = { "Containment", "Warlock", "Sanctuary", "Turf", "Backwash", "Elongation",
+                                           "Gemini", "Relic", "Terminal", "Desolation", "Tombstone" };
+static int is_pack_map(const char *nm)
+{
+    int i;
+    for (i = 0; i < (int)(sizeof s_pack_maps / sizeof s_pack_maps[0]); i++) if (!_stricmp(nm, s_pack_maps[i])) return 1;
+    return 0;
+}
+static WebMiss *miss_of(const char *id)
+{
+    int i;
+    for (i = 0; i < s_miss_n; i++) if (!strcmp(s_miss[i].id, id)) return &s_miss[i];
+    return NULL;
+}
+static int miss_has(const WebMiss *m, const char *map)
+{
+    int k;
+    for (k = 0; m && k < m->n; k++) if (!_stricmp(m->map[k], map)) return 1;
+    return 0;
+}
+/* drop the records of players who have left (only when the table is full: a player who steps out and back keeps
+ * theirs) */
+static void miss_prune(const WebLobbyPlayer *pl, int n)
+{
+    int i, k;
+    for (i = 0; i < s_miss_n;) {
+        for (k = 0; k < n; k++) if (!pl[k].self && !strcmp(pl[k].id, s_miss[i].id)) break;
+        if (k == n) s_miss[i] = s_miss[--s_miss_n];
+        else i++;
+    }
+}
+/* menu thread, in the lobby with a map set: 1 when a player was found without it (just now) */
+static int map_check(void)
+{
+    static DWORD since[16];
+    WebLobbyPlayer pl[16];
+    uint32_t s = MEM32(0x535F34);
+    DWORD now = GetTickCount();
+    char cur[64];
+    int n, i, hit = 0;
+    EnterCriticalSection(&s_list_cs);
+    snprintf(cur, sizeof cur, "%s", s_cur_map);
+    LeaveCriticalSection(&s_list_cs);
+    if (!cur[0] || !s || !s_mod_ready || now - s_setup_t < 3000) { memset(since, 0, sizeof since); return 0; }
+    n = lobby_list(pl, 16);
+    for (i = 0; i < n; i++) {
+        uint32_t st;
+        WebMiss *m;
+        if (pl[i].self || pl[i].member < 0 || pl[i].member >= 16 || !pl[i].id[0]) continue;
+        st = MEM32(s + 0x58 + (uint32_t)pl[i].member * 0x10C + 0x88);
+        if (st != 1) { since[pl[i].slot] = 0; continue; }
+        if (!since[pl[i].slot]) { since[pl[i].slot] = now; continue; }
+        if (now - since[pl[i].slot] < 3000) continue;
+        since[pl[i].slot] = 0;
+        EnterCriticalSection(&s_mod_cs);
+        if (!(m = miss_of(pl[i].id))) {
+            if (s_miss_n == MISS_MAX) miss_prune(pl, n);
+            if (s_miss_n == MISS_MAX) s_miss_n--;      /* still full: the last one makes room */
+            m = &s_miss[s_miss_n++];
+            memset(m, 0, sizeof *m);
+            snprintf(m->id, sizeof m->id, "%s", pl[i].id);
+        }
+        snprintf(m->name, sizeof m->name, "%s", pl[i].name);
+        if (!miss_has(m, cur) && m->n < MISS_MAPS) {
+            snprintf(m->map[m->n++], sizeof m->map[0], "%s", cur);
+            srv_log("maps: %s doesn't have %s%s: skipping it while they're in the lobby\n", pl[i].name[0] ? pl[i].name : "a player",
+                    cur, is_pack_map(cur) ? " (Map Pack)" : "");
+            hit = 1;
+        }
+        LeaveCriticalSection(&s_mod_cs);
+    }
+    return hit;
+}
+/* playlist entry i's map is one a player in the lobby lacks (known from map_check) */
+static int entry_missing(int i, const WebLobbyPlayer *pl, int n)
+{
+    char want[48], nm[64];
+    int k, r = 0;
+    EnterCriticalSection(&s_list_cs);
+    snprintf(want, sizeof want, "%s", s_list[i % s_list_n].map);
+    LeaveCriticalSection(&s_list_cs);
+    if (find_map(want, nm, sizeof nm) < 0) snprintf(nm, sizeof nm, "%s", want);
+    EnterCriticalSection(&s_mod_cs);
+    for (k = 0; k < n && !r; k++) if (!pl[k].self && miss_has(miss_of(pl[k].id), nm)) r = 1;
+    LeaveCriticalSection(&s_mod_cs);
+    return r;
+}
+/* the entry to play after the current one, going round maps someone in the lobby lacks (shuffle order kept);
+ * none: the plain next one, and *all_missing = 1 */
+static int next_usable(int *all_missing)
+{
+    WebLobbyPlayer pl[16];
+    int n = s_mod_ready ? lobby_list(pl, 16) : 0, save = s_list_at, k, first = -1, cand;
+    if (all_missing) *all_missing = 0;
+    if (s_list_n < 1) return s_list_at + 1;
+    for (k = 0; k < s_list_n; k++) {
+        cand = srv_next_entry();
+        if (first < 0) first = cand;
+        if (!entry_missing(cand, pl, n)) { s_list_at = save; return cand; }
+        srv_log("playlist %d/%d: %s skipped: someone in the lobby doesn't have it\n", cand % s_list_n + 1, s_list_n, s_list[cand % s_list_n].map);
+        s_list_at = cand;
+    }
+    s_list_at = save;
+    if (all_missing) *all_missing = 1;
+    return first;
+}
+
+/* ---- moderation and settings, shared by the web page and the console (who = "web" / "console") ---- */
+/* kick (ban = 0) or ban + kick session player slot; NULL on success, else why not */
+static const char *mod_kick(int slot, int ban, const char *who, char *name_out, int name_n)
+{
+    WebLobbyPlayer pl[16];
+    int n = lobby_list(pl, 16), i;
+    for (i = 0; i < n; i++) if (pl[i].slot == slot) break;
+    if (i == n) return "no such player";
+    if (pl[i].self) return "that is the server itself";
+    if (name_out) snprintf(name_out, name_n, "%s", pl[i].name);
+    if (ban) {
+        EnterCriticalSection(&s_mod_cs);
+        if (s_ban_n < WEB_MAX_BANS) {
+            snprintf(s_bans[s_ban_n].name, sizeof s_bans[s_ban_n].name, "%s", pl[i].name);
+            snprintf(s_bans[s_ban_n].id, sizeof s_bans[s_ban_n].id, "%s", pl[i].id);
+            s_ban_n++;
+            bans_save();
+        }
+        LeaveCriticalSection(&s_mod_cs);
+        srv_log("%s: banned %s\n", who, pl[i].name);
+    } else srv_log("%s: kick %s\n", who, pl[i].name);
+    InterlockedOr(&s_kick_mask, 1 << slot);
+    return NULL;
+}
+static int mod_unban(int i, const char *who)
+{
+    int ok = 0;
+    EnterCriticalSection(&s_mod_cs);
+    if (i >= 0 && i < s_ban_n) {
+        srv_log("%s: unbanned %s\n", who, s_bans[i].name);
+        memmove(&s_bans[i], &s_bans[i + 1], (s_ban_n - i - 1) * sizeof s_bans[0]);
+        s_ban_n--;
+        bans_save();
+        ok = 1;
+    }
+    LeaveCriticalSection(&s_mod_cs);
+    return ok;
+}
+static void mod_lock(int on, const char *who)
+{
+    EnterCriticalSection(&s_mod_cs);
+    if (on) {
+        WebLobbyPlayer pl[16];
+        int n = lobby_list(pl, 16), i;
+        s_lock_n = 0;
+        for (i = 0; i < n && s_lock_n < 16; i++) snprintf(s_lock_ids[s_lock_n++], sizeof s_lock_ids[0], "%s", pl[i].id);
+    }
+    InterlockedExchange(&s_locked, on ? 1 : 0);
+    LeaveCriticalSection(&s_mod_cs);
+    srv_log("%s: lobby %s\n", who, on ? "locked (new players are kicked)" : "open");
+}
+/* any value < -1000 keeps the current one; host NULL keeps it */
+/* bots on this PC (0-4): saved now; the extra players join at the next start, on the Choose Profile screen */
+static void srv_set_bots(int n, const char *who)
+{
+    char v[8];
+    if (n < 0) n = 0;
+    if (n > 4) n = 4;
+    s_bots = n;
+    snprintf(v, sizeof v, "%d", n);
+    WritePrivateProfileStringA("server", "bots", v, s_ini);
+    srv_log("%s: bots %d (bots join or leave in the lobby, between matches; 4 = the server's own player too, from the next match)\n", who, n);
+}
+/* bots fill the lobby up to this many players (2-16), and leave to make room for people */
+static void srv_set_bot_limit(int n, const char *who)
+{
+    char v[8];
+    if (n < 2) n = 2;
+    if (n > 16) n = 16;
+    s_bot_limit = n;
+    snprintf(v, sizeof v, "%d", n);
+    WritePrivateProfileStringA("server", "bot_limit", v, s_ini);
+    srv_log("%s: bot limit %d (bots never fill the lobby past %d players and leave to make room for people)\n", who, n, n);
+}
+/* playlist shuffle on/off (from the next match on), saved to [server] shuffle */
+static void srv_set_shuffle(int on, const char *who)
+{
+    on = on ? 1 : 0;
+    if (on == s_shuffle) return;
+    s_shuffle = on; s_order_n = 0;
+    WritePrivateProfileStringA("server", "shuffle", on ? "1" : "0", s_ini);
+    srv_log("%s: playlist shuffle %s\n", who, on ? "on: random order from the next match, every entry once before a new order"
+                                                 : "off: top to bottom from the next match");
+}
+static void srv_settings(int mp, int sd, int cd, const char *host, const char *who)
+{
+    char v[32];
+    if (mp < -1000) mp = s_min_players; if (sd < -1000) sd = s_start_delay; if (cd < -1000) cd = s_countdown;
+    if (mp < 1) mp = 1; if (mp > 15) mp = 15;
+    if (sd < 0) sd = 0; if (sd > 600) sd = 600;
+    if (cd < 3) cd = 3; if (cd > 60) cd = 60;
+    s_min_players = mp; s_start_delay = sd; s_countdown = cd;
+    snprintf(v, sizeof v, "%d", mp); WritePrivateProfileStringA("server", "min_players", v, s_ini);
+    snprintf(v, sizeof v, "%d", sd); WritePrivateProfileStringA("server", "start_delay", v, s_ini);
+    snprintf(v, sizeof v, "%d", cd); WritePrivateProfileStringA("server", "countdown", v, s_ini);
+    if (host && (!_stricmp(host, "spectator") || !_stricmp(host, "bot"))) {
+        snprintf(s_host_default, sizeof s_host_default, "%s", host);
+        _strlwr(s_host_default);
+        WritePrivateProfileStringA("server", "host", s_host_default, s_ini);
+    }
+    srv_log("%s: server settings: min_players %d, start_delay %d s, countdown %d s, host %s\n", who, mp, sd, cd, s_host_default);
 }
 
 /* ---- the game thread's part ---- */
@@ -331,7 +572,7 @@ static int run_job(int kind, const char *type, Sb *out)
 }
 
 /* ---- HTTP ---- */
-typedef struct { char method[8], path[256], query[512], cookie[512]; int xh2; char *body; int body_n; uint32_t ip; } WebReq;
+typedef struct { char method[8], path[256], query[512], cookie[512], ua[256]; int xh2; char *body; int body_n; uint32_t ip; } WebReq;
 
 static void url_decode(const char *s, int n, char *out, int outn)
 {
@@ -381,49 +622,208 @@ static void reply(SOCKET s, int code, const char *type, const char *body, size_t
                       "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %u\r\nCache-Control: no-store\r\n"
                       "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nConnection: close\r\n%s\r\n",
                       code, code == 200 ? "OK" : code == 401 ? "Unauthorized" : code == 403 ? "Forbidden" :
-                      code == 404 ? "Not Found" : code == 429 ? "Too Many Requests" : "Error",
+                      code == 404 ? "Not Found" : code == 303 ? "See Other" : code == 429 ? "Too Many Requests" : "Error",
                       type, (unsigned)n, extra ? extra : "");
     send_all(s, h, hn);
     if (n) send_all(s, body, (int)n);
 }
 static void reply_json(SOCKET s, int code, const char *json) { reply(s, code, "application/json; charset=utf-8", json, strlen(json), NULL); }
+/* the sign-in page's hints (no secrets): tray = the Windows server has a tray icon with the sign-in QR Code (the
+ * Linux / Docker server has none); pw = where the password is set ("container": the H2_WEB_PASSWORD setting of a
+ * Docker or Unraid template, "ini": data\server.ini [web] password) */
+static int s_web_pw_env;
+#ifdef _WIN32
+static int web_has_tray(void) { return 1; }
+#else
+static int web_has_tray(void) { return 0; }
+#endif
+static const char *web_login_hint(void)
+{
+#ifdef _WIN32
+    return s_web_pw_env ? "{\"error\":\"login\",\"tray\":1,\"pw\":\"container\"}" : "{\"error\":\"login\",\"tray\":1,\"pw\":\"ini\"}";
+#else
+    return s_web_pw_env ? "{\"error\":\"login\",\"tray\":0,\"pw\":\"container\"}" : "{\"error\":\"login\",\"tray\":0,\"pw\":\"ini\"}";
+#endif
+}
 
-/* sessions and login limits */
-typedef struct { char tok[33]; DWORD t; } WebTok;
-static WebTok s_toks[16];
+/* ---- signed-in devices and login limits ----
+ * The user, 2026-12-07: no password every time. Passkeys need HTTPS on a domain name (not http://<LAN IP>), so:
+ * a device signs in once (password, or a one-time code from the tray's QR window / Open UI) and stays signed in.
+ * Kept in data\web_devices.txt (portable install), one per line: token made seen ip name. The tokens are as secret
+ * as data\server.ini's password, which sits next to them. Unused for 180 days: dropped. */
+typedef struct { char tok[33]; char name[48]; uint32_t ip; int64_t made, seen, saved_seen, cookie_at; } WebDev;
+#define WEB_DEVS 32
+static WebDev s_devs[WEB_DEVS];
+static int s_dev_n;
+static CRITICAL_SECTION s_dev_cs;
+#define WEB_DEV_IDLE (180LL * 86400)
+#define WEB_COOKIE_AGE 34560000                     /* 400 days: browsers' longest */
+typedef struct { char code[25]; DWORD t; } WebCode; /* one-time sign-in codes (QR, Open UI): 3 minutes, used once */
+static WebCode s_codes[8];
+static char s_code_used[8][25], s_code_used_by[8][48];
+static int s_code_used_at;
 typedef struct { uint32_t ip; int fails; DWORD until; } WebFail;
 static WebFail s_fails[32];
 
-static int token_ok(const char *cookie)
+static int pw_equal(const char *a, const char *b)
+{
+    size_t la = strlen(a), lb = strlen(b), i;
+    unsigned d = (unsigned)(la ^ lb);
+    for (i = 0; i < la; i++) d |= (unsigned char)a[i] ^ (unsigned char)b[i % (lb ? lb : 1)];
+    return d == 0 && la == lb;
+}
+static int64_t web_now(void) { return (int64_t)_time64(NULL); }
+static void web_random_hex(char *out, int bytes)
+{
+    unsigned char r[32];
+    int i;
+    if (bytes > 32) bytes = 32;
+    if (!RtlGenRandom(r, bytes)) for (i = 0; i < bytes; i++) r[i] = (unsigned char)((GetTickCount() + i * 7919u) * 2654435761u >> 13);
+    for (i = 0; i < bytes; i++) sprintf(out + i * 2, "%02x", r[i]);
+    out[bytes * 2] = 0;
+}
+static void devs_save(void)            /* caller holds s_dev_cs */
+{
+    char p[MAX_PATH], tmp[MAX_PATH];
+    FILE *f;
+    int i;
+    snprintf(p, sizeof p, "%s\\%s\\web_devices.txt", s_dir, h2_data_name());
+    snprintf(tmp, sizeof tmp, "%s.new", p);
+    if ((f = fopen(tmp, "w")) == NULL) return;
+    fputs("# Devices signed in to the server's web page (token made seen ip name). Delete a line to sign it out.\n", f);
+    for (i = 0; i < s_dev_n; i++) {
+        fprintf(f, "%s %lld %lld %u %s\n", s_devs[i].tok, s_devs[i].made, s_devs[i].seen, s_devs[i].ip, s_devs[i].name);
+        s_devs[i].saved_seen = s_devs[i].seen;
+    }
+    fclose(f);
+    MoveFileExA(tmp, p, MOVEFILE_REPLACE_EXISTING);
+}
+static void devs_load(void)
+{
+    char p[MAX_PATH], line[256];
+    FILE *f;
+    int64_t now = web_now();
+    InitializeCriticalSection(&s_dev_cs);
+    snprintf(p, sizeof p, "%s\\%s\\web_devices.txt", s_dir, h2_data_name());
+    if ((f = fopen(p, "r")) == NULL) return;
+    while (fgets(line, sizeof line, f) && s_dev_n < WEB_DEVS) {
+        WebDev d;
+        int at = 0;
+        memset(&d, 0, sizeof d);
+        if (line[0] == '#') continue;
+        if (sscanf(line, "%32s %lld %lld %u %n", d.tok, &d.made, &d.seen, &d.ip, &at) < 4 || strlen(d.tok) != 32) continue;
+        snprintf(d.name, sizeof d.name, "%s", line + at);
+        trim(d.name);
+        if (now - d.seen > WEB_DEV_IDLE) continue;
+        d.saved_seen = d.seen;
+        s_devs[s_dev_n++] = d;
+    }
+    fclose(f);
+}
+/* "Phone · Safari" and the like, from the User-Agent */
+static void dev_name(const char *ua, const char *how, char *out, int n)
+{
+    const char *os = strstr(ua, "iPhone") ? "iPhone" : strstr(ua, "iPad") ? "iPad" : strstr(ua, "Android") ? "Android" :
+                     strstr(ua, "Windows") ? "Windows" : strstr(ua, "Mac OS") ? "Mac" : strstr(ua, "CrOS") ? "Chromebook" :
+                     strstr(ua, "Linux") ? "Linux" : "Device";
+    const char *br = strstr(ua, "Edg/") ? "Edge" : strstr(ua, "OPR/") ? "Opera" : strstr(ua, "SamsungBrowser") ? "Samsung Internet" :
+                     strstr(ua, "Firefox") || strstr(ua, "FxiOS") ? "Firefox" : strstr(ua, "CriOS") || strstr(ua, "Chrome") ? "Chrome" :
+                     strstr(ua, "Safari") ? "Safari" : "browser";
+    snprintf(out, n, "%s %s (%s)", os, br, how);
+}
+/* the device a request's cookie belongs to, or -1; caller holds s_dev_cs */
+static int dev_find(const char *cookie)
 {
     const char *p = strstr(cookie, "h2srv=");
     int i;
     char tok[33];
-    if (!p) return 0;
+    if (!p) return -1;
     p += 6;
     for (i = 0; i < 32 && p[i] && p[i] != ';' && p[i] != ' '; i++) tok[i] = p[i];
     tok[i] = 0;
-    if (i != 32) return 0;
-    for (i = 0; i < 16; i++)
-        if (s_toks[i].tok[0] && !strcmp(s_toks[i].tok, tok)) {
-            if (GetTickCount() - s_toks[i].t > 12u * 3600u * 1000u) { s_toks[i].tok[0] = 0; return 0; }
-            return 1;
-        }
-    return 0;
+    if (i != 32) return -1;
+    for (i = 0; i < s_dev_n; i++)
+        if (pw_equal(s_devs[i].tok, tok)) return i;
+    return -1;
 }
-static void token_new(char *out)
+static void dev_drop(int i)            /* caller holds s_dev_cs */
 {
-    unsigned char r[16];
-    int i, slot = 0;
-    DWORD oldest = 0;
-    if (!RtlGenRandom(r, sizeof r)) for (i = 0; i < 16; i++) r[i] = (unsigned char)(GetTickCount() * 2654435761u >> (i & 24));
-    for (i = 0; i < 16; i++) sprintf(out + i * 2, "%02x", r[i]);
-    for (i = 0; i < 16; i++) {
-        if (!s_toks[i].tok[0]) { slot = i; break; }
-        if (GetTickCount() - s_toks[i].t > oldest) { oldest = GetTickCount() - s_toks[i].t; slot = i; }
+    if (i < 0 || i >= s_dev_n) return;
+    memmove(&s_devs[i], &s_devs[i + 1], (s_dev_n - i - 1) * sizeof s_devs[0]);
+    s_dev_n--;
+    devs_save();
+}
+/* a new signed-in device; writes its Set-Cookie header to ck */
+static void dev_new(uint32_t ip, const char *ua, const char *how, char *ck, int ckn)
+{
+    WebDev d;
+    int i, old = 0;
+    memset(&d, 0, sizeof d);
+    web_random_hex(d.tok, 16);
+    dev_name(ua, how, d.name, sizeof d.name);
+    d.ip = ip;
+    d.made = d.seen = d.cookie_at = web_now();
+    EnterCriticalSection(&s_dev_cs);
+    if (s_dev_n == WEB_DEVS) {                       /* full: the longest unused one goes */
+        for (i = 1; i < s_dev_n; i++) if (s_devs[i].seen < s_devs[old].seen) old = i;
+        memmove(&s_devs[old], &s_devs[old + 1], (s_dev_n - old - 1) * sizeof s_devs[0]);
+        s_dev_n--;
     }
-    snprintf(s_toks[slot].tok, sizeof s_toks[slot].tok, "%s", out);
-    s_toks[slot].t = GetTickCount();
+    s_devs[s_dev_n++] = d;
+    devs_save();
+    LeaveCriticalSection(&s_dev_cs);
+    snprintf(ck, ckn, "Set-Cookie: h2srv=%s; HttpOnly; SameSite=Lax; Path=/; Max-Age=%d\r\n", d.tok, WEB_COOKIE_AGE);
+    srv_log("web: signed in: %s from %u.%u.%u.%u\n", d.name, ip & 255, (ip >> 8) & 255, (ip >> 16) & 255, ip >> 24);
+}
+/* a one-time sign-in code (the frame process asks over the pipe: "signcode") */
+static void code_new(char *out)
+{
+    int i, slot = 0;
+    DWORD now = GetTickCount();
+    web_random_hex(out, 12);
+    EnterCriticalSection(&s_dev_cs);
+    for (i = 0; i < 8; i++) {
+        if (!s_codes[i].code[0] || now - s_codes[i].t > 180000) { slot = i; break; }
+        if (now - s_codes[i].t > now - s_codes[slot].t) slot = i;
+    }
+    snprintf(s_codes[slot].code, sizeof s_codes[slot].code, "%s", out);
+    s_codes[slot].t = now;
+    LeaveCriticalSection(&s_dev_cs);
+}
+/* use a code: 1 if it was good (and now gone) */
+static int code_use(const char *code, const char *who)
+{
+    int i, ok = 0;
+    DWORD now = GetTickCount();
+    if (strlen(code) != 24) return 0;
+    EnterCriticalSection(&s_dev_cs);
+    for (i = 0; i < 8; i++)
+        if (s_codes[i].code[0] && pw_equal(s_codes[i].code, code)) {
+            ok = now - s_codes[i].t <= 180000;
+            snprintf(s_code_used[s_code_used_at], 25, "%s", s_codes[i].code);
+            snprintf(s_code_used_by[s_code_used_at], 48, "%s", who);
+            s_code_used_at = (s_code_used_at + 1) % 8;
+            s_codes[i].code[0] = 0;
+        }
+    LeaveCriticalSection(&s_dev_cs);
+    return ok;
+}
+/* has this code been used? (the QR window asks, to show a fresh one): "used <name>", "waiting" or "gone" */
+static void code_state(const char *code, Sb *o)
+{
+    int i;
+    DWORD now = GetTickCount();
+    EnterCriticalSection(&s_dev_cs);
+    for (i = 0; i < 8; i++)
+        if (s_code_used[i][0] && !strcmp(s_code_used[i], code)) { sb_f(o, "used %s", s_code_used_by[i]); LeaveCriticalSection(&s_dev_cs); return; }
+    for (i = 0; i < 8; i++)
+        if (s_codes[i].code[0] && !strcmp(s_codes[i].code, code)) {
+            sb_s(o, now - s_codes[i].t <= 180000 ? "waiting" : "gone");
+            LeaveCriticalSection(&s_dev_cs);
+            return;
+        }
+    LeaveCriticalSection(&s_dev_cs);
+    sb_s(o, "gone");
 }
 static WebFail *fail_slot(uint32_t ip)
 {
@@ -436,13 +836,6 @@ static WebFail *fail_slot(uint32_t ip)
     memset(&s_fails[free_i], 0, sizeof s_fails[free_i]);
     s_fails[free_i].ip = ip;
     return &s_fails[free_i];
-}
-static int pw_equal(const char *a, const char *b)
-{
-    size_t la = strlen(a), lb = strlen(b), i;
-    unsigned d = (unsigned)(la ^ lb);
-    for (i = 0; i < la; i++) d |= (unsigned char)a[i] ^ (unsigned char)b[i % (lb ? lb : 1)];
-    return d == 0 && la == lb;
 }
 
 /* ---- API ---- */
@@ -463,22 +856,47 @@ static void entry_line(const SrvEntry *e, char *out, int n)
 static void api_state(Sb *b)
 {
     WebLobbyPlayer pl[16];
-    int n = lobby_list(pl, 16), i;
+    int n = lobby_list(pl, 16), i, selves;
     uint32_t pool = MEM32(0x4F54F4), sb = MEM32(0x52D898);
     sb_f(b, "{\"screen\":%ld,\"phase\":\"%s\",\"entry\":%d,\"matches\":%ld,\"locked\":%s,\"after\":%ld,\"start_in\":%ld,",
          s_cur_screen, phase_name(s_cur_screen), s_list_n ? s_list_at % s_list_n : 0, s_matches,
          s_locked ? "true" : "false", s_after_at, s_cur_screen == 14 && !s_start_done ? s_enough_at : -1);
-    sb_f(b, "\"min_players\":%d,\"start_delay\":%d,\"countdown\":%d,\"host\":", s_min_players, s_start_delay, s_countdown);
+    sb_f(b, "\"tray\":%d,\"shuffle\":%d,\"min_players\":%d,\"start_delay\":%d,\"countdown\":%d,\"bots\":%d,\"bot_limit\":%d,\"bots_now\":%u,\"host\":",
+         web_has_tray(), s_shuffle, s_min_players, s_start_delay, s_countdown, s_bots, s_bot_limit, local_players() - 1);
     sb_j(b, s_host_default);
+    {
+        /* names: saved ones (used at the next start) and the one the server plays as now */
+        char nm[20], key[8];
+        int k;
+        srv_name_get("name", nm, sizeof nm);
+        sb_s(b, ",\"name\":"); sb_j(b, nm);
+        wide_to_ascii(0x51DB4Cu, 16, nm, sizeof nm);
+        sb_s(b, ",\"name_now\":"); sb_j(b, nm);
+        sb_s(b, ",\"bot_names\":[");
+        for (k = 1; k <= 3; k++) {
+            snprintf(key, sizeof key, "bot%d", k);
+            srv_name_get(key, nm, sizeof nm);
+            sb_s(b, k > 1 ? "," : ""); sb_j(b, nm);
+        }
+        sb_s(b, "]");
+    }
     sb_s(b, ",\"lobby\":[");
     EnterCriticalSection(&s_mod_cs);
-    for (i = 0; i < n; i++) {
-        sb_f(b, "%s{\"slot\":%d,\"self\":%s,\"banned\":%s,\"name\":", i ? "," : "", pl[i].slot, pl[i].self ? "true" : "false",
-             is_banned(&pl[i]) ? "true" : "false");
+    for (i = 0, selves = 0; i < n; i++) {
+        sb_f(b, "%s{\"slot\":%d,\"self\":%s,\"bot\":%s,\"banned\":%s,\"name\":", i ? "," : "", pl[i].slot, pl[i].self ? "true" : "false",
+             pl[i].self && selves++ ? "true" : "false", is_banned(&pl[i]) ? "true" : "false");
         sb_j(b, pl[i].name);
         sb_s(b, ",\"id\":"); sb_j(b, pl[i].id);
-        sb_s(b, "}");
+        sb_s(b, ",\"missing\":[");
+        if (!pl[i].self) {
+            const WebMiss *m = miss_of(pl[i].id);
+            int k;
+            for (k = 0; m && k < m->n; k++) { if (k) sb_s(b, ","); sb_j(b, m->map[k]); }
+        }
+        sb_s(b, "]}");
     }
+    sb_s(b, "],\"pack_maps\":[");
+    for (i = 0; i < (int)(sizeof s_pack_maps / sizeof s_pack_maps[0]); i++) { if (i) sb_s(b, ","); sb_j(b, s_pack_maps[i]); }
     sb_s(b, "],\"bans\":[");
     for (i = 0; i < s_ban_n; i++) {
         sb_s(b, i ? ",{\"name\":" : "{\"name\":"); sb_j(b, s_bans[i].name);
@@ -553,7 +971,7 @@ static void api_log(Sb *b)
     FILE *f;
     long size, from;
     char *buf;
-    snprintf(p, sizeof p, "%s\\data\\logs\\server.log", s_dir);
+    snprintf(p, sizeof p, "%s\\%s\\logs\\server.log", s_dir, h2_data_name());
     sb_s(b, "{\"lines\":");
     if ((f = fopen(p, "rb")) == NULL) { sb_s(b, "\"\"}"); return; }
     fseek(f, 0, SEEK_END);
@@ -584,6 +1002,19 @@ static void api_debug(Sb *b)
         if (!(MEM32(s + 0x111C) & (1u << i))) continue;
         for (k = 0; k < 0x13C; k++) sb_f(&h, "%02X%s", MEM8(p + k), (k & 15) == 15 ? " " : "");
         sb_f(b, "%s{\"slot\":%u,\"hex\":", b->p[b->n - 1] == '[' ? "" : ",", i);
+        sb_j(b, h.p ? h.p : "");
+        sb_s(b, "}");
+        sb_free(&h);
+    }
+    sb_s(b, "],\"members\":[");
+    for (i = 0; s && i < 17; i++) {
+        uint32_t m = s + 0x58 + i * 0x10C;
+        Sb h = { 0 };
+        int any = 0;
+        for (k = 0; k < 0x24; k++) any |= MEM8(m + k);
+        if (!any) continue;
+        for (k = 0; k < 0x10C; k++) sb_f(&h, "%02X%s", MEM8(m + k), (k & 15) == 15 ? " " : "");
+        sb_f(b, "%s{\"member\":%u,\"hex\":", b->p[b->n - 1] == '[' ? "" : ",", i);
         sb_j(b, h.p ? h.p : "");
         sb_s(b, "}");
         sb_free(&h);
@@ -626,19 +1057,44 @@ static void handle(SOCKET c, WebReq *q)
 {
     Sb b = { 0 };
     const char *path = q->path;
+    char renew[160] = "";
+    int me = -1;
     if (!strcmp(q->method, "GET") && (!strcmp(path, "/") || !strcmp(path, "/index.html"))) {
         char p[MAX_PATH];
         FILE *f;
-        snprintf(p, sizeof p, "%s\\data\\webui\\index.html", s_dir);
-        if ((f = fopen(p, "rb")) != NULL) {
+        snprintf(p, sizeof p, "%s\\%s\\webui\\index.html", s_dir, h2_data_name());
+        if ((f = fopen(p, "rb")) == NULL) {   /* a Windows install: the page ships in server\webui, older ones in data */
+            snprintf(p, sizeof p, "%s\\data\\webui\\index.html", s_dir);
+            f = fopen(p, "rb");
+        }
+        if (f != NULL) {
             char buf[8192];
             size_t n;
             while ((n = fread(buf, 1, sizeof buf, f)) > 0) sb_add(&b, buf, n);
             fclose(f);
             reply(c, 200, "text/html; charset=utf-8", b.p, b.n,
                   "Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'\r\n");
-        } else reply(c, 404, "text/plain", "data\\webui\\index.html is missing", 33, NULL);
+        } else reply(c, 404, "text/plain", "webui\\index.html is missing", 26, NULL);
         sb_free(&b);
+        return;
+    }
+    if (!strcmp(q->method, "GET") && !strncmp(path, "/k/", 3)) {
+        /* a one-time sign-in link (the tray's QR code or Open UI): sign this browser in, then the page */
+        WebFail *f = fail_slot(q->ip);
+        char ck[160] = "", name[48], loc[256];
+        if (f->fails >= 5 && (LONG)(GetTickCount() - f->until) < 0) { reply(c, 429, "text/plain", "too many tries: wait a minute", 29, NULL); return; }
+        dev_name(q->ua, "QR code", name, sizeof name);
+        if (code_use(path + 3, name)) {
+            f->fails = 0;
+            dev_new(q->ip, q->ua, "QR code", ck, sizeof ck);
+        } else {
+            f->fails++;
+            if (f->fails >= 5) f->until = GetTickCount() + 60000;
+            srv_log("web: an old or wrong sign-in code from %u.%u.%u.%u\n", q->ip & 255, (q->ip >> 8) & 255, (q->ip >> 16) & 255, q->ip >> 24);
+        }
+        /* to the page (it asks for the password if the code was no good) */
+        snprintf(loc, sizeof loc, "%sLocation: /%s\r\n", ck, ck[0] ? "" : "#code");
+        reply(c, 303, "text/plain", "", 0, loc);
         return;
     }
     if (strncmp(path, "/api/", 5)) { reply(c, 404, "text/plain", "not found", 9, NULL); return; }
@@ -657,21 +1113,77 @@ static void handle(SOCKET c, WebReq *q)
             return;
         }
         f->fails = 0;
-        token_new(tok);
-        snprintf(ck, sizeof ck, "Set-Cookie: h2srv=%s; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200\r\n", tok);
+        (void)tok;
+        dev_new(q->ip, q->ua, "password", ck, sizeof ck);
         reply(c, 200, "application/json", "{\"ok\":true}", 11, ck);
-        srv_log("web: login from %u.%u.%u.%u\n", q->ip & 255, (q->ip >> 8) & 255, (q->ip >> 16) & 255, q->ip >> 24);
         return;
     }
-    if (!token_ok(q->cookie)) { reply_json(c, 401, "{\"error\":\"login\"}"); return; }
-    if (!strcmp(path, "/api/logout")) {
+    if (!strcmp(path, "/api/info") && !strcmp(q->method, "GET")) {
+        /* for players, no sign-in: the server's name, what's on, how many are in, and the playlist's maps with the
+         * Map Pack ones marked (they need the pack; without it they're skipped while you're in the lobby) */
+        Sb inf = { 0 };
+        char nm[20];
+        uint32_t pl = lobby_players(), mine = local_players();
         int i;
-        for (i = 0; i < 16; i++) if (s_toks[i].tok[0] && strstr(q->cookie, s_toks[i].tok)) s_toks[i].tok[0] = 0;
-        reply_json(c, 200, "{\"ok\":true}");
+        wide_to_ascii(0x51DB4Cu, 16, nm, sizeof nm);
+        sb_s(&inf, "{\"name\":"); sb_j(&inf, nm);
+        sb_f(&inf, ",\"phase\":\"%s\",\"people\":%u,\"shuffle\":%d,\"entry\":%d,\"list\":[", phase_name(s_cur_screen),
+             pl > mine ? pl - mine : 0, s_shuffle, s_list_n ? s_list_at % s_list_n : 0);
+        EnterCriticalSection(&s_list_cs);
+        for (i = 0; i < s_list_n; i++) {
+            sb_s(&inf, i ? ",{\"type\":" : "{\"type\":"); sb_j(&inf, s_list[i].type);
+            sb_s(&inf, ",\"map\":"); sb_j(&inf, s_list[i].map);
+            sb_f(&inf, ",\"pack\":%s}", is_pack_map(s_list[i].map) ? "true" : "false");
+        }
+        LeaveCriticalSection(&s_list_cs);
+        sb_s(&inf, "]}");
+        reply(c, 200, "application/json", inf.p ? inf.p : "{}", inf.p ? inf.n : 2, NULL);
+        sb_free(&inf);
+        return;
+    }
+    {   /* signed in? (the device's last visit is saved at most hourly; its cookie renewed daily) */
+        int d;
+        int64_t now = web_now();
+        EnterCriticalSection(&s_dev_cs);
+        d = dev_find(q->cookie);
+        if (d >= 0) {
+            WebDev *v = &s_devs[d];
+            v->seen = now;
+            v->ip = q->ip;
+            if (now - v->saved_seen > 3600) devs_save();
+            if (now - v->cookie_at > 86400) {
+                v->cookie_at = now;
+                snprintf(renew, sizeof renew, "Set-Cookie: h2srv=%s; HttpOnly; SameSite=Lax; Path=/; Max-Age=%d\r\n", v->tok, WEB_COOKIE_AGE);
+            }
+        }
+        LeaveCriticalSection(&s_dev_cs);
+        if (d < 0) { reply_json(c, 401, web_login_hint()); return; }
+        me = d;
+    }
+    if (!strcmp(path, "/api/logout")) {
+        EnterCriticalSection(&s_dev_cs);
+        me = dev_find(q->cookie);
+        if (me >= 0) { srv_log("web: signed out: %s\n", s_devs[me].name); dev_drop(me); }
+        LeaveCriticalSection(&s_dev_cs);
+        reply(c, 200, "application/json", "{\"ok\":true}", 11, "Set-Cookie: h2srv=; Path=/; Max-Age=0\r\n");
         return;
     }
     if (!strcmp(q->method, "GET")) {
         if (!strcmp(path, "/api/state")) api_state(&b);
+        else if (!strcmp(path, "/api/devices")) {
+            int i;
+            EnterCriticalSection(&s_dev_cs);
+            me = dev_find(q->cookie);
+            sb_s(&b, "{\"devices\":[");
+            for (i = 0; i < s_dev_n; i++) {
+                sb_f(&b, "%s{\"i\":%d,\"name\":", i ? "," : "", i);
+                sb_j(&b, s_devs[i].name);
+                sb_f(&b, ",\"ip\":\"%u.%u.%u.%u\",\"made\":%lld,\"seen\":%lld,\"me\":%s}", s_devs[i].ip & 255, (s_devs[i].ip >> 8) & 255,
+                     (s_devs[i].ip >> 16) & 255, s_devs[i].ip >> 24, s_devs[i].made, s_devs[i].seen, i == me ? "true" : "false");
+            }
+            sb_s(&b, "]}");
+            LeaveCriticalSection(&s_dev_cs);
+        }
         else if (!strcmp(path, "/api/tables")) api_tables(&b);
         else if (!strcmp(path, "/api/log")) api_log(&b);
         else if (!strcmp(path, "/api/debug")) api_debug(&b);
@@ -688,7 +1200,7 @@ static void handle(SOCKET c, WebReq *q)
             form_get(q->query, "type", type, sizeof type);
             if (!run_job(JOB_VALUES, type, &b)) { reply_json(c, 500, "{\"error\":\"the game did not answer\"}"); return; }
         } else { reply_json(c, 404, "{\"error\":\"no such call\"}"); return; }
-        reply(c, 200, "application/json; charset=utf-8", b.p ? b.p : "{}", b.p ? b.n : 2, NULL);
+        reply(c, 200, "application/json; charset=utf-8", b.p ? b.p : "{}", b.p ? b.n : 2, renew[0] ? renew : NULL);
         sb_free(&b);
         return;
     }
@@ -705,70 +1217,71 @@ static void handle(SOCKET c, WebReq *q)
             srv_log("web: playlist saved (%d entries)\n", n);
             snprintf(msg, sizeof msg, "{\"ok\":true,\"entries\":%d}", n);
         } else if (!strcmp(path, "/api/server")) {
-            char v[32], host[16];
-            int mp = form_int(body, "min_players", s_min_players), sd = form_int(body, "start_delay", s_start_delay),
-                cd = form_int(body, "countdown", s_countdown);
-            if (mp < 1) mp = 1; if (mp > 15) mp = 15;
-            if (sd < 0) sd = 0; if (sd > 600) sd = 600;
-            if (cd < 3) cd = 3; if (cd > 60) cd = 60;
-            s_min_players = mp; s_start_delay = sd; s_countdown = cd;
-            snprintf(v, sizeof v, "%d", mp); WritePrivateProfileStringA("server", "min_players", v, s_ini);
-            snprintf(v, sizeof v, "%d", sd); WritePrivateProfileStringA("server", "start_delay", v, s_ini);
-            snprintf(v, sizeof v, "%d", cd); WritePrivateProfileStringA("server", "countdown", v, s_ini);
-            if (form_get(body, "host", host, sizeof host) && (!_stricmp(host, "spectator") || !_stricmp(host, "bot"))) {
-                snprintf(s_host_default, sizeof s_host_default, "%s", host);
-                WritePrivateProfileStringA("server", "host", host, s_ini);
+            char host[16];
+            srv_settings(form_int(body, "min_players", s_min_players), form_int(body, "start_delay", s_start_delay),
+                         form_int(body, "countdown", s_countdown), form_get(body, "host", host, sizeof host) ? host : NULL, "web");
+            if (form_int(body, "bots", -1) >= 0 && form_int(body, "bots", -1) != s_bots) srv_set_bots(form_int(body, "bots", 0), "web");
+            if (form_int(body, "bot_limit", -1) >= 0 && form_int(body, "bot_limit", -1) != s_bot_limit)
+                srv_set_bot_limit(form_int(body, "bot_limit", 16), "web");
+            {
+                /* names: name=, bot1..bot3= (empty bot name = the bot keeps its own); saved for the next start */
+                static const char *keys[] = { "name", "bot1", "bot2", "bot3" };
+                char nm[64], old[20];
+                int k;
+                for (k = 0; k < 4; k++) {
+                    const char *err;
+                    if (!form_get(body, keys[k], nm, sizeof nm)) continue;
+                    srv_name_get(keys[k], old, sizeof old);
+                    {
+                        char clean[20];
+                        name_clean(nm, clean, sizeof clean);
+                        if (!strcmp(clean, old)) continue;
+                    }
+                    if ((err = srv_set_name(k, nm, "web")) != NULL) {
+                        char e[160];
+                        snprintf(e, sizeof e, "{\"error\":\"%s: %s\"}", k ? "bot name" : "server name", err);
+                        reply_json(c, 400, e);
+                        return;
+                    }
+                }
             }
-            srv_log("web: server settings: min_players %d, start_delay %d s, countdown %d s, host %s\n", mp, sd, cd, s_host_default);
         } else if (!strcmp(path, "/api/goto") || !strcmp(path, "/api/skip")) {
             int i = !strcmp(path, "/api/skip") ? (s_list_at + 1) % (s_list_n ? s_list_n : 1) : form_int(body, "i", -1);
             if (i < 0 || i >= s_list_n) { reply_json(c, 400, "{\"error\":\"no such entry\"}"); return; }
             InterlockedExchange(&s_cmd_goto, i);
+        } else if (!strcmp(path, "/api/restart")) {
+            /* the whole server again (settings re-read, a fresh game): the reply goes out first */
+            srv_log("web: restart asked for: the server starts again in a moment\n");
+            CreateThread(NULL, 0, web_restart_thread, NULL, 0, NULL);
         } else if (!strcmp(path, "/api/start")) {
             InterlockedExchange(&s_cmd_start, 1);
         } else if (!strcmp(path, "/api/end")) {
             if (s_cur_screen != 231) { reply_json(c, 400, "{\"error\":\"no match is running\"}"); return; }
             InterlockedExchange(&s_want_end, 1);
         } else if (!strcmp(path, "/api/kick") || !strcmp(path, "/api/ban")) {
-            WebLobbyPlayer pl[16];
-            int n = lobby_list(pl, 16), slot = form_int(body, "slot", -1), i;
-            for (i = 0; i < n; i++) if (pl[i].slot == slot) break;
-            if (i == n) { reply_json(c, 400, "{\"error\":\"no such player\"}"); return; }
-            if (pl[i].self) { reply_json(c, 400, "{\"error\":\"that is the server itself\"}"); return; }
-            if (!strcmp(path, "/api/ban")) {
-                EnterCriticalSection(&s_mod_cs);
-                if (s_ban_n < WEB_MAX_BANS) {
-                    snprintf(s_bans[s_ban_n].name, sizeof s_bans[s_ban_n].name, "%s", pl[i].name);
-                    snprintf(s_bans[s_ban_n].id, sizeof s_bans[s_ban_n].id, "%s", pl[i].id);
-                    s_ban_n++;
-                    bans_save();
-                }
-                LeaveCriticalSection(&s_mod_cs);
-                srv_log("web: banned %s\n", pl[i].name);
-            } else srv_log("web: kick %s\n", pl[i].name);
-            InterlockedOr(&s_kick_mask, 1 << slot);
+            const char *err = mod_kick(form_int(body, "slot", -1), !strcmp(path, "/api/ban"), "web", NULL, 0);
+            if (err) { snprintf(msg, sizeof msg, "{\"error\":\"%s\"}", err); reply_json(c, 400, msg); return; }
         } else if (!strcmp(path, "/api/unban")) {
-            int i = form_int(body, "i", -1);
-            EnterCriticalSection(&s_mod_cs);
-            if (i >= 0 && i < s_ban_n) {
-                srv_log("web: unbanned %s\n", s_bans[i].name);
-                memmove(&s_bans[i], &s_bans[i + 1], (s_ban_n - i - 1) * sizeof s_bans[0]);
-                s_ban_n--;
-                bans_save();
-            }
-            LeaveCriticalSection(&s_mod_cs);
+            mod_unban(form_int(body, "i", -1), "web");
         } else if (!strcmp(path, "/api/lock")) {
-            int on = form_int(body, "on", 0);
-            EnterCriticalSection(&s_mod_cs);
-            if (on) {
-                WebLobbyPlayer pl[16];
-                int n = lobby_list(pl, 16), i;
-                s_lock_n = 0;
-                for (i = 0; i < n && s_lock_n < 16; i++) snprintf(s_lock_ids[s_lock_n++], sizeof s_lock_ids[0], "%s", pl[i].id);
+            mod_lock(form_int(body, "on", 0), "web");
+        } else if (!strcmp(path, "/api/shuffle")) {
+            /* on=1: the playlist in a random order (from the next match on); on=0: top to bottom */
+            srv_set_shuffle(form_int(body, "on", 0), "web");
+        } else if (!strcmp(path, "/api/signout")) {
+            /* i= one device, others=1 every device but this one */
+            int i = form_int(body, "i", -1), n = 0;
+            EnterCriticalSection(&s_dev_cs);
+            me = dev_find(q->cookie);
+            if (form_int(body, "others", 0)) {
+                for (i = s_dev_n - 1; i >= 0; i--) if (i != me) { n++; memmove(&s_devs[i], &s_devs[i + 1], (s_dev_n - i - 1) * sizeof s_devs[0]); s_dev_n--; if (i < me) me--; }
+                devs_save();
+                srv_log("web: signed out %d other device(s)\n", n);
+            } else if (i >= 0 && i < s_dev_n) {
+                srv_log("web: signed out: %s\n", s_devs[i].name);
+                dev_drop(i);
             }
-            InterlockedExchange(&s_locked, on ? 1 : 0);
-            LeaveCriticalSection(&s_mod_cs);
-            srv_log("web: lobby %s\n", on ? "locked (new players are kicked)" : "open");
+            LeaveCriticalSection(&s_dev_cs);
         } else { reply_json(c, 404, "{\"error\":\"no such call\"}"); return; }
         reply_json(c, 200, msg);
     }
@@ -817,6 +1330,7 @@ static void serve(SOCKET c, uint32_t ip)
             int len = eol ? (int)(eol - h) : 0;
             if (!_strnicmp(h, "Cookie:", 7)) snprintf(q.cookie, sizeof q.cookie, "%.*s", len - 7, h + 7);
             else if (!_strnicmp(h, "X-H2:", 5)) q.xh2 = 1;
+            else if (!_strnicmp(h, "User-Agent:", 11)) snprintf(q.ua, sizeof q.ua, "%.*s", len - 11, h + 11);
         }
         buf[need] = 0;
         q.body = buf + hdr_end;
@@ -825,6 +1339,30 @@ static void serve(SOCKET c, uint32_t ip)
     handle(c, &q);
 }
 
+/* Restart Server (the web page's button): Linux re-runs this program in place (server_main.c: the same
+ * process, so an AppImage stays mounted); Windows asks the frame process (the tray) to start a new copy and
+ * close: the new copy waits for this one to end before it takes the ports (main.c, H2_RESTART_WAIT). */
+#ifdef H2_LINUX_SERVER
+void h2_server_restart(void);
+#else
+#define UI_RESTART_MSG (WM_APP + 0x63)    /* h2_server_ui.inc */
+#endif
+static DWORD WINAPI web_restart_thread(void *arg)
+{
+    (void)arg;
+    Sleep(700);                            /* the page has its answer */
+#ifdef H2_LINUX_SERVER
+    h2_server_restart();
+#else
+    {
+        const char *fh = getenv("H2_FRAME_HWND");
+        HWND frame = fh ? (HWND)(ULONG_PTR)_strtoui64(fh, NULL, 10) : NULL;
+        if (!frame || !PostMessageA(frame, UI_RESTART_MSG, 0, 0))
+            srv_log("web: restart: no server window to ask (stop and start the server yourself)\n");
+    }
+#endif
+    return 0;
+}
 static DWORD WINAPI web_thread(void *arg)
 {
     WSADATA wd;
@@ -840,10 +1378,29 @@ static DWORD WINAPI web_thread(void *arg)
     a.sin_port = htons((u_short)s_web_port);
     a.sin_addr.s_addr = htonl(INADDR_ANY);
     if (bind(ls, (struct sockaddr *)&a, sizeof a) || listen(ls, 16)) {
-        srv_log("web: port %d is taken: no web page (set [web] port= in data\\server.ini)\n", s_web_port);
+        srv_log("web: port %d is taken: no web page (set [web] port= in " SRV_INI_TXT ")\n", s_web_port);
         closesocket(ls);
         return 0;
     }
+#if !defined(_WIN32)
+    {   /* the addresses to open: on Linux the host name resolves to 127.0.1.1 (/etc/hosts), so list the
+         * interfaces instead, without loopback */
+        struct ifaddrs *ifs = NULL, *f;
+        int shown = 0;
+        if (!getifaddrs(&ifs)) {
+            for (f = ifs; f; f = f->ifa_next) {
+                unsigned char *ip;
+                if (!f->ifa_addr || f->ifa_addr->sa_family != AF_INET) continue;
+                ip = (unsigned char *)&((struct sockaddr_in *)f->ifa_addr)->sin_addr;
+                if (ip[0] == 127) continue;
+                srv_log("web: open http://%u.%u.%u.%u:%d/ (password in data/server.ini [web])\n", ip[0], ip[1], ip[2], ip[3], s_web_port);
+                shown++;
+            }
+            freeifaddrs(ifs);
+        }
+        if (!shown) srv_log("web: open http://<this machine's address>:%d/ (password in data/server.ini [web])\n", s_web_port);
+    }
+#else
     {   /* the addresses to open */
         char host[256];
         struct addrinfo hints, *res = NULL, *r;
@@ -853,11 +1410,12 @@ static DWORD WINAPI web_thread(void *arg)
             for (r = res; r; r = r->ai_next) {
                 struct sockaddr_in *sa = (struct sockaddr_in *)r->ai_addr;
                 unsigned char *ip = (unsigned char *)&sa->sin_addr;
-                srv_log("web: open http://%u.%u.%u.%u:%d/ (password in data\\server.ini [web])\n", ip[0], ip[1], ip[2], ip[3], s_web_port);
+                srv_log("web: open http://%u.%u.%u.%u:%d/ (password in " SRV_INI_TXT " [web])\n", ip[0], ip[1], ip[2], ip[3], s_web_port);
             }
             freeaddrinfo(res);
         }
     }
+#endif
     for (;;) {
         struct sockaddr_in from;
         int fl = sizeof from;
@@ -876,12 +1434,38 @@ static void web_start(void)
     s_web_on = GetPrivateProfileIntA("web", "enabled", 1, s_ini);
     s_web_port = GetPrivateProfileIntA("web", "port", 8080, s_ini);
     GetPrivateProfileStringA("web", "password", "", s_web_pw, sizeof s_web_pw, s_ini);
+    {   /* container settings (Docker / Unraid templates) win over server.ini; the password is not written anywhere */
+        const char *e = getenv("H2_WEB_PORT");
+        if (e && atoi(e) > 0 && atoi(e) < 65536) { s_web_port = atoi(e); s_web_on = 1; }
+        e = getenv("H2_WEB_PASSWORD");
+        if (e && *e) { snprintf(s_web_pw, sizeof s_web_pw, "%s", e); s_web_on = 1; s_web_pw_env = 1; }
+    }
     bans_load();
+    devs_load();
     InterlockedExchange(&s_mod_ready, 1);   /* bans apply with or without the web page */
     if (!s_web_on) return;
     if (!s_web_pw[0]) {
-        srv_log("web: off: set a password in data\\server.ini ([web] password=...) to manage the server from a browser\n");
+        srv_log("web: off: set a password in " SRV_INI_TXT " ([web] password=...) to manage the server from a browser\n");
         return;
     }
+    s_web_thread_up = 1;
     CreateThread(NULL, 0, web_thread, NULL, 0, NULL);
+}
+/* the tray's "Open UI (Create Password to Enable)" (tray_linux.c, 2026-12-09): save the password in data\server.ini
+ * ([web] enabled=1, password=...) and turn the page on now, without a restart. 0 = done; -1 = not a usable
+ * password (empty, too long, or a line break: one ini line). */
+int h2_server_web_set_password(const char *pw)
+{
+    size_t n = pw ? strlen(pw) : 0;
+    if (!n || n >= sizeof s_web_pw || strpbrk(pw, "\r\n")) return -1;
+    WritePrivateProfileStringA("web", "enabled", "1", s_ini);
+    WritePrivateProfileStringA("web", "password", pw, s_ini);
+    snprintf(s_web_pw, sizeof s_web_pw, "%s", pw);
+    s_web_on = 1;
+    srv_log("web: a password was set from the tray: the web page is on (port %d)\n", s_web_port);
+    if (!s_web_thread_up) {
+        s_web_thread_up = 1;
+        CreateThread(NULL, 0, web_thread, NULL, 0, NULL);
+    }
+    return 0;
 }

@@ -203,6 +203,51 @@ static inline uint64_t mmio_x86_imm(const uint8_t *p, int size, int *len)
                                       | ((uint32_t)p[3] << 24));
 }
 
+/* The ALU forms against a device register: ADD OR AND SUB XOR CMP TEST.
+ * `alu` is the x86 group index (0 add, 1 or, 4 and, 5 sub, 6 xor, 7 cmp),
+ * or 8 for TEST. The host CPU runs the same instruction on the values, so
+ * the flags a following branch reads are exactly the guest's: the
+ * recompiled code fuses a compare of a status register with its jump.
+ * Returns 0 for ADC/SBB (they need the incoming carry; not seen yet). */
+#define MMIO_X86_ALU_FLAGS 0x8D5ULL             /* CF PF AF ZF SF OF */
+
+#define MMIO_X86_ALU_ONE(mn, T, x, y, f) \
+    __asm__ volatile(mn " %2, %0\n\tpushfq\n\tpopq %1" \
+                     : "+r"(x), "=r"(f) : "r"(y) : "cc")
+
+#define MMIO_X86_ALU_SIZE(mn, a, b, size, res, f) do {                      \
+    if ((size) == 1) { uint8_t  x_ = (uint8_t)(a),  y_ = (uint8_t)(b);       \
+        MMIO_X86_ALU_ONE(mn "b", uint8_t, x_, y_, f);  (res) = x_; }          \
+    else if ((size) == 2) { uint16_t x_ = (uint16_t)(a), y_ = (uint16_t)(b); \
+        MMIO_X86_ALU_ONE(mn "w", uint16_t, x_, y_, f); (res) = x_; }          \
+    else if ((size) == 4) { uint32_t x_ = (uint32_t)(a), y_ = (uint32_t)(b); \
+        MMIO_X86_ALU_ONE(mn "l", uint32_t, x_, y_, f); (res) = x_; }          \
+    else { uint64_t x_ = (a), y_ = (b);                                       \
+        MMIO_X86_ALU_ONE(mn "q", uint64_t, x_, y_, f); (res) = x_; }          \
+} while (0)
+
+static inline int mmio_x86_alu(mmio_ctx_t *uc, int alu, uint64_t a, uint64_t b,
+                               int size, uint64_t *res)
+{
+    uint64_t f = 0, r = 0;
+
+    switch (alu) {
+    case 0: MMIO_X86_ALU_SIZE("add", a, b, size, r, f); break;
+    case 1: MMIO_X86_ALU_SIZE("or",  a, b, size, r, f); break;
+    case 4:
+    case 8: MMIO_X86_ALU_SIZE("and", a, b, size, r, f); break;
+    case 5:
+    case 7: MMIO_X86_ALU_SIZE("sub", a, b, size, r, f); break;
+    case 6: MMIO_X86_ALU_SIZE("xor", a, b, size, r, f); break;
+    default: return 0;
+    }
+    uc->uc_mcontext.gregs[REG_EFL] =
+        (greg_t)(((uint64_t)uc->uc_mcontext.gregs[REG_EFL] & ~MMIO_X86_ALU_FLAGS)
+                 | (f & MMIO_X86_ALU_FLAGS));
+    *res = r;
+    return 1;
+}
+
 /* One-shot diagnostic: one line per unique opcode prefix, not per fault. A
  * title can take thousands of faults on a form that is not decoded, and a
  * line per fault both floods the log and hides the other forms. */
@@ -441,6 +486,78 @@ static inline int mmio_emulate_x86_64(mmio_ctx_t *uc, uint32_t off, void *dev,
             return 1;
         }
         goto undecoded;
+
+    /* ALU r, r/m (the device is the source) and ALU r/m, r (the device is
+     * the destination, a read-modify-write), 8-bit and full width, for
+     * ADD OR AND SUB XOR CMP; TEST r/m, r. */
+    case 0x00: case 0x01: case 0x02: case 0x03:
+    case 0x08: case 0x09: case 0x0A: case 0x0B:
+    case 0x20: case 0x21: case 0x22: case 0x23:
+    case 0x28: case 0x29: case 0x2A: case 0x2B:
+    case 0x30: case 0x31: case 0x32: case 0x33:
+    case 0x38: case 0x39: case 0x3A: case 0x3B:
+    case 0x84: case 0x85: {
+        int alu = op[0] >= 0x84 ? 8 : (op[0] >> 3) & 7;
+        int to_reg = op[0] < 0x84 && (op[0] & 2);
+        uint64_t m, r, res;
+
+        if (!(op[0] & 1))
+            size = 1;
+        mlen = mmio_x86_modrm(op + 1, rex_r, rex_b,
+                              &mod, &reg, &rm, &rip_rel);
+        if (mod == 3)
+            goto undecoded;
+        m = rd(dev, off, size) & mmio_x86_size_mask(size);
+        r = mmio_x86_read_operand_reg(uc, reg, size, has_rex);
+        if (to_reg) {
+            if (!mmio_x86_alu(uc, alu, r, m, size, &res))
+                goto undecoded;
+            if (alu != 7)
+                mmio_x86_write_operand_reg(uc, reg, res, size, has_rex);
+        } else {
+            if (!mmio_x86_alu(uc, alu, m, r, size, &res))
+                goto undecoded;
+            if (alu != 7 && alu != 8)
+                wr(dev, off, res & mmio_x86_size_mask(size), size);
+        }
+        MMIO_CTX_SET_PC(uc, MMIO_CTX_PC(uc) + prefix + 1 + mlen);
+        return 1;
+    }
+
+    /* ALU r/m, imm: 80 (imm8), 81 (imm16/32), 83 (imm8 sign-extended);
+     * TEST r/m, imm: F6 /0, F7 /0. */
+    case 0x80: case 0x81: case 0x83:
+    case 0xF6: case 0xF7: {
+        int alu, isize;
+        uint64_t m, res;
+
+        if (op[0] == 0x80 || op[0] == 0xF6)
+            size = 1;
+        mlen = mmio_x86_modrm(op + 1, rex_r, rex_b,
+                              &mod, &reg, &rm, &rip_rel);
+        if (mod == 3)
+            goto undecoded;
+        if (op[0] >= 0xF6) {
+            if ((reg & 7) != 0)                 /* only TEST in that group */
+                goto undecoded;
+            alu = 8;
+        } else {
+            alu = reg & 7;
+        }
+        if (op[0] == 0x83) {
+            imm = (uint64_t)(int64_t)(int8_t)op[1 + mlen];
+            isize = 1;
+        } else {
+            imm = mmio_x86_imm(op + 1 + mlen, size, &isize);
+        }
+        m = rd(dev, off, size) & mmio_x86_size_mask(size);
+        if (!mmio_x86_alu(uc, alu, m, imm, size, &res))
+            goto undecoded;
+        if (alu != 7 && alu != 8)
+            wr(dev, off, res & mmio_x86_size_mask(size), size);
+        MMIO_CTX_SET_PC(uc, MMIO_CTX_PC(uc) + prefix + 1 + mlen + isize);
+        return 1;
+    }
 
     default:
         goto undecoded;

@@ -146,6 +146,27 @@ static int halo2_gpu_software_method(uint32_t value)
     return device && xbox_KeSignalGuestEvent(device + HALO2_D3D_FENCE_EVENT);
 }
 
+#ifndef H2_DOWNLOADER
+/* The dedicated server's GPU (h2_server_headless, 2026-12-08): nothing is drawn, cleared, read back or presented,
+ * and no Direct3D 11 device is made. Profiled idle in the lobby on hpvictus, the "skip draws" switch left 0.5 of
+ * a core in GPU work: draws through the vertex-program path, the flip's readback compared with guest memory, the
+ * shared frame to the hidden window, and the driver's thread behind them. The game's fences need no device:
+ * bruteforce_d3d11_release writes the value at once and bruteforce_d3d11_finish does nothing without one.
+ * Visibility tests count no pixels (no zpass callbacks), as the extension header says for a back end without them. */
+#include "nv2a_backend_ext.h"
+int h2_server_headless(void);   /* h2_server.c */
+static void null_clear(const Nv2aSurface *s, const Nv2aRenderState *rs, uint32_t flags, uint32_t color,
+                       uint32_t depth) { (void)s; (void)rs; (void)flags; (void)color; (void)depth; }
+static void null_draw(const Nv2aSurface *s, const Nv2aBatch *b) { (void)s; (void)b; }
+static void null_flip(void) {}
+static void null_xdraw(const Nv2aSurface *s, const Nv2aXBatch *b) { (void)s; (void)b; }
+static int null_xdraw_vsh(const Nv2aSurface *s, const Nv2aXVsBatch *b) { (void)s; (void)b; return 1; }
+static int null_raw_ok(void) { return 1; }
+static const Nv2aBackend s_null_backend = { null_clear, null_draw, null_flip };
+static const Nv2aBackendExt s_null_backend_ext = { null_xdraw, null_xdraw_vsh, NULL, null_raw_ok, NULL,
+                                                   NULL, NULL, NULL, NULL, 0 };
+#endif
+
 /* ── Forward declarations ──────────────────────────────────── */
 
 static BOOL load_xbe(const char *path, void **out_data, size_t *out_size);
@@ -754,7 +775,22 @@ int main(void)
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
 
+    {   /* the server's Restart (h2_server_ui.inc ui_restart): wait for the old copy to end, so its ports are free */
+        char w[24];
+        DWORD n = GetEnvironmentVariableA("H2_RESTART_WAIT", w, sizeof w);
+        if (n && n < sizeof w) {
+            HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)strtoul(w, NULL, 10));
+            SetEnvironmentVariableA("H2_RESTART_WAIT", NULL);
+            if (h) { WaitForSingleObject(h, 30000); CloseHandle(h); }
+        }
+    }
     h2_release_startup();          /* an installed game started from its exe (src/h2_release.c) */
+#ifndef H2_DOWNLOADER
+    {   /* the server's -cli terminal: its stdout, before the log below takes stdout (h2_server_ui.inc) */
+        extern void h2_server_cli_early(void);
+        h2_server_cli_early();
+    }
+#endif
     h2_diag_start_log();           /* data\logs\halo2-<date>-<time>.log, [BUILD] (src/h2_diag.c) */
 #ifndef H2_DOWNLOADER
     {   /* the release ZIP unpacked on its own: no game files yet, so ask for the disc (src/h2_first_setup.c) */
@@ -763,8 +799,9 @@ int main(void)
             return 0;
     }
 #endif
-#ifdef H2_BUGCAPTURE
-    {   /* the Delete capture copies the checkpoint files (data\Cache\savegame*.bin) while the game holds them */
+#if defined(H2_BUGCAPTURE) || !defined(H2_RELEASE)
+    {   /* the Delete capture copies the checkpoint files (data\Cache\savegame*.bin) while the game holds them;
+         * dev builds: the co-op auto resync's host reads its own (h2_coop.c) */
         extern int xbox_cache_share_read;
         xbox_cache_share_read = 1;
     }
@@ -777,6 +814,14 @@ int main(void)
         if (h2_frame_main(&frame_exit))
             return frame_exit;
     }
+#endif
+#ifndef H2_DOWNLOADER
+    if (h2_server_headless()) {
+        /* the dedicated server shows nothing: no game window inside the hidden frame, so no presenter thread
+         * (toolkit fb_present.c starts only with RECOMP_FB_WINDOW) */
+        _putenv_s("RECOMP_FB_WINDOW", "");
+        _putenv_s("RECOMP_FB_PARENT", "");
+    } else
 #endif
     {   /* Inside the frame: draw into it (toolkit fb_present.c, RECOMP_FB_PARENT). */
         const char *frame = getenv("H2_FRAME_HWND");
@@ -854,6 +899,17 @@ int main(void)
     if (!getenv("RECOMP_HEAP_RECLAIM")) _putenv_s("RECOMP_HEAP_RECLAIM", "1");
     /* Keep OHCI descriptors away from physical addresses that alias the XBE. */
     if (!getenv("RECOMP_CONTIG_AVOID_IMAGE")) _putenv_s("RECOMP_CONTIG_AVOID_IMAGE", "1");
+#ifndef H2_DOWNLOADER
+    {   /* The dedicated server (h2_server.c) makes no sound and opens no microphone; its pads are
+         * the bots' alone (overrides/xinput_device.c reads no host controller and sends no rumble). */
+        extern int h2_server_on(void);
+        extern int xbox_audio_off;              /* toolkit apu_core.c */
+        if (h2_server_on()) {
+            xbox_audio_off = 1;
+            _putenv_s("RECOMP_XBLC_MIC", "0");
+        }
+    }
+#endif
 
     halo2_settings_boot();
     {   /* The player's keys: SaveData\keymap.ini, else the install's keymap.ini. */
@@ -872,6 +928,13 @@ int main(void)
     halo2_overlay_start();
 
     const char *renderer = getenv("RECOMP_GPU");
+#ifndef H2_DOWNLOADER
+    if (h2_server_headless()) {
+        nv2a_backend_ext_register(&s_null_backend_ext);
+        nv2a_backend_register(&s_null_backend);
+        fprintf(stderr, "[GPU] dedicated server: no GPU back end (nothing drawn, no Direct3D device)\n");
+    } else
+#endif
     if (renderer && strcmp(renderer, "d3d11") == 0) {
         if (!getenv("RECOMP_GPU_PHYSICAL_TEXTURE_READS"))
             _putenv_s("RECOMP_GPU_PHYSICAL_TEXTURE_READS", "1");
@@ -956,6 +1019,18 @@ int main(void)
          * fonts, preferences, savegames, UDATA and TDATA persist in SaveData. */
         xbox_path_set_ephemeral_cache_maps(1);
         xbox_path_set_in_memory_partitions(1);
+#ifndef H2_DOWNLOADER
+        {   /* the dedicated server's own profiles: data\ServerData\UDATA (h2_server.c) */
+            extern int h2_server_on(void);
+            extern void h2_server_save_root(char *out, size_t n);
+            extern void xbox_path_set_udata_dir(const char *dir);
+            if (h2_server_on()) {
+                char sd[MAX_PATH];
+                h2_server_save_root(sd, sizeof sd);
+                xbox_path_set_udata_dir(sd);
+            }
+        }
+#endif
         xbox_path_init(h2_game_name(), h2_data_name());
     }
 
@@ -974,6 +1049,12 @@ int main(void)
     xbox_NvnetInit();
 #ifndef H2_DOWNLOADER
     s_fps_forced30 = !g_halo2_single_vblank;     /* RECOMP_HALO2_SINGLE_VBLANK=0 */
+    /* The dedicated server runs at 30 fps, the retail rate: the game's simulation ticks 30 times a second either
+     * way, and the server draws nothing, so a second frame per tick was only work (2026-12-08) */
+    if (h2_server_headless()) {
+        s_fps_forced30 = 1;
+        fprintf(stderr, "[FPS] dedicated server: 30 fps\n");
+    }
     fps_apply(fps_setting(), 0);
     CloseHandle(CreateThread(NULL, 0, halo2_fps_policy, NULL, 0, NULL));
 #endif

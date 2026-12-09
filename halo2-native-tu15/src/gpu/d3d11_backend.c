@@ -8604,6 +8604,13 @@ static int xdraw_prepare_impl(const Nv2aSurface *s, const Nv2aXBatch *b)
                         " bumpmat1 %g %g %g %g\n",
                 s_gen, key.control, key.final0, key.final1, key.stage_program, key.dot_mapping, key.other_input,
                 c.bumpmat[1][0], c.bumpmat[1][1], c.bumpmat[1][2], c.bumpmat[1][3]);
+    if (rtlog_on())   /* the combiner constants (ARGB) as this draw has them */
+        fprintf(stderr, "[RTLOG] g%u factors c0 %08X %08X %08X %08X %08X %08X %08X %08X"
+                        " c1 %08X %08X %08X %08X %08X %08X %08X %08X fc %08X %08X\n", s_gen,
+                rc->factor0[0], rc->factor0[1], rc->factor0[2], rc->factor0[3],
+                rc->factor0[4], rc->factor0[5], rc->factor0[6], rc->factor0[7],
+                rc->factor1[0], rc->factor1[1], rc->factor1[2], rc->factor1[3],
+                rc->factor1[4], rc->factor1[5], rc->factor1[6], rc->factor1[7], rc->final_c0, rc->final_c1);
     if (rtlog_on())   /* each stage's SET_TEXTURE_CONTROL0 / FORMAT / OFFSET / FILTER as the title set them */
         fprintf(stderr, "[RTLOG] g%u texregs ctl0 %08X %08X %08X %08X fmt %08X %08X %08X %08X"
                         " off %08X %08X %08X %08X filt %08X %08X %08X %08X\n", s_gen,
@@ -8921,6 +8928,7 @@ static int s_vlast_raw;
 static ID3D11InputLayout *s_vlast_il;
 static uint32_t s_vsh_flags;            /* GPU_VSH_* for every shader */
 static int s_vsh_sync;                  /* RECOMP_GPU_VSH_SYNC */
+static volatile LONG s_vsh_disk_hits;   /* vertex shaders loaded from data\shader-cache */
 static int s_shader_diag;
 static volatile LONG s_shader_diag_reports;
 
@@ -8962,6 +8970,8 @@ static void vsh_note_pending(Vsh *v)
                           (unsigned long)(DWORD)(now - v->queued_tick));
 }
 
+#define VSH_COMPILE_FLAGS (D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_IEEE_STRICTNESS)
+
 static DWORD WINAPI vsh_worker(LPVOID arg)
 {
     (void)arg;
@@ -8979,8 +8989,7 @@ static DWORD WINAPI vsh_worker(LPVOID arg)
             shader_diagnostic("compile-start key=%016llX instructions=%u",
                               (unsigned long long)v->hash, v->n);
             result = D3DCompile(v->src, v->len, "vsh", NULL, NULL, "vs_main", "vs_5_0",
-                                D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_IEEE_STRICTNESS,
-                                0, &blob, &err);
+                                VSH_COMPILE_FLAGS, 0, &blob, &err);
             if (FAILED(result)) {
                 if (s_shader_diag)
                     shader_diagnostic("compile-failed key=%016llX result=0x%08lX elapsed=%lu ms",
@@ -8999,6 +9008,9 @@ static DWORD WINAPI vsh_worker(LPVOID arg)
                                       (unsigned long)(DWORD)(GetTickCount() - started));
                 if (err)
                     ID3D10Blob_Release(err);
+                /* Kept in data\shader-cache, so the next start finds it ready (get_vsh). */
+                gpu_pscache_store(v->src, v->len, "vsh", "vs_main", "vs_5_0", VSH_COMPILE_FLAGS,
+                                  ID3D10Blob_GetBufferPointer(blob), ID3D10Blob_GetBufferSize(blob));
                 v->blob = blob;
                 InterlockedIncrement(&s_vsh_compiles);
                 InterlockedExchange(&v->state, 1);
@@ -9821,8 +9833,31 @@ static Vsh *get_vsh(const Nv2aXVsBatch *b)
         }
         shader_diagnostic("queued key=%016llX instructions=%u",
                           (unsigned long long)v->hash, v->n);
+        {   /* Compiled on an earlier start: ready for this very draw. Without it the
+             * batch goes to the CPU while the worker compiles, and the CPU path
+             * leaves skinned models out, so a model appeared a part at a time (the
+             * Master Chief on the profile screen, 2026-12-08). */
+            void *bytes = NULL;
+            size_t size = 0;
+            ID3DBlob *cached = NULL;
+            if (gpu_pscache_load(v->src, v->len, "vsh", "vs_main", "vs_5_0", VSH_COMPILE_FLAGS,
+                                 &bytes, &size)) {
+                if (SUCCEEDED(D3DCreateBlob(size, &cached))) {
+                    memcpy(ID3D10Blob_GetBufferPointer(cached), bytes, size);
+                    v->blob = cached;
+                    v->state = 1;
+                    if (InterlockedIncrement(&s_vsh_disk_hits) == 1)
+                        fprintf(stderr, "[GPU-D3D11] vertex shaders compiled on an earlier start load from data\\shader-cache\n");
+                }
+                free(bytes);
+            }
+        }
     }
     InterlockedExchange(&s_nvsh, n + 1);
+    if (v->state == 1) {
+        vsh_finish(v);
+        return v->state == 2 ? v : NULL;
+    }
     if (!SetEvent(s_vsh_wake)) {
         shader_diagnostic("vertex worker wake failed: Windows error %lu",
                           (unsigned long)GetLastError());
@@ -10272,15 +10307,17 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
                 tx[st] = b->xb.tex_valid[st] ? b->xb.tex[st].offset : 0;
             fprintf(stderr, "[RTLOG] g%u draw tgt %08X idx %u ztest %u func %X zwrite %u zrange %g..%g"
                             " zinfo %g %g cull %g wbuf %g nearclip %g nearz %g stencil %u func %X ref %X"
-                            " blend %u %X %X cmask %08X clipplanes %04X tex %08X %08X %08X %08X\n",
+                            " blend %u %X %X cmask %08X clipplanes %04X tex %08X %08X %08X %08X"
+                            " atest %u %X %X poff %X %08X %08X\n",
                     s_gen, s_cur ? s_cur->va : 0, (unsigned)b->nindices, r->depth_test_enable,
                     r->depth_func, r->depth_write, r->depth_min, r->depth_max, zinfo[0], zinfo[1],
                     zinfo[2], zinfo[3], vsinfo[2], vsinfo[3], r->stencil_enable, r->stencil_func,
                     r->stencil_ref, r->blend_enable, r->blend_src, r->blend_dst, r->color_mask,
                     b->xb.clip_plane_mode,
-                    tx[0], tx[1], tx[2], tx[3]);
-            {   /* facing state, and the program's constant inputs (no array: the SET_VERTEX_DATA* value),
-                 * e.g. an object's lighting */
+                    tx[0], tx[1], tx[2], tx[3], r->alpha_test_enable, r->alpha_func, r->alpha_ref,
+                    nv2a_backend_reg(0x0384) | nv2a_backend_reg(0x0380) << 1 | nv2a_backend_reg(0x037C) << 2,
+                    nv2a_backend_reg(0x0A78), nv2a_backend_reg(0x0A7C));
+            {   /* the program's constant inputs (no array: the SET_VERTEX_DATA* value), e.g. object lighting */
                 uint32_t a, k = 0;
                 fprintf(stderr, "[RTLOG] g%u face cull %u %X front %X twoside %X\n", s_gen, nv2a_backend_reg(0x0308),
                         nv2a_backend_reg(0x039C), nv2a_backend_reg(0x03A0), nv2a_backend_reg(0x17C4));
@@ -10331,13 +10368,20 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
                 static unsigned from;   /* RECOMP_RTLOG_STEP_FROM: start at this draw */
                 static uint32_t step_gen;
                 static unsigned drawn;
+                static unsigned at_idx; /* RECOMP_RTLOG_STEP_AT=<index count>: start 2 draws before the
+                                         * frame's first draw with that many indices (frames vary) */
+                static unsigned base;
                 if (step < 0) {
                     const char *e = getenv("RECOMP_RTLOG_STEP");
                     step = e ? atoi(e) : 0;
                     e = getenv("RECOMP_RTLOG_STEP_FROM");
-                    from = e ? (unsigned)atoi(e) : 0;
+                    base = from = e ? (unsigned)atoi(e) : 0;
+                    e = getenv("RECOMP_RTLOG_STEP_AT");
+                    at_idx = e ? (unsigned)atoi(e) : 0;
                 }
-                if (step_gen != s_gen) { step_gen = s_gen; drawn = 0; }
+                if (step_gen != s_gen) { step_gen = s_gen; drawn = 0; from = at_idx ? ~0u : base; }
+                if (at_idx && from == ~0u && s_cur && s_cur->w >= 640 && b->nindices == at_idx)
+                    from = drawn >= 2 ? drawn - 2 : 0;
                 if (step > 0 && s_cur && s_cur->w >= 640) {
                     if (drawn >= from && (drawn - from) % (unsigned)step == 0) {
                         char why[16];
@@ -10363,6 +10407,16 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
                 kgen_ok = 0;
         }
 #endif
+        if (rtlog_on()) {   /* RECOMP_RTLOG_KDUMP=<index count>: that draw's vertex constants */
+            static int kd = -1;
+            if (kd < 0) { const char *e = getenv("RECOMP_RTLOG_KDUMP"); kd = e ? atoi(e) : 0; }
+            if (kd > 0 && b->nindices == (uint32_t)kd) {
+                int ki;
+                for (ki = 0; ki < 192; ki++)
+                    fprintf(stderr, "[RTLOG] g%u vconst %d %.6g %.6g %.6g %.6g\n", s_gen, ki,
+                            b->consts[ki][0], b->consts[ki][1], b->consts[ki][2], b->consts[ki][3]);
+            }
+        }
         if (s_kvalid && kgen_ok && b->consts_gen == kgen
                 && !memcmp(vsinfo, s_kshadow.vsinfo, sizeof vsinfo)
                 && !memcmp(foginfo, s_kshadow.foginfo, sizeof foginfo)
@@ -12775,8 +12829,48 @@ void bruteforce_d3d11_test_finish_work(void)
 }
 #endif
 
+/* Debug: a RenderDoc capture of one guest frame. The rendering process never presents, so RenderDoc's own capture
+ * key has no frame to take there; when RenderDoc is injected (renderdoccmd --opt-hook-children) and
+ * data\rdoc.trigger appears, the frame between two flips is captured through RenderDoc's in-app API. */
+#ifndef H2_RELEASE   /* never in a player build */
+#include "renderdoc_app.h"
+static void rdoc_frame_hook(void)
+{
+    static RENDERDOC_API_1_1_2 *api;
+    static int tried, capturing;
+    static unsigned poll;
+    if (!capturing && (poll++ % 30u) != 0)
+        return;
+    if (!tried) {
+        HMODULE m = GetModuleHandleA("renderdoc.dll");
+        tried = 1;
+        if (m) {
+            pRENDERDOC_GetAPI get = (pRENDERDOC_GetAPI)(void *)GetProcAddress(m, "RENDERDOC_GetAPI");
+            if (!get || !get(eRENDERDOC_API_Version_1_1_2, (void **)&api))
+                api = NULL;
+        }
+        fprintf(stderr, "[RDOC] in-app API %s\n", api ? "ready (data\\rdoc.trigger captures a frame)" : "absent");
+    }
+    if (!api || !s_dev)
+        return;
+    if (capturing) {
+        capturing = 0;
+        fprintf(stderr, "[RDOC] frame g%u captured: %u\n", s_gen, (unsigned)api->EndFrameCapture(s_dev, NULL));
+        return;
+    }
+    if (GetFileAttributesA("data\\rdoc.trigger") != INVALID_FILE_ATTRIBUTES) {
+        DeleteFileA("data\\rdoc.trigger");
+        api->StartFrameCapture(s_dev, NULL);
+        capturing = 1;
+    }
+}
+
+#else
+#define rdoc_frame_hook() ((void)0)
+#endif
 static void d3d_flip(void)
 {
+    rdoc_frame_hook();
     s_pipe.valid = 0;
     pump_live_settings();
     if (s_dev) {

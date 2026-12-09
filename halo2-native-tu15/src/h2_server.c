@@ -27,6 +27,21 @@
 #include <stdlib.h>
 #include <wchar.h>
 #include <stdarg.h>
+#include <bcrypt.h>
+#ifndef H2_LINUX_SERVER
+#include <io.h>      /* _open_osfhandle: the -cli terminal (h2_server_ui.inc) */
+#include <fcntl.h>
+#endif
+#include "h2_layout.h"
+/* the server's settings file and folder as messages name them: Windows keeps the server's data in
+ * <install>\server (h2_layout.h), Linux in its own install's data folder */
+#ifdef H2_LINUX_SERVER
+#define SRV_INI_TXT "data/server.ini"
+#define SRV_DIR_TXT "data/"
+#else
+#define SRV_INI_TXT "server\\server.ini"
+#define SRV_DIR_TXT "server\\"
+#endif
 #include "gen/recomp_types.h"
 
 extern volatile LONG g_h2_screen_id, g_h2_screen_seq;   /* h2_diag.c */
@@ -53,10 +68,46 @@ static int s_min_players = 1, s_start_delay = 15, s_countdown = 10, s_score_defa
 static char s_host_default[16] = "spectator";
 static SrvEntry s_list[SRV_MAX_LIST];
 static int s_list_n, s_list_at;
+/* the map the lobby is on now (do_setup), and when it was set: players' map status is read for it (map_check) */
+static char s_cur_map[64];
+static volatile DWORD s_setup_t;
+/* [server] shuffle=1 (2026-12-08, the user: "a shuffle/random option to run the created playlist in a random
+ * fashion"): the entries in a random order, each played once before a new order is drawn (a new order never starts
+ * with the entry just played, so nothing comes twice in a row). Off: top to bottom as before. */
+static int s_shuffle;
+static int s_order[SRV_MAX_LIST], s_order_n, s_order_i;
+static unsigned s_rng;
+static unsigned srv_rand(void)
+{
+    if (!s_rng) s_rng = (unsigned)GetTickCount() * 2654435761u ^ (unsigned)GetCurrentProcessId() ^ 0x9E3779B9u;
+    s_rng ^= s_rng << 13; s_rng ^= s_rng >> 17; s_rng ^= s_rng << 5;
+    return s_rng;
+}
+static void srv_reshuffle(int avoid)
+{
+    int i, n = s_list_n;
+    for (i = 0; i < n; i++) s_order[i] = i;
+    for (i = n - 1; i > 0; i--) { int j = (int)(srv_rand() % (unsigned)(i + 1)), t = s_order[i]; s_order[i] = s_order[j]; s_order[j] = t; }
+    if (n > 1 && s_order[0] == avoid) { int t = s_order[0]; s_order[0] = s_order[1]; s_order[1] = t; }
+    s_order_n = n; s_order_i = 0;
+}
+/* the entry after the one just played */
+static int srv_next_entry(void)
+{
+    if (!s_shuffle || s_list_n < 2) return s_list_at + 1;
+    if (s_order_n != s_list_n || s_order_i + 1 >= s_order_n) srv_reshuffle(s_list_at % s_list_n);
+    else s_order_i++;
+    return s_order[s_order_i];
+}
+static int s_join;           /* [server] join=1: a client with bots, not a host */
 static int s_trace_player;   /* dev: [server] trace_player=1 */
+static int s_bots;           /* [server] bots=0..4: bot players on this PC (pads 2-4; 4 = the server's own player too) */
+static int s_bot_limit = 16; /* [server] bot_limit=2..16: bots fill the lobby up to this many players and leave to make
+                              * room for people (the server's own player counts; one seat is always kept free) */
 
 /* ---- log: the game log ([SERVER] lines) and data\logs\server.log ---- */
 static CRITICAL_SECTION s_log_cs;
+static void log_init(void) { static int done; if (!done) { done = 1; InitializeCriticalSection(&s_log_cs); } }
 static void srv_log(const char *fmt, ...)
 {
     char line[512];
@@ -72,7 +123,7 @@ static void srv_log(const char *fmt, ...)
     va_end(ap);
     fprintf(stderr, "[SERVER] %s", line + o);
     EnterCriticalSection(&s_log_cs);
-    snprintf(p, sizeof p, "%s\\data\\logs\\server.log", s_dir);
+    snprintf(p, sizeof p, "%s\\%s\\logs\\server.log", s_dir, h2_data_name());
     if ((f = fopen(p, "a")) != NULL) { fputs(line, f); fclose(f); }
     LeaveCriticalSection(&s_log_cs);
 }
@@ -207,11 +258,21 @@ static void load_config(void)
     char *p;
     GetPrivateProfileStringA("server", "host", "spectator", s_host_default, sizeof s_host_default, s_ini);
     s_min_players = GetPrivateProfileIntA("server", "min_players", 1, s_ini);
+    s_shuffle = GetPrivateProfileIntA("server", "shuffle", 0, s_ini) ? 1 : 0;
     s_start_delay = GetPrivateProfileIntA("server", "start_delay", 15, s_ini);
     s_countdown = GetPrivateProfileIntA("server", "countdown", 10, s_ini);
     s_score_default = GetPrivateProfileIntA("server", "score", -1, s_ini);
     s_minutes_default = GetPrivateProfileIntA("server", "time", -1, s_ini);
     s_trace_player = GetPrivateProfileIntA("server", "trace_player", 0, s_ini);
+    /* [server] join=1 (dev, 2026-12-08: the user's Origin bots play on the Unraid server): this PC joins the first
+     * System Link game listed instead of hosting; its bots (bots=4: its own player too) play there. H2_TEST_JOIN=1 too. */
+    s_join = GetPrivateProfileIntA("server", "join", 0, s_ini) || getenv("H2_TEST_JOIN");
+    s_bots = GetPrivateProfileIntA("server", "bots", 0, s_ini);
+    if (s_bots < 0) s_bots = 0;
+    if (s_bots > 4) s_bots = 4;
+    s_bot_limit = GetPrivateProfileIntA("server", "bot_limit", 16, s_ini);
+    if (s_bot_limit < 2) s_bot_limit = 2;
+    if (s_bot_limit > 16) s_bot_limit = 16;
     if (s_min_players < 1) s_min_players = 1;
     if (s_countdown < 3) s_countdown = 3;
     EnterCriticalSection(&s_list_cs);
@@ -251,14 +312,30 @@ static void load_config(void)
         s_list_n++;
     }
     if (!s_list_n) {
-        memset(&s_list[0], 0, sizeof s_list[0]);
-        snprintf(s_list[0].type, sizeof s_list[0].type, "Slayer");
-        snprintf(s_list[0].map, sizeof s_list[0].map, "Lockout");
-        snprintf(s_list[0].host, sizeof s_list[0].host, "%s", s_host_default);
-        s_list[0].score = s_score_default; s_list[0].minutes = s_minutes_default;
-        s_list_n = 1;
+        /* no [playlist]: Slayer with the game's own score, time and weapons on every map without vehicles (user,
+         * 2026-12-08). Counted in Slayer matches on a test server: 0 vehicles on these; Foundation and Sanctuary
+         * have only fixed machine-gun turrets. Out: Ascension (Banshee), Turf (Warthog) and the vehicle maps. The
+         * Map Pack ones are skipped on a server without the Map Pack (do_setup). */
+        static const char *maps[] = { "Lockout", "Midship", "Beaver Creek", "Ivory Tower", "Colossus", "Foundation",
+                                      "Warlock", "Sanctuary", "Backwash", "Elongation", "Gemini", "Desolation",
+                                      "Tombstone" };
+        int k;
+        for (k = 0; k < (int)(sizeof maps / sizeof maps[0]) && k < SRV_MAX_LIST; k++) {
+            SrvEntry *e = &s_list[k];
+            memset(e, 0, sizeof *e);
+            snprintf(e->type, sizeof e->type, "Slayer");
+            snprintf(e->map, sizeof e->map, "%s", maps[k]);
+            snprintf(e->host, sizeof e->host, "%s", s_host_default);
+            e->score = s_score_default; e->minutes = s_minutes_default;
+        }
+        s_list_n = k;
     }
     if (s_list_at >= s_list_n) s_list_at = 0;
+    {   /* shuffle: the first match of the run is a random entry too */
+        static int first = 1;
+        if (first && s_shuffle && s_list_n > 1) { srv_reshuffle(-1); s_list_at = s_order[0]; }
+        first = 0;
+    }
     LeaveCriticalSection(&s_list_cs);
 }
 
@@ -268,10 +345,258 @@ int h2_server_on(void)
         char *sl;
         GetModuleFileNameA(NULL, s_dir, sizeof s_dir);
         if ((sl = strrchr(s_dir, '\\')) != NULL) *sl = 0;
-        snprintf(s_ini, sizeof s_ini, "%s\\data\\server.ini", s_dir);
+        snprintf(s_ini, sizeof s_ini, "%s\\%s\\server.ini", s_dir, h2_data_name());
+#ifdef H2_LINUX_SERVER
         s_on = GetPrivateProfileIntA("server", "enabled", 0, s_ini) ? 1 : 0;
+#else
+        /* Windows: only with -server (h2server.exe, the server shortcut), never from a setting, so the game
+         * started from the same install as usual stays the game. Its folder is <install>\server (h2_layout.h). */
+        s_on = h2_server_mode();
+        if (s_on) {
+            char d[MAX_PATH];
+            snprintf(d, sizeof d, "%s\\server", s_dir);
+            CreateDirectoryA(d, NULL);
+            if (!GetPrivateProfileIntA("server", "enabled", 0, s_ini)) WritePrivateProfileStringA("server", "enabled", "1", s_ini);
+        }
+#endif
     }
     return s_on;
+}
+
+/* ---- names (2026-12-07): [server] name= is the server's own profile, the name players see in the game list;
+ * bot1..bot3= name the bot profiles (h2_bot.c, 0000B0700001..3). The frame process writes the profiles before it
+ * starts the game (h2_server_profiles_apply), so the game lists them with the new names; a change from the web page
+ * or the console is saved to server.ini and used at the next start. The server's profile is its own folder, made from
+ * a copy of another saved profile, so no player's own profile is ever renamed. */
+#define SRV_PROFILE "00005E700001"
+#define SRV_NAME_MAX 15
+/* Server mode keeps its own profiles (user, 2026-12-08): the kernel's UDATA is data\ServerData\UDATA (main.c and
+ * server_main.c call xbox_path_set_udata_dir), so the normal game started from the same install never lists the
+ * server's and the bots' profiles. TDATA (the Map Pack) stays shared. */
+void h2_server_save_root(char *out, size_t n)
+{
+    h2_server_on();
+    snprintf(out, n, "%s\\%s\\ServerData", s_dir, h2_data_name());
+}
+static void srv_udata(char *out, size_t n)
+{
+    h2_server_on();
+    snprintf(out, n, "%s\\%s\\ServerData\\UDATA\\4d530064", s_dir, h2_data_name());
+}
+static void mkdirs(const char *path)
+{
+    char d[MAX_PATH], *s;
+    snprintf(d, sizeof d, "%s", path);
+    for (s = d + 1; *s; s++)
+        if ((*s == '\\' || *s == '/') && s[-1] != ':') { char c = *s; *s = 0; CreateDirectoryA(d, NULL); *s = c; }
+    CreateDirectoryA(d, NULL);
+}
+/* printable ASCII, trimmed, at most 15 characters (the game's profile names) */
+static void name_clean(const char *in, char *out, int n)
+{
+    int o = 0;
+    while (*in == ' ') in++;
+    for (; *in && o < SRV_NAME_MAX && o < n - 1; in++)
+        if ((unsigned char)*in >= 32 && (unsigned char)*in < 127 && *in != '|' && *in != '"') out[o++] = *in;
+    while (o && out[o - 1] == ' ') o--;
+    out[o] = 0;
+}
+static void srv_name_get(const char *key, char *out, int n)
+{
+    char t[64];
+    GetPrivateProfileStringA("server", key, "", t, sizeof t, s_ini);
+    name_clean(t, out, n);
+}
+/* NULL if it can be used, else why not. k: 0 = the server, 1-3 = a bot */
+static const char *srv_name_check(int k, const char *nm)
+{
+    int i;
+    char other[20];
+    if (!nm[0]) return k ? NULL : "the server needs a name";
+    for (i = 0; i <= 3; i++) {
+        if (i == k) continue;
+        if (i == 0) srv_name_get("name", other, sizeof other);
+        else { char key[8]; snprintf(key, sizeof key, "bot%d", i); srv_name_get(key, other, sizeof other); }
+        if (other[0] && !_stricmp(other, nm)) return i ? "a bot already has that name" : "the server already has that name";
+    }
+    return NULL;
+}
+/* k: 0 = the server's name, 1-3 = bot k (empty = keep the bot's own name); saved for the next start */
+static const char *srv_set_name(int k, const char *raw, const char *who)
+{
+    char nm[20], key[8];
+    const char *err;
+    name_clean(raw, nm, sizeof nm);
+    if ((err = srv_name_check(k, nm)) != NULL) return err;
+    if (k) snprintf(key, sizeof key, "bot%d", k); else snprintf(key, sizeof key, "name");
+    WritePrivateProfileStringA("server", key, nm, s_ini);
+    if (k) srv_log("%s: bot %d name \"%s\" (used at the next server start)\n", who, k, nm[0] ? nm : "(its own)");
+    else srv_log("%s: server name \"%s\" (used at the next server start)\n", who, nm);
+    return NULL;
+}
+static int srv_hmac(const uint8_t *data, ULONG n, uint8_t out[20])
+{
+    BCRYPT_ALG_HANDLE a = NULL;
+    BCRYPT_HASH_HANDLE h = NULL;
+    UCHAR key[16] = { 0 };
+    int ok = 0;
+    if (BCryptOpenAlgorithmProvider(&a, BCRYPT_SHA1_ALGORITHM, NULL, BCRYPT_ALG_HANDLE_HMAC_FLAG) != 0) return 0;
+    if (BCryptCreateHash(a, &h, NULL, 0, key, sizeof key, 0) == 0) {
+        ok = BCryptHashData(h, (PUCHAR)data, n, 0) == 0 && BCryptFinishHash(h, out, 20, 0) == 0;
+        BCryptDestroyHash(h);
+    }
+    BCryptCloseAlgorithmProvider(a, 0);
+    return ok;
+}
+/* a profile folder's name (UTF-16 at +8 of its 500-byte "profile"); 0 if it has none */
+static int profile_name(const char *fold, char *out, int n)
+{
+    char p[MAX_PATH];
+    uint8_t pr[500];
+    FILE *f;
+    int k, o = 0;
+    snprintf(p, sizeof p, "%s\\profile", fold);
+    if (!(f = fopen(p, "rb"))) return 0;
+    k = (int)fread(pr, 1, sizeof pr, f);
+    fclose(f);
+    if (k != (int)sizeof pr) return 0;
+    for (k = 0; k < 16 && o < n - 1; k++) { uint16_t c = (uint16_t)(pr[8 + k * 2] | pr[9 + k * 2] << 8); if (!c) break; out[o++] = (char)c; }
+    out[o] = 0;
+    return 1;
+}
+/* writes fold as a profile named nm: its own profile if it has one, else a copy of tmpl's (signed again) */
+static int profile_write(const char *fold, const char *tmpl, const char *nm)
+{
+    char p[MAX_PATH], q[MAX_PATH];
+    uint8_t pr[500], sig[20];
+    FILE *f;
+    int k;
+    snprintf(p, sizeof p, "%s\\profile", fold);
+    if (!(f = fopen(p, "rb"))) {
+        if (!tmpl) return 0;
+        snprintf(p, sizeof p, "%s\\profile", tmpl);
+        if (!(f = fopen(p, "rb"))) return 0;
+    }
+    k = (int)fread(pr, 1, sizeof pr, f);
+    fclose(f);
+    if (k != (int)sizeof pr) return 0;
+    memset(pr + 8, 0, 32);
+    for (k = 0; nm[k] && k < 16; k++) { pr[8 + k * 2] = (uint8_t)nm[k]; pr[9 + k * 2] = 0; }
+    if (!srv_hmac(pr, 0x1E0, sig)) return 0;
+    memcpy(pr + 0x1E0, sig, 20);
+    mkdirs(fold);   /* on a first start the UDATA\4d530064 path is not there yet (the game makes it later) */
+    snprintf(p, sizeof p, "%s\\profile.new", fold);
+    snprintf(q, sizeof q, "%s\\profile", fold);
+    if (!(f = fopen(p, "wb"))) return 0;
+    k = fwrite(pr, 1, sizeof pr, f) == sizeof pr;
+    if (fclose(f) != 0 || !k || !MoveFileExA(p, q, MOVEFILE_REPLACE_EXISTING)) { DeleteFileA(p); return 0; }
+    snprintf(p, sizeof p, "%s\\SaveMeta.xbx", fold);
+    if ((f = fopen(p, "wb")) != NULL) {
+        char meta[64];
+        int len = snprintf(meta, sizeof meta, "Name=Profile: %s\r\n", nm), j;
+        fputc(0xFF, f); fputc(0xFE, f);
+        for (j = 0; j < len; j++) { fputc(meta[j], f); fputc(0, f); }
+        fclose(f);
+    }
+    /* no auxilary.bin: that is the template's campaign save (a player's), and the game takes a profile without one */
+    return 1;
+}
+static char s_srv_old_name[20];   /* the server profile's name before a rename at this start */
+/* the frame process, before it starts the game: the server's profile and the named bots' profiles carry their names */
+void h2_server_profiles_apply(void)
+{
+    char dir[MAX_PATH], pat[MAX_PATH], tmpl[MAX_PATH] = "", fold[MAX_PATH], nm[20], cur[20];
+    WIN32_FIND_DATAA fd;
+    HANDLE fh;
+    int k;
+    if (!h2_server_on()) return;
+    log_init();
+    srv_udata(dir, sizeof dir);
+    mkdirs(dir);
+    {   /* the server's and the bots' profiles from before (in the player's data\UDATA) move to the server's own folder */
+        char from[MAX_PATH], src[MAX_PATH], dst[MAX_PATH];
+        int moved = 0, kept = 0;
+        snprintf(from, sizeof from, "%s\\%s\\UDATA\\4d530064", s_dir, h2_data_name());
+        snprintf(pat, sizeof pat, "%s\\*", from);
+        if ((fh = FindFirstFileA(pat, &fd)) != INVALID_HANDLE_VALUE) {
+            do {
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.') continue;
+                if (strncmp(fd.cFileName, "0000B07", 7) && _stricmp(fd.cFileName, SRV_PROFILE)) continue;
+                snprintf(src, sizeof src, "%s\\%s", from, fd.cFileName);
+                snprintf(dst, sizeof dst, "%s\\%s", dir, fd.cFileName);
+                if (GetFileAttributesA(dst) == INVALID_FILE_ATTRIBUTES && MoveFileA(src, dst)) moved++;
+                else kept++;
+            } while (FindNextFileA(fh, &fd));
+            FindClose(fh);
+        }
+        if (moved) srv_log("names: %d server and bot profile(s) moved to data\\ServerData (the normal game no longer lists them)\n", moved);
+        if (kept) srv_log("names: %d server or bot profile(s) left in data\\UDATA: data\\ServerData already has one of that name\n", kept);
+    }
+    /* the profile the server's and the bots' are copied from: a player's (its 500-byte profile; its auxilary.bin is
+     * not copied), else the image's template */
+    snprintf(pat, sizeof pat, "%s\\%s\\UDATA\\4d530064\\*", s_dir, h2_data_name());
+    if ((fh = FindFirstFileA(pat, &fd)) != INVALID_HANDLE_VALUE) {
+        do {
+            char p[MAX_PATH];
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.') continue;
+            if (!strncmp(fd.cFileName, "0000B07", 7) || !_stricmp(fd.cFileName, SRV_PROFILE)) continue;
+            snprintf(p, sizeof p, "%s\\%s\\UDATA\\4d530064\\%s\\profile", s_dir, h2_data_name(), fd.cFileName);
+            if (GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES) {
+                snprintf(tmpl, sizeof tmpl, "%s\\%s\\UDATA\\4d530064\\%s", s_dir, h2_data_name(), fd.cFileName);
+                break;
+            }
+        } while (FindNextFileA(fh, &fd));
+        FindClose(fh);
+    }
+    if (!tmpl[0]) {   /* a fresh install (Docker / Unraid) has no player profile: data\profile-template (the image's) */
+        char p[MAX_PATH];
+        snprintf(p, sizeof p, "%s\\%s\\profile-template\\profile", s_dir, h2_data_name());
+        if (GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES) snprintf(tmpl, sizeof tmpl, "%s\\%s\\profile-template", s_dir, h2_data_name());
+    }
+    for (k = 0; k <= 3; k++) {
+        char key[8];
+        if (k) snprintf(key, sizeof key, "bot%d", k); else snprintf(key, sizeof key, "name");
+        srv_name_get(key, nm, sizeof nm);
+        if (!nm[0]) continue;
+        if (k) snprintf(fold, sizeof fold, "%s\\0000B0700%03d", dir, k);
+        else snprintf(fold, sizeof fold, "%s\\" SRV_PROFILE, dir);
+        if (profile_name(fold, cur, sizeof cur) && !strcmp(cur, nm)) continue;
+        if (!k && profile_name(fold, cur, sizeof cur)) snprintf(s_srv_old_name, sizeof s_srv_old_name, "%s", cur);
+        if (!tmpl[0] && !profile_name(fold, cur, sizeof cur)) {
+            srv_log("names: no saved profile to copy for \"%s\" (make one profile in the game first)\n", nm);
+            continue;
+        }
+        if (profile_write(fold, tmpl[0] ? tmpl : NULL, nm)) srv_log("names: %s profile is \"%s\"\n", k ? "a bot's" : "the server's", nm);
+        else srv_log("names: could not write the profile for \"%s\"\n", nm);
+    }
+    /* data\Cache\preferences.dat (the game's own, signed with the title's keys, so it is not edited): pad 0's
+     * remembered profile at 0x20, its name UTF-16 at 0x2C. When it is another profile, the file is moved aside so the
+     * game starts with none remembered and the menu walk takes the server's (the first time, the player's own file is
+     * kept as preferences.dat.before-server); the game writes a new one remembering the server's profile. */
+    srv_name_get("name", nm, sizeof nm);
+    snprintf(fold, sizeof fold, "%s\\" SRV_PROFILE, dir);
+    if (nm[0] && profile_name(fold, cur, sizeof cur)) {
+        char pf[MAX_PATH], bak[MAX_PATH], was[20];
+        uint8_t pd[0x4C];
+        FILE *f;
+        int n = 0, o = 0;
+        snprintf(pf, sizeof pf, "%s\\%s\\Cache\\preferences.dat", s_dir, h2_data_name());
+        snprintf(bak, sizeof bak, "%s.before-server", pf);
+        if ((f = fopen(pf, "rb")) != NULL) { n = (int)fread(pd, 1, sizeof pd, f); fclose(f); }
+        if (n == (int)sizeof pd) {
+            /* the game remembers profiles by name (the entry's first 12 bytes are 0 and a time). The server's own
+             * profile under its old name (a rename just now) is kept: the bots' controllers keep theirs too */
+            for (k = 0; k < 16 && o < 19; k++) { uint16_t c = (uint16_t)(pd[0x2C + k * 2] | pd[0x2D + k * 2] << 8); if (!c) break; was[o++] = (char)c; }
+            was[o] = 0;
+            if (s_srv_old_name[0] && !strcmp(was, s_srv_old_name)) {
+                srv_log("names: the game remembers the server's profile by its old name \"%s\" (now \"%s\")\n", was, nm);
+            } else if (strcmp(was, nm)) {
+                int ok = GetFileAttributesA(bak) == INVALID_FILE_ATTRIBUTES ? MoveFileA(pf, bak) : DeleteFileA(pf);
+                srv_log("names: the game remembered \"%s\" for the server's controller: %s, so it signs in as \"%s\"\n", was,
+                        ok ? "preferences.dat moved aside" : "could not move preferences.dat", nm);
+            }
+        }
+    }
 }
 
 /* ---- pad 0 presses (chained in front of any other filter, e.g. the bots') ---- */
@@ -284,30 +609,37 @@ static void (*s_prev_filter)(int pad, uint8_t *report);
 #define D_UP 0x01
 #define D_DOWN 0x02
 #define D_START 0x10
+/* The menu thread adds presses, the input thread reads them: one lock. It used to clear the list when everything in
+ * it was done, which could wipe a press added at that moment (main menu moves went missing, 2026-12-07). Each press
+ * is held 160 ms: 90 ms ones were missed in slow frames while the menu loads. */
+static SRWLOCK s_press_lock = SRWLOCK_INIT;
 static void press(uint8_t dig, uint8_t ana, DWORD delay_ms)
 {
-    LONG n = s_press_n;
-    DWORD at = GetTickCount() + delay_ms;
-    if (n >= 8) return;
-    s_press[n].dig = dig; s_press[n].ana = ana; s_press[n].from = at; s_press[n].to = at + 90;
-    InterlockedExchange(&s_press_n, n + 1);
+    DWORD now = GetTickCount(), at = now + delay_ms;
+    LONG i, n = 0;
+    AcquireSRWLockExclusive(&s_press_lock);
+    for (i = 0; i < s_press_n; i++)               /* drop the finished ones */
+        if ((LONG)(now - s_press[i].to) < 0) s_press[n++] = s_press[i];
+    if (n < 8) { s_press[n].dig = dig; s_press[n].ana = ana; s_press[n].from = at; s_press[n].to = at + 160; n++; }
+    s_press_n = n;
+    ReleaseSRWLockExclusive(&s_press_lock);
 }
 static void srv_filter(int pad, uint8_t *out)
 {
     if (s_prev_filter) s_prev_filter(pad, out);
     if (pad == 0 && s_press_n) {
         DWORD now = GetTickCount();
-        LONG n = s_press_n, i, live = 0;
-        for (i = 0; i < n; i++) {
+        LONG i;
+        AcquireSRWLockShared(&s_press_lock);
+        for (i = 0; i < s_press_n; i++) {
             SrvPress *p = &s_press[i];
             if ((LONG)(now - p->from) >= 0 && (LONG)(now - p->to) < 0) {
                 int j;
                 out[2] |= p->dig;
                 for (j = 0; j < 8; j++) if (p->ana & (1u << j)) out[4 + j] = 0xFF;
             }
-            if ((LONG)(now - p->to) < 0) live = 1;
         }
-        if (!live) InterlockedExchange(&s_press_n, 0);
+        ReleaseSRWLockShared(&s_press_lock);
     }
 }
 
@@ -316,7 +648,7 @@ static void set_host(const char *host)
 {
     char p[MAX_PATH];
     FILE *f;
-    snprintf(p, sizeof p, "%s\\data\\bot.txt", s_dir);
+    snprintf(p, sizeof p, "%s\\%s\\bot.txt", s_dir, h2_data_name());
     if ((f = fopen(p, "w")) != NULL) {
         fputs(!_stricmp(host, "bot") ? "lead\n" : "off\n", f);
         fclose(f);
@@ -337,6 +669,10 @@ static volatile LONG s_want_end;         /* end the match (game thread) */
 static void web_moderate(void);          /* bans and lobby lock, every 100 ms on the menu thread */
 static void web_frame(void);             /* the web page's game-thread work, from h2_server_frame */
 static void web_start(void);             /* the web page (data\server.ini [web]) */
+static int map_check(void);              /* a lobby player without the lobby's map (h2_server_web.inc) */
+static int next_usable(int *all_missing);/* the next playlist entry whose map everyone in the lobby has */
+int h2_server_headless(void);
+static void cmd_pipe_start(void);        /* the console's commands (h2_server_ui.inc) */
 
 static uint32_t guest_call(void (*fn)(void), uint32_t eax_, uint32_t esi_, const uint32_t *args, int nargs, uint32_t ret)
 {
@@ -397,6 +733,18 @@ static void do_setup(void)
     ent = s_list[s_list_at % s_list_n];
     LeaveCriticalSection(&s_list_cs);
     map = find_map(e->map, mapname, sizeof mapname);
+    {   /* a map this install doesn't have (the default playlist's Map Pack maps without the Map Pack): the next entry */
+        int tries;
+        for (tries = 1; map < 0 && tries < s_list_n; tries++) {
+            srv_log("playlist %d/%d: no map \"%s\" here (Map Pack not installed?): skipped\n", s_list_at % s_list_n + 1,
+                    s_list_n, e->map);
+            EnterCriticalSection(&s_list_cs);
+            s_list_at++;
+            ent = s_list[s_list_at % s_list_n];
+            LeaveCriticalSection(&s_list_cs);
+            map = find_map(e->map, mapname, sizeof mapname);
+        }
+    }
     var = find_type(e->type);
     if (!listed) { listed = 1; list_tables(); }
     if (var) {
@@ -414,13 +762,20 @@ static void do_setup(void)
         g_esp = sp;
     }
     if (map >= 0) { a[0] = 0xFFFFFFFFu; r2 = guest_call(sub_00194EE5, 0, (uint32_t)map, a, 1, 0x00195073u) & 0xFF; }
-    srv_log("playlist %d/%d: %s on %s (host %s, score %d, time %d min, %d option(s)): game type %s, map %s (id %d)\n",
-            s_list_at % s_list_n + 1, s_list_n, e->type, e->map, e->host,
+    EnterCriticalSection(&s_list_cs);
+    snprintf(s_cur_map, sizeof s_cur_map, "%s", map >= 0 && r2 ? mapname : "");
+    LeaveCriticalSection(&s_list_cs);
+    s_setup_t = GetTickCount();
+    srv_log("playlist %d/%d%s: %s on %s (host %s, score %d, time %d min, %d option(s)): game type %s, map %s (id %d)\n",
+            s_list_at % s_list_n + 1, s_list_n, s_shuffle ? " (shuffle)" : "", e->type, e->map, e->host,
             e->score >= 0 ? e->score : var ? (int)MEM32(var + 0x50) : -1,
             e->minutes >= 0 ? e->minutes : var ? (int)MEM32(var + 0x54) / 60 : -1, e->opt_n,
             !var ? "NOT FOUND" : r1 ? "set" : "refused", map < 0 ? "NOT FOUND" : r2 ? "set" : "refused", map);
-    set_host(e->host);
-    InterlockedExchange(&s_spectator, !_stricmp(e->host, "spectator"));
+    {
+        const char *host = s_bots >= 4 ? "bot" : e->host;   /* 4 bots: the server's own player is the 4th */
+        set_host(host);
+        InterlockedExchange(&s_spectator, !_stricmp(host, "spectator"));
+    }
 }
 
 /* Spectator host slot: the game's "may this player spawn now" (sub_00160780, retail 0x15DD40: counts the respawn
@@ -490,6 +845,29 @@ void h2_server_frame(void)
     if (s_trace_player) trace_player();
     if (s_want_setup && !s_setup_done && s_in_lobby) { do_setup(); InterlockedExchange(&s_setup_done, 1); }
     if (s_want_start && !s_start_done && s_in_lobby) { do_start(); InterlockedExchange(&s_start_done, 1); }
+    {   /* 10 s into a match: how many vehicles the map placed (object table 0x4ECBD0, type byte +3, 1 = vehicle) */
+        static DWORD in_match_t;
+        static int counted;
+        if (s_cur_screen == 231) {
+            DWORD now = GetTickCount();
+            if (!in_match_t) in_match_t = now;
+            if (!counted && now - in_match_t > 10000) {
+                uint32_t p = MEM32(0x4ECBD0), size, hw, data, i, obj;
+                int n = 0, o = 0;
+                char tags[256] = "";
+                counted = 1;
+                if (p && (size = MEM32(p + 0x24)) && (hw = MEM32(p + 0x38)) <= 0x4000 && (data = MEM32(p + 0x44)))
+                    for (i = 0; i < hw; i++)
+                        if (MEM16(data + i * size) && MEM8(data + i * size + 3) == 1) {
+                            n++;
+                            /* the tag (low 16 bits index the map file's tag names, header +0x2C0) */
+                            if ((obj = MEM32(data + i * size + 8)) != 0 && o < (int)sizeof tags - 8)
+                                o += snprintf(tags + o, sizeof tags - o, " %04X", MEM32(obj) & 0xFFFF);
+                        }
+                srv_log("match: %d vehicle(s) on the map%s%s\n", n, n ? ", tags" : "", tags);
+            }
+        } else { in_match_t = 0; counted = 0; }
+    }
     web_frame();
 }
 
@@ -500,6 +878,23 @@ static uint32_t lobby_players(void)
     if (MEM32(s + 0x741C) == 0) return 0;
     return MEM32(s + 0x1118);
 }
+/* players on this PC: the server's own and its bots (local players with a profile, 0x56B000) */
+static uint32_t local_players(void)
+{
+    uint32_t n = MEM32(0x56B000);
+    return n >= 1 && n <= 4 ? n : 1;
+}
+
+/* a request to the bots (h2_bot.c reads data\addbot.txt every 0.5 s, then deletes it) */
+int h2_bot_add_busy(void);
+void h2_bot_add_cancel(void);
+static void bot_cmd(const char *fmt, int n)
+{
+    char ap[MAX_PATH];
+    FILE *af;
+    snprintf(ap, sizeof ap, "%s\\%s\\addbot.txt", s_dir, h2_data_name());
+    if ((af = fopen(ap, "w")) != NULL) { fprintf(af, fmt, n); fputc('\n', af); fclose(af); }
+}
 
 /* ---- the menu walk and the lobby rules (own thread) ---- */
 static DWORD WINAPI srv_thread(void *arg)
@@ -507,14 +902,62 @@ static DWORD WINAPI srv_thread(void *arg)
     /* cur: the screen we believe is on top. The game only reports screens as they open, so after a B that closes
      * one, cur is set back to the screen under it by hand. prev: the one before cur. */
     LONG seen_seq = -1, cur = -1, prev = -1;
-    DWORD screen_since = GetTickCount(), last_press = 0, enough_since = 0, last_status = 0;
+    /* The timers start from now, not 0: the tick count is the time since the PC started, and past 24.8 days of
+     * uptime (LONG)(now - 0) is negative, so no press ever came due and the server sat on the intro and the title
+     * (Unraid server up 33 days, 2026-12-08). */
+    DWORD screen_since = GetTickCount(), last_press = screen_since, enough_since = 0, last_status = screen_since - 60001;
     int cursor = 0;            /* main menu: 0 Campaign, 1 Xbox Live, 2 Split Screen, 3 System Link, 4 Settings */
-    int matches = 0, ever_lobby = 0;
+    int matches = 0, ever_lobby = 0, on_boxes = 0;   /* on_boxes: on the four boxes (a bot's profile list may be over them) */
+    /* the server's own profile (names above). The profile list starts on the profile the game remembers for pad 0
+     * (data\Cache\preferences.dat); with none remembered (the frame moves the file aside when it remembers another one)
+     * it starts on Create New Profile, whose A opens the name keyboard (167): then B and, next time, Down (pick) before
+     * A takes the first saved profile, the server's (its folder 00005E7... comes first). The game remembers it from then
+     * on. The main menu logs who signed in (2026-12-07 hpvictus). */
+    int name_done = 0, pick = 0, ever_menu = 0;
     uint32_t last_players = 0;
+    /* bots make room for people (bot_limit): lobby_add while a bot joins from the lobby (its profile list is over it) */
+    int lobby_add = 0, add_had = 0, add_fails = 0, bal_people = -1;
+    DWORD lobby_add_t = 0, bal_t = screen_since, bal_since = 0;
+    /* a match with nobody from another PC in it is ended (empty_*, below the screen walk) */
+    DWORD empty_since = 0;
+    int empty_ended = 0, empty_back = 0;
     (void)arg;
+    {   /* no preferences.dat (the frame moved it aside, or a new install): the list starts on Create New Profile, so
+         * go straight to Down, A instead of finding out through the name keyboard */
+        char pf[MAX_PATH], nm[20];
+        snprintf(pf, sizeof pf, "%s\\%s\\Cache\\preferences.dat", s_dir, h2_data_name());
+        srv_name_get("name", nm, sizeof nm);
+        char was[20] = "";
+        uint8_t pd[0x4C];
+        FILE *f;
+        int i;
+        if ((f = fopen(pf, "rb")) != NULL) {
+            if (fread(pd, 1, sizeof pd, f) == sizeof pd) {
+                for (i = 0; i < 16 && i < 19; i++) { uint16_t c = (uint16_t)(pd[0x2C + i * 2] | pd[0x2D + i * 2] << 8); if (!c) break; was[i] = (char)c; }
+                was[i] = 0;
+            }
+            fclose(f);
+        }
+        if (nm[0] && !was[0]) {
+            /* no file, or the one the game makes at boot when there is none (no names in it): nothing remembered.
+             * A profile new here: its main menu starts on Campaign (cursor 0) */
+            pick = 1;
+            srv_log("names: no remembered profile: the profile list starts on Create New Profile, so Down, then A\n");
+        } else if (nm[0] && was[0] && strcmp(was, nm)) {
+            /* it remembers the server's profile by an old name (a rename): no profile has that name now, so the list
+             * starts on Create New Profile too (2026-12-07 hpvictus); the main menu still remembers System Link */
+            pick = 1; cursor = 3;
+            srv_log("names: the game remembers \"%s\", not \"%s\": the profile list starts on Create New Profile, so Down, then A\n", was, nm);
+        } else if (GetFileAttributesA(pf) != INVALID_FILE_ATTRIBUTES) {
+            /* a profile the game remembers has been here before: its main menu starts on the item it took last,
+             * System Link (3 Downs from there wrapped round to Xbox Live, 2026-12-07 hpvictus). A wrong guess is
+             * caught below by the screen that opens. */
+            cursor = 3;
+        }
+    }
     Sleep(3000);
-    srv_log("server on: %d playlist entries, min_players %d, start_delay %d s, countdown %d s, host %s\n",
-            s_list_n, s_min_players, s_start_delay, s_countdown, s_host_default);
+    srv_log("server on: %d playlist entries, min_players %d, start_delay %d s, countdown %d s, host %s, bots %d\n",
+            s_list_n, s_min_players, s_start_delay, s_countdown, s_host_default, s_bots);
     for (;;) {
         DWORD now = GetTickCount();
         LONG seq = g_h2_screen_seq;
@@ -523,6 +966,7 @@ static DWORD WINAPI srv_thread(void *arg)
             seen_seq = seq; screen_since = now;
             prev = cur; cur = id;
             srv_log("screen %ld (after %ld)\n", id, prev);
+            if (id == 6 || id == 13 || id == 14) on_boxes = 0;   /* off the four boxes */
             if (prev == 6 && id != 30) {
                 /* A on the wrong main menu item: which one it was tells where the cursor is */
                 cursor = id == 20 ? 1 : id == 19 ? 4 : 0;
@@ -533,11 +977,19 @@ static DWORD WINAPI srv_thread(void *arg)
                 srv_log("split screen lobby by mistake: backing out\n");
                 press(0, B_B, 1500); press(0, B_B, 4000);
                 cur = 6; prev = -1; cursor = 2; last_press = now + 9000; screen_since = now + 9000;
-            } else if (id == 14 && (prev == 13 || s_start_done || ever_lobby)) {
+            } else if (id == 14 && s_join && !lobby_add) {
+                /* join=1: in someone's lobby. The host sets the game up; this PC's own player is a bot with bots=4 */
+                if (!ever_lobby) {
+                    set_host(s_bots >= 4 ? "bot" : "off");
+                    srv_log("join: in the host's lobby (%u player(s)); my own player is %s\n", lobby_players(),
+                            s_bots >= 4 ? "a bot" : "idle");
+                }
+                ever_lobby = 1;
+            } else if (id == 14 && !lobby_add && !s_join && (prev == 13 || s_start_done || ever_lobby)) {
                 /* System Link's lobby (first time, or back from a match): set up the next entry */
                 if (s_start_done) {
                     if (s_after_at >= 0) { s_list_at = s_after_at; InterlockedExchange(&s_after_at, -1); }
-                    else s_list_at++;
+                    else s_list_at = next_usable(NULL);
                     matches++;
                 }
                 ever_lobby = 1;
@@ -569,14 +1021,38 @@ static DWORD WINAPI srv_thread(void *arg)
             }
         }
         web_moderate();
-        if ((LONG)(now - last_press) > 0 && (LONG)(now - screen_since) >= 0) {
+        if (lobby_add && (LONG)(now - lobby_add_t) > 3000 && !h2_bot_add_busy()) {
+            /* the bot's profile list closed: the screen id stays on it (10), so back to the lobby by hand. The walk
+             * stays off meanwhile: its A on the list (screen 10) reached the lobby and started a match (2026-12-08) */
+            int have = (int)local_players() - 1;
+            lobby_add = 0;
+            if (have > add_had) add_fails = 0;
+            else { add_fails++; srv_log("bots: the bot did not join (%d time(s); see " SRV_DIR_TXT "logs\\bot-*.log)\n", add_fails); }
+            bal_t = now + (have > add_had ? 1000 : 30000);
+            if (cur != 14) { cur = 14; prev = -1; screen_since = now; }
+        }
+        if (!lobby_add && (LONG)(now - last_press) > 0 && (LONG)(now - screen_since) >= 0) {
             DWORD on = now - screen_since;
             switch (cur) {
+            case 0:                                                                              /* boot: the intro */
+                if (on > 2000) { press(D_START, 0, 0); last_press = now + 2000; }
+                break;
             case 5: case 9:                                                                      /* title */
-                if (on > 3000) { press(D_START, 0, 0); last_press = now + 3000; }
+                if (on > 1500) { press(D_START, 0, 0); last_press = now + 3000; }
                 break;
             case 10:                                                                             /* remembered profile */
-                if (on > 2500) { press(0, B_A, 0); last_press = now + 4000; }
+                /* opened from the four boxes, it is a bot's profile list (the add-bot below): when it closes the
+                 * screen id stays 10, so carry on there; A here moved the game past the boxes (2026-12-07 hpvictus) */
+                if (on_boxes) goto four_boxes;
+                if (on > 1500) {
+                    if (pick > 0) {
+                        int k;
+                        for (k = 0; k < pick && k < 4; k++) press(D_DOWN, 0, (DWORD)k * 1200);
+                        press(0, B_A, (DWORD)k * 1200);
+                        last_press = now + (DWORD)k * 1200 + 4000;
+                        srv_log("names: profile list: %d down, then A\n", pick);
+                    } else { press(0, B_A, 0); last_press = now + 4000; }
+                }
                 break;
             case 20:                                                                             /* sign in to Live */
                 if (prev == 6) {
@@ -585,13 +1061,27 @@ static DWORD WINAPI srv_thread(void *arg)
                         press(0, B_B, 0);
                         cur = 6; prev = -1; screen_since = now + 3000; last_press = now + 3000;
                     }
-                } else if (on > 2500) { press(0, B_A, 0); last_press = now + 4000; }            /* Don't Sign In */
+                } else if (on > 1500) { press(0, B_A, 0); last_press = now + 4000; }            /* Don't Sign In */
                 break;
             case 6:                                                                              /* main menu */
-                if (on > 4000) {
-                    /* System Link is the 4th item. Presses 1.2 s apart: closer ones were dropped (2026-12-07). */
+                if (on > 2500 && !name_done) {
+                    char want[20], have[20], fold[MAX_PATH];
+                    srv_name_get("name", want, sizeof want);
+                    wide_to_ascii(0x51DB4Cu, 16, have, sizeof have);
+                    srv_udata(fold, sizeof fold);
+                    strncat(fold, "\\" SRV_PROFILE, sizeof fold - strlen(fold) - 1);
+                    name_done = 1; pick = 0;
+                    if (want[0] && _stricmp(have, want) && GetFileAttributesA(fold) != INVALID_FILE_ATTRIBUTES)
+                        srv_log("names: signed in as \"%s\", not the server's profile \"%s\": it plays as \"%s\" this time\n", have, want, have);
+                    else srv_log("names: signed in as \"%s\"\n", have);
+                }
+                if (on > (cursor == 3 ? 2500u : 4000u)) {
+                    /* System Link is the 4th item. Not sooner: at 2.5 s the moves were dropped, and the first time
+                     * after the skipped intro (screen 0 above) only the moves from 6.4 s on took (2026-12-07).
+                     * Presses 1.2 s apart: closer ones were dropped (2026-12-07). */
                     int k, n = 3 - cursor;
                     DWORD t = 0;
+                    ever_menu = 1;
                     for (k = 0; k < n && k < 4; k++, t += 1200) press(D_DOWN, 0, t);
                     for (k = 0; k < -n && k < 4; k++, t += 1200) press(D_UP, 0, t);
                     press(0, B_A, t + 800);
@@ -600,15 +1090,71 @@ static DWORD WINAPI srv_thread(void *arg)
                     last_press = now + t + 6000;
                 }
                 break;
-            case 30:                                                                             /* 4 boxes: continue */
-                if (on > 2500) { press(0, B_A, 0); last_press = now + 4000; }
+            case 30:                                                                             /* 4 boxes */
+            four_boxes:
+                on_boxes = 1;
+                if (on > 1500) {
+                    /* the bots first: each extra pad joins with a bot profile (h2_bot.c add-bot, through
+                     * data\addbot.txt), one at a time; then A continues */
+                    /* one add at a time: the bot tries up to 8 places in its profile list (about 70 s at worst),
+                     * so the next request waits until this one joined or ran out of time; 2 requests per bot */
+                    /* the next bot is asked for as soon as one joins (h2_bot.c queues it until the last one has
+                     * finished), and the walk goes on 4 s after the last one, once it has checked its profile */
+                    static int tries, asked_have = -1;
+                    static DWORD asked_t, all_t;
+                    int want = s_bots > 3 ? 3 : s_bots, have = (int)local_players() - 1;
+                    if (want > s_bot_limit - 1) want = s_bot_limit - 1;   /* the server's own player counts */
+                    if (asked_have >= 0 && have == asked_have && now - asked_t < 75000) { last_press = now + 1000; break; }
+                    if (MEM32(0x56B000) >= 1 && have < want && tries < want * 2) {
+                        char ap[MAX_PATH];
+                        FILE *af;
+                        snprintf(ap, sizeof ap, "%s\\%s\\addbot.txt", s_dir, h2_data_name());
+                        if ((af = fopen(ap, "w")) != NULL) { fprintf(af, "add %d\n", want); fclose(af); }
+                        tries++;
+                        asked_have = have; asked_t = now;
+                        srv_log("bots: adding bot %d of %d (player %d)\n", have + 1, want, have + 2);
+                        last_press = now + 1500;
+                        break;
+                    }
+                    if (want && asked_have >= 0) {
+                        if (!all_t) all_t = now + 4000;
+                        if ((LONG)(now - all_t) < 0) { last_press = now + 500; break; }
+                        /* a bot still trying places in its profile list: its Down/A presses would land in the
+                         * lobby after this A, and a pad's A there started a match with nobody joined (2026-12-08,
+                         * the Docker test: player 4 retried 10 s after the lobby opened). Wait for it, 90 s at most */
+                        if (h2_bot_add_busy()) {
+                            if ((LONG)(now - all_t) < 150000) { last_press = now + 500; break; }
+                            h2_bot_add_cancel();
+                            last_press = now + 1500;    /* let a press already held run out first */
+                            break;
+                        }
+                    }
+                    if (want && have < want) srv_log("bots: only %d of %d joined (see " SRV_DIR_TXT "logs\\bot-*.log)\n", have, want);
+                    press(0, B_A, 0); last_press = now + 4000;
+                    on_boxes = 0;
+                }
                 break;
             case 13:                                                                             /* Create New Game */
-                if (on > 3000) { press(0, B_A, 0); last_press = now + 5000; }
+                if (on > 2000) { 
+                    /* join=1: the first game listed under Create New Game instead */
+                    if (s_join) { press(D_DOWN, 0, 0); press(0, B_A, 1500); srv_log("join: Down, A (the first game listed)\n"); last_press = now + 15000; }
+                    else { press(0, B_A, 0); last_press = now + 5000; }
+                }
                 break;
             case 14:
                 break;
             default:
+                /* on the four boxes while a bot picks its profile: its list, the name keyboard (167) or a sign-out
+                 * question; the screen id stays on the last one opened. B here left the boxes (2026-12-07 hpvictus) */
+                if (on_boxes) goto four_boxes;
+                /* the name keyboard from the profile list at the start: A was on Create New Profile (names above) */
+                if (cur == 167 && !name_done && !ever_lobby && on > 2000) {
+                    if (pick < 4) pick++;
+                    press(0, B_B, 0); last_press = now + 4000;
+                    srv_log("names: Create New Profile was selected: back, then %d down\n", pick);
+                    cur = 10; prev = -1; screen_since = now + 3000;
+                    break;
+                }
                 /* before the first lobby, a screen the walk opened by mistake: back out after 20 s */
                 if (!ever_lobby && (on > 20000 || (prev == 6 && on > 2500))) {
                     press(0, B_B, 0); last_press = now + 5000;
@@ -617,21 +1163,86 @@ static DWORD WINAPI srv_thread(void *arg)
                 }
                 /* after a match: the carnage report (or any screen over the game): B takes the host back to
                  * the pregame lobby (2026-12-07 on Origin), which sets up the next playlist entry */
-                else if (ever_lobby && s_start_done && cur != 231 && on > 10000) {
+                else if (ever_lobby && (s_start_done || empty_back) && cur != 231 && on > 10000) {
                     press(0, B_B, 0); last_press = now + 6000;
                     srv_log("after the match: screen %ld, B to the lobby\n", cur);
+                }
+                /* join=1: the host takes everyone back to its lobby after a match (postgame 16 -> 14 in about 10 s);
+                 * a screen that stays (the host went away: a message box) is closed, which leads back to the game
+                 * list, and the walk joins again */
+                else if (s_join && ever_lobby && cur != 231 && on > (cur == 16 ? 60000u : 20000u)) {
+                    press(0, B_B, 0); last_press = now + 6000;
+                    srv_log("join: screen %ld for a while: B\n", cur);
                 }
                 break;
             }
         }
         if (cur == 14 && s_setup_done && !s_want_start) {
-            uint32_t pl = lobby_players(), others = pl ? pl - 1 : 0;
-            if (pl != last_players) { srv_log("lobby: %u player(s), %u joined\n", pl, others); last_players = pl; }
+            uint32_t pl = lobby_players(), mine = local_players(), others = pl > mine ? pl - mine : 0;   /* bots don't count */
+            if (pl != last_players) { srv_log("lobby: %u player(s), %u joined, %u on this PC\n", pl, others, mine); last_players = pl; }
             s_enough_at = enough_since ? (LONG)(enough_since + s_start_delay * 1000 - now) : -1;
             if ((int)others >= s_min_players) {
                 if (!enough_since) { enough_since = now; srv_log("enough players: starting in %d s\n", s_start_delay); }
                 else if ((LONG)(now - enough_since) >= s_start_delay * 1000) InterlockedExchange(&s_want_start, 1);
             } else if (enough_since) { enough_since = 0; srv_log("not enough players any more: waiting\n"); }
+        }
+        /* a player in the lobby without this map (no Map Pack, 2026-12-08: the user asked for maps players don't
+         * have to be skipped): the game won't start it for anyone, so on to the next entry everyone has. The maps a
+         * player lacks are remembered while they stay (h2_server_web.inc), so the playlist goes round them. */
+        if (ever_lobby && cur == 14 && !lobby_add && s_setup_done && !s_want_start && !s_start_done && map_check()) {
+            int all_missing = 0, nx = next_usable(&all_missing);
+            if (all_missing) srv_log("maps: no playlist map that everyone in the lobby has: staying on this one\n");
+            else {
+                s_list_at = nx;
+                InterlockedExchange(&s_setup_done, 0); InterlockedExchange(&s_want_setup, 1);
+                enough_since = 0;
+            }
+        }
+        if (ever_lobby && cur == 14 && !lobby_add && s_setup_done && !s_want_start && !s_start_done &&
+            (LONG)(now - bal_t) >= 0) {
+            /* bots make room for people: with N people in the lobby the bots (pads 2-4) fill it up to bot_limit
+             * players, the server's own player counted, and one seat always stays free for the next person (16 at
+             * most). One bot leaves at a time (B in the lobby); one joins back once the count of people has held
+             * for 8 s. Only between matches: no one joins a match under way. */
+            uint32_t pl = lobby_players(), mine = local_players();
+            int people = pl > mine ? (int)(pl - mine) : 0, have = (int)mine - 1;
+            int want = s_bots > 3 ? 3 : s_bots, fit = s_bot_limit - 1 - people, seat = 16 - 2 - people;
+            if (fit > seat) fit = seat;
+            if (want > fit) want = fit;
+            if (want < 0) want = 0;
+            if (people != bal_people) { bal_people = people; bal_since = now; add_fails = 0; }
+            if (pl && !h2_bot_add_busy()) {
+                if (have > want) {
+                    bot_cmd("leave", 0);
+                    srv_log("bots: %d %s in the lobby, bot limit %d: bot %d leaves to make room\n", people,
+                            people == 1 ? "person" : "people", s_bot_limit, have);
+                    bal_t = now + 2500;
+                } else if (have < want && now - bal_since > 8000 && add_fails < 3) {
+                    bot_cmd("lobbyadd %d", want);
+                    srv_log("bots: %d %s in the lobby, bot limit %d: room for %d bot(s), bot %d joins\n", people,
+                            people == 1 ? "person" : "people", s_bot_limit, want, have + 1);
+                    lobby_add = 1; lobby_add_t = now; add_had = have;
+                }
+            }
+        }
+        /* no bots-only matches (2026-12-08): a match with nobody from another PC in it (everyone left, or a press
+         * on the server's own PC started one with nobody joined: 01:57 on hpvictus) is ended after 30 s with the
+         * host's End Game, and the server goes back to the lobby to wait for people (min_players starts the next) */
+        /* testing only: H2_KEEP_EMPTY=1 in the environment lets bots play a match on their own */
+        if (cur == 231 && ever_lobby && !s_join && !(getenv("H2_KEEP_EMPTY") && atoi(getenv("H2_KEEP_EMPTY")) == 1)) {
+            if (lobby_players() > local_players()) empty_since = 0;
+            else if (!empty_since) {
+                empty_since = now;
+                if (!empty_ended) srv_log("match: nobody from another PC is in it: ending it in 30 s\n");
+            } else if (!empty_ended && (LONG)(now - empty_since) >= 30000) {
+                InterlockedExchange(&s_want_end, 1);
+                empty_ended = empty_back = 1;
+                srv_log("match: still nobody from another PC: ending it; the server waits in the lobby\n");
+            }
+        } else {
+            empty_since = 0;
+            empty_ended = 0;
+            if (cur == 14) empty_back = 0;
         }
         if ((LONG)(now - last_status) > 60000) {
             last_status = now;
@@ -647,18 +1258,20 @@ void h2_server_init(void)
     static int done;
     if (done || !h2_server_on()) return;
     done = 1;
-    InitializeCriticalSection(&s_log_cs);
+    log_init();
     InitializeCriticalSection(&s_list_cs);
     load_config();
+    if (h2_server_headless()) FreeConsole();   /* a console build: the frame's terminal goes away (h2_server_ui.inc) */
     s_prev_filter = g_usb_gamepad_report_filter;
     g_usb_gamepad_report_filter = srv_filter;
     CreateThread(NULL, 0, srv_thread, NULL, 0, NULL);
     web_start();
+    cmd_pipe_start();
 }
 
 /* ---- headless ([server] headless=1, the default with the server on) ----
  * The game process skips its draws (d3d11_backend.c asks h2_server_headless); the frame process (h2_frame.c) keeps
- * its window hidden and shows a console with data\logs\server.log as it grows. Closing the console closes the game. */
+ * its window hidden and puts an icon in the notification area (h2_server_ui.inc): Open UI, Console, Quit. */
 int h2_server_headless(void)
 {
     static int v = -1;
@@ -666,44 +1279,5 @@ int h2_server_headless(void)
     return v;
 }
 
-static HWND s_console_frame;
-static long s_console_at;
-static BOOL WINAPI console_ctrl(DWORD type)
-{
-    (void)type;
-    if (s_console_frame) PostMessageA(s_console_frame, WM_CLOSE, 0, 0);
-    return TRUE;
-}
-void h2_server_console_open(HWND frame)
-{
-    char p[MAX_PATH];
-    FILE *f;
-    s_console_frame = frame;
-    AllocConsole();
-    SetConsoleTitleA("Halo 2 Recomp - System Link server");
-    SetConsoleCtrlHandler(console_ctrl, TRUE);
-    {
-        static const char hello[] = "Halo 2 Recomp dedicated server. Settings and playlist: data\\server.ini. Close this window to stop.\r\n\r\n";
-        DWORD w;
-        WriteConsoleA(GetStdHandle(STD_OUTPUT_HANDLE), hello, (DWORD)(sizeof hello - 1), &w, NULL);
-    }
-    snprintf(p, sizeof p, "%s\\data\\logs\\server.log", s_dir);
-    if ((f = fopen(p, "rb")) != NULL) { fseek(f, 0, SEEK_END); s_console_at = ftell(f); fclose(f); }
-}
-void h2_server_console_tick(void)
-{
-    char p[MAX_PATH], buf[4096];
-    FILE *f;
-    size_t n;
-    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
-    DWORD w;
-    snprintf(p, sizeof p, "%s\\data\\logs\\server.log", s_dir);
-    if ((f = fopen(p, "rb")) == NULL) return;
-    fseek(f, 0, SEEK_END);
-    if (ftell(f) < s_console_at) s_console_at = 0;           /* a new log */
-    fseek(f, s_console_at, SEEK_SET);
-    while ((n = fread(buf, 1, sizeof buf, f)) > 0) { WriteConsoleA(out, buf, (DWORD)n, &w, NULL); s_console_at += (long)n; }
-    fclose(f);
-}
-
 #include "h2_server_web.inc"
+#include "h2_server_ui.inc"   /* the tray icon, the console window and its commands */

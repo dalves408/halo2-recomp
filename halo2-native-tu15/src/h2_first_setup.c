@@ -7,6 +7,13 @@
  * the default.xbe in a folder of the disc's files -- and runs the same import (halo2_import.exe --prepare, beside the
  * game), with a small progress window. The 79 files are checked against their pinned hashes, as in Setup. A wrong
  * file says why and asks again; Cancel closes the game.
+ *
+ * The dedicated server ([server] enabled=1 in data\server.ini, 2026-12-08) first looks for the disc images in its
+ * own folder: every *.iso / *.xiso there is tried until one is the Halo 2 disc (the others answer "not this disc",
+ * exit 3 or 4), and with no data\mappack.txt yet, until one is the Halo 2 Multiplayer Map Pack disc, whose maps
+ * halo2_mappack.exe installs (optional). With -cli (the server in a terminal) the progress and any problem go to
+ * the terminal, and no picker opens: with no Halo 2 disc image there, it says where to put one and stops. The
+ * Linux server does the same (linux-server/disc_setup.c).
  */
 #include <windows.h>
 #include <commdlg.h>
@@ -25,7 +32,22 @@ static WCHAR s_status[256] = L"Checking your disc";
 static WCHAR s_error[512];
 static CRITICAL_SECTION s_lock;
 
-typedef struct { WCHAR exe[MAX_PATH], source[MAX_PATH], dest[MAX_PATH]; DWORD code; } Job;
+static int s_cli;                       /* the server's -cli: progress and messages in its terminal */
+static LONG s_shown;                    /* the progress window is up (it waits for the first progress line) */
+
+/* mappack: halo2_mappack.exe <source> <dest> instead of halo2_import.exe --prepare <source> <dest> */
+typedef struct { WCHAR exe[MAX_PATH], source[MAX_PATH], dest[MAX_PATH]; DWORD code; int mappack; } Job;
+
+int h2_server_on(void);                 /* h2_server.c */
+int h2_server_cli(void);                /* h2_server_ui.inc */
+void h2_server_cli_print(const char *text);
+int h2_diag_tees(void);                 /* h2_diag.c */
+
+static void say(const char *text)       /* the log, and the server's terminal (-cli) when the log does not reach it */
+{
+    fprintf(stderr, "%s", text);
+    if (s_cli && !h2_diag_tees()) h2_server_cli_print(text);
+}
 
 static void set_status(const char *text)
 {
@@ -48,9 +70,13 @@ static DWORD WINAPI import_thread(LPVOID arg)
     size_t ln = 0;
     DWORD n;
 
+    int last = -1;
     j->code = 99;
     s_error[0] = 0;
-    swprintf_s(cmd, sizeof cmd / sizeof cmd[0], L"\"%s\" --prepare \"%s\" \"%s\"", j->exe, j->source, j->dest);
+    if (j->mappack)
+        swprintf_s(cmd, sizeof cmd / sizeof cmd[0], L"\"%s\" \"%s\" \"%s\"", j->exe, j->source, j->dest);
+    else
+        swprintf_s(cmd, sizeof cmd / sizeof cmd[0], L"\"%s\" --prepare \"%s\" \"%s\"", j->exe, j->source, j->dest);
     memset(&sa, 0, sizeof sa);
     sa.nLength = sizeof sa;
     sa.bInheritHandle = TRUE;
@@ -68,14 +94,29 @@ static DWORD WINAPI import_thread(LPVOID arg)
                 if (c != '\n') { if (ln < sizeof line - 1) line[ln++] = c; continue; }
                 line[ln] = 0;
                 ln = 0;
-                if (!strncmp(line, "progress ", 9)) {
+                double f = -1;
+                const char *text = "";
+                if (!strncmp(line, "progress ", 9)) {       /* halo2_import --prepare: "progress <0..1> <text>" */
                     char *end;
-                    double f = strtod(line + 9, &end);
-                    if (end != line + 9) {
-                        InterlockedExchange(&s_permille, (LONG)(f < 0 ? 0 : f > 1 ? 1000 : f * 1000.0));
-                        while (*end == ' ') end++;
-                        if (*end) set_status(end);
-                        PostMessageW(s_win, WM_APP, 0, 0);
+                    f = strtod(line + 9, &end);
+                    if (end == line + 9) f = -1;
+                    while (*end == ' ') end++;
+                    text = end;
+                } else if (!strncmp(line, "PROGRESS ", 9)) { /* halo2_mappack: "PROGRESS <done> <total>" */
+                    unsigned long long done = 0, total = 0;
+                    if (sscanf(line + 9, "%llu %llu", &done, &total) == 2 && total) f = (double)done / (double)total;
+                    text = "Installing the Map Pack's maps";
+                }
+                if (f >= 0) {
+                    int pct = (int)(f * 100.0 + 0.5);
+                    InterlockedExchange(&s_permille, (LONG)(f < 0 ? 0 : f > 1 ? 1000 : f * 1000.0));
+                    if (*text) set_status(text);
+                    if (s_win) PostMessageW(s_win, WM_APP, 0, 0);
+                    if (s_cli && (last < 0 || pct / 5 != last / 5)) {
+                        char t[600];
+                        snprintf(t, sizeof t, "[SETUP] %3d%% %s\n", pct, text);
+                        h2_server_cli_print(t);
+                        last = pct;
                     }
                 } else if (!strncmp(line, "ERROR ", 6)) {
                     EnterCriticalSection(&s_lock);
@@ -95,13 +136,19 @@ static DWORD WINAPI import_thread(LPVOID arg)
         if (wr) CloseHandle(wr);
         CloseHandle(rd);
     }
-    PostMessageW(s_win, WM_APP + 1, 0, 0);
+    if (s_win) PostMessageW(s_win, WM_APP + 1, 0, 0);
     return 0;
 }
+
+static const WCHAR *s_job_title = L"Setting up Halo 2 from your disc (once)";
 
 static LRESULT CALLBACK win_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_APP) {
+        if (!s_shown) {                 /* the first progress: the disc is the right one, the copy runs */
+            s_shown = 1;
+            ShowWindow(h, SW_SHOWNORMAL);
+        }
         InvalidateRect(h, NULL, FALSE);
         return 0;
     }
@@ -134,7 +181,7 @@ static LRESULT CALLBACK win_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         SetBkMode(mem, TRANSPARENT);
         SetTextColor(mem, RGB(230, 236, 245));
         SetRect(&t, 24, 20, rc.right - 24, 50);
-        DrawTextW(mem, L"Setting up Halo 2 from your disc (once)", -1, &t, DT_LEFT | DT_SINGLELINE);
+        DrawTextW(mem, s_job_title, -1, &t, DT_LEFT | DT_SINGLELINE);
         EnterCriticalSection(&s_lock);
         wcscpy_s(text, sizeof text / sizeof text[0], s_status);
         LeaveCriticalSection(&s_lock);
@@ -186,8 +233,9 @@ static DWORD run_with_window(Job *j)
         import_thread(j);
         return j->code;
     }
-    ShowWindow(s_win, SW_SHOWNORMAL);
-    UpdateWindow(s_win);
+    /* shown with the first progress line (win_proc): a disc image that is not this job's disc answers at once,
+     * with no window flashing up for it (the server tries every image in its folder) */
+    s_shown = 0;
     t = CreateThread(NULL, 0, import_thread, j, 0, NULL);
     if (!t) { DestroyWindow(s_win); return 99; }
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
@@ -236,50 +284,212 @@ static const WCHAR *code_text(DWORD code)
     }
 }
 
+/* the server's disc images: every *.iso and *.xiso in its folder, in name order */
+#define MAX_DISCS 16
+static int find_discs(const char *root, WCHAR out[][MAX_PATH])
+{
+    static const WCHAR *const pats[] = { L"*.iso", L"*.xiso" };
+    WCHAR dir[MAX_PATH], pat[MAX_PATH];
+    int n = 0, i, k;
+    MultiByteToWideChar(CP_ACP, 0, root, -1, dir, MAX_PATH);
+    for (k = 0; k < 2; k++) {
+        WIN32_FIND_DATAW fd;
+        HANDLE h;
+        swprintf_s(pat, MAX_PATH, L"%s\\%s", dir, pats[k]);
+        if ((h = FindFirstFileW(pat, &fd)) == INVALID_HANDLE_VALUE) continue;
+        do {
+            WCHAR full[MAX_PATH];
+            int dup = 0;
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || n >= MAX_DISCS) continue;
+            swprintf_s(full, MAX_PATH, L"%s\\%s", dir, fd.cFileName);
+            for (i = 0; i < n; i++) if (!_wcsicmp(out[i], full)) dup = 1;
+            if (!dup) wcscpy_s(out[n++], MAX_PATH, full);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    return n;
+}
+
+static void say_w(const char *fmt, const WCHAR *w)
+{
+    char a[MAX_PATH * 3], t[MAX_PATH * 3 + 256];
+    const WCHAR *b = wcsrchr(w, L'\\');
+    WideCharToMultiByte(CP_UTF8, 0, b ? b + 1 : w, -1, a, sizeof a, NULL, NULL);
+    snprintf(t, sizeof t, fmt, a);
+    say(t);
+}
+
+static DWORD run_job(Job *j)
+{
+    s_job_title = j->mappack ? L"Installing the Map Pack's maps from your disc (once)"
+                             : L"Setting up Halo 2 from your disc (once)";
+    if (s_cli) {                        /* the terminal shows the progress */
+        import_thread(j);
+        return j->code;
+    }
+    return run_with_window(j);
+}
+
 /* 1 when the game can start (its files were there, or are now), 0 when the player cancelled. */
+/* the Windows server in a game install (<install>\server, h2_layout.h): the Map Pack the player installed for
+ * the game (data\TDATA) is copied once into the server's own folder. A copy, not a link: the server signs its
+ * map packs for its own console (h2_content.c), which would change the player's files. */
+static int copy_tree(const char *from, const char *to)
+{
+    char pat[MAX_PATH], a[MAX_PATH], b[MAX_PATH];
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+    int n = 0;
+    CreateDirectoryA(to, NULL);
+    snprintf(pat, sizeof pat, "%s\\*", from);
+    if ((h = FindFirstFileA(pat, &fd)) == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
+        snprintf(a, sizeof a, "%s\\%s", from, fd.cFileName);
+        snprintf(b, sizeof b, "%s\\%s", to, fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) n += copy_tree(a, b);
+        else if (CopyFileA(a, b, TRUE)) n++;
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    return n;
+}
+static void server_mappack_from_game(const char *root)
+{
+    char from[MAX_PATH], to[MAX_PATH], mark[MAX_PATH];
+    int n;
+    if (strcmp(h2_data_name(), "server")) return;            /* only the Windows server has a folder of its own */
+    snprintf(mark, sizeof mark, "%s\\server\\mappack.txt", root);
+    snprintf(from, sizeof from, "%s\\data\\TDATA\\4d530064", root);
+    if (GetFileAttributesA(mark) != INVALID_FILE_ATTRIBUTES || GetFileAttributesA(from) == INVALID_FILE_ATTRIBUTES) return;
+    snprintf(to, sizeof to, "%s\\server\\TDATA", root);
+    CreateDirectoryA(to, NULL);
+    snprintf(to, sizeof to, "%s\\server\\TDATA\\4d530064", root);
+    if ((n = copy_tree(from, to)) > 0) {
+        FILE *f = fopen(mark, "w");
+        if (f) { fputs("copied from data\\TDATA (the game's Map Pack)\n", f); fclose(f); }
+        say("[SETUP] the Map Pack the game has: copied into the server's folder\n");
+    }
+}
+
 int h2_first_setup(void)
 {
-    char root[MAX_PATH], xbe[MAX_PATH];
+    char root[MAX_PATH], xbe[MAX_PATH], marker[MAX_PATH];
+    WCHAR discs[MAX_DISCS][MAX_PATH], wroot[MAX_PATH];
     Job j;
     WCHAR msg[1024];
+    int server, have, n = 0, i, used = -1;
 
     if (h2_dev_layout() || getenv("H2_FRAME_HWND"))
         return 1;
     halo2_install_root(root, sizeof root);
     snprintf(xbe, sizeof xbe, "%s\\%s\\default.xbe", root, h2_game_name());
-    if (GetFileAttributesA(xbe) != INVALID_FILE_ATTRIBUTES)
+    have = GetFileAttributesA(xbe) != INVALID_FILE_ATTRIBUTES;
+    server = h2_server_on();
+    if (have && !server)
         return 1;
+    s_cli = server && h2_server_cli();
     InitializeCriticalSection(&s_lock);
     memset(&j, 0, sizeof j);
-    MultiByteToWideChar(CP_ACP, 0, root, -1, j.dest, MAX_PATH);
-    swprintf_s(j.exe, MAX_PATH, L"%s\\halo2_import.exe", j.dest);
-    wcscat_s(j.dest, MAX_PATH, L"\\game_files");
-    if (GetFileAttributesW(j.exe) == INVALID_FILE_ATTRIBUTES) {
-        MessageBoxW(NULL, L"The game files are not set up, and halo2_import.exe is missing beside the game.\n\n"
-                          L"Unpack the whole release ZIP again, or install with Halo2-Recomp-Setup.",
-                    L"Halo 2", MB_ICONERROR);
-        return 0;
-    }
-    fprintf(stderr, "[SETUP] no game files yet: asking for the disc\n");
-    if (MessageBoxW(NULL, L"Halo 2 needs your own Halo 2 disc (USA, Europe), once.\n\n"
-                          L"Next, pick its disc image (.iso or .xiso), or default.xbe in a folder of the disc's "
-                          L"files. The game copies the 79 files it uses (about 4.7 GB) into game_files beside it "
-                          L"and checks each one. Title update 1.5 is made from the disc.",
-                    L"Halo 2", MB_OKCANCEL | MB_ICONINFORMATION) != IDOK)
-        return 0;
-    for (;;) {
-        DWORD code;
-        if (!pick_source(j.source, MAX_PATH))
+    MultiByteToWideChar(CP_ACP, 0, root, -1, wroot, MAX_PATH);
+    if (server)
+        n = find_discs(root, discs);
+
+    if (!have) {
+        swprintf_s(j.exe, MAX_PATH, L"%s\\halo2_import.exe", wroot);
+        swprintf_s(j.dest, MAX_PATH, L"%s\\game_files", wroot);
+        if (GetFileAttributesW(j.exe) == INVALID_FILE_ATTRIBUTES) {
+            if (s_cli) {
+                say("[SETUP] The game files are not set up, and halo2_import.exe is missing beside the server. "
+                    "Unpack the whole release ZIP again.\n");
+                return 0;
+            }
+            MessageBoxW(NULL, L"The game files are not set up, and halo2_import.exe is missing beside the game.\n\n"
+                              L"Unpack the whole release ZIP again, or install with Halo2-Recomp-Setup.",
+                        L"Halo 2", MB_ICONERROR);
             return 0;
-        code = run_with_window(&j);
-        if (code == 0) {
-            fprintf(stderr, "[SETUP] game files ready\n");
-            return 1;
         }
-        fprintf(stderr, "[SETUP] import failed with code %lu\n", (unsigned long)code);
-        swprintf_s(msg, sizeof msg / sizeof msg[0], L"%s\n\nPick the disc again?",
-                   s_error[0] ? s_error : code_text(code));
-        if (MessageBoxW(NULL, msg, L"Halo 2", MB_RETRYCANCEL | MB_ICONWARNING) != IDRETRY)
+        /* the server: a Halo 2 disc image in its folder, before asking */
+        for (i = 0; i < n && !have; i++) {
+            DWORD code;
+            say_w("[SETUP] no game files yet: trying %s\n", discs[i]);
+            wcscpy_s(j.source, MAX_PATH, discs[i]);
+            j.mappack = 0;
+            code = run_job(&j);
+            if (code == 0) {
+                say("[SETUP] game files ready (every file checked)\n");
+                have = 1;
+                used = i;
+            } else if (code == 3 || code == 4) {
+                say_w("[SETUP] %s is not the Halo 2 disc\n", discs[i]);
+            } else {
+                char e[600];
+                WideCharToMultiByte(CP_UTF8, 0, s_error[0] ? s_error : code_text(code), -1, e, sizeof e, NULL, NULL);
+                say_w("[SETUP] the game files could not be set up from %s:\n", discs[i]);
+                say("[SETUP] ");
+                say(e);
+                say("\n");
+                if (s_cli) return 0;
+                break;                  /* the tray server: the picker below says it again and asks */
+            }
+        }
+        if (!have && s_cli) {
+            char t[MAX_PATH + 400];
+            snprintf(t, sizeof t,
+                     "[SETUP] No game files yet, and no Halo 2 disc image in %s.\n"
+                     "[SETUP] Put your Halo 2 disc image (.iso or .xiso; Halo 2 USA/Europe) in that folder and start "
+                     "the server again. The Halo 2 Multiplayer Map Pack disc image can go beside it (optional).\n", root);
+            say(t);
             return 0;
+        }
+        if (!have) {
+            fprintf(stderr, "[SETUP] no game files yet: asking for the disc\n");
+            if (MessageBoxW(NULL, L"Halo 2 needs your own Halo 2 disc (USA, Europe), once.\n\n"
+                                  L"Next, pick its disc image (.iso or .xiso), or default.xbe in a folder of the disc's "
+                                  L"files. The game copies the 79 files it uses (about 4.7 GB) into game_files beside it "
+                                  L"and checks each one. Title update 1.5 is made from the disc.",
+                            L"Halo 2", MB_OKCANCEL | MB_ICONINFORMATION) != IDOK)
+                return 0;
+            for (;;) {
+                DWORD code;
+                if (!pick_source(j.source, MAX_PATH))
+                    return 0;
+                j.mappack = 0;
+                code = run_job(&j);
+                if (code == 0) {
+                    fprintf(stderr, "[SETUP] game files ready\n");
+                    break;
+                }
+                fprintf(stderr, "[SETUP] import failed with code %lu\n", (unsigned long)code);
+                swprintf_s(msg, sizeof msg / sizeof msg[0], L"%s\n\nPick the disc again?",
+                           s_error[0] ? s_error : code_text(code));
+                if (MessageBoxW(NULL, msg, L"Halo 2", MB_RETRYCANCEL | MB_ICONWARNING) != IDRETRY)
+                    return 0;
+            }
+        }
     }
+
+    /* the server: the Map Pack's maps from its disc image, once (data\mappack.txt is written when they are in) */
+    snprintf(marker, sizeof marker, "%s\\%s\\mappack.txt", root, h2_data_name());
+    if (server) server_mappack_from_game(root);
+    if (server && n && GetFileAttributesA(marker) == INVALID_FILE_ATTRIBUTES) {
+        swprintf_s(j.exe, MAX_PATH, L"%s\\halo2_mappack.exe", wroot);
+        swprintf_s(j.dest, MAX_PATH, L"%s\\%S", wroot, h2_data_name());
+        if (GetFileAttributesW(j.exe) != INVALID_FILE_ATTRIBUTES)
+            for (i = 0; i < n; i++) {
+                DWORD code;
+                if (i == used) continue;
+                wcscpy_s(j.source, MAX_PATH, discs[i]);
+                j.mappack = 1;
+                code = run_job(&j);
+                if (code == 0) {
+                    say_w("[SETUP] Map Pack maps installed from %s\n", discs[i]);
+                    break;
+                }
+                if (code == 3 || code == 4) continue;   /* not the Map Pack disc: quietly the next one */
+                say_w("[SETUP] the Map Pack maps could not be installed from %s (the server starts without them)\n",
+                      discs[i]);
+                break;
+            }
+    }
+    return 1;
 }

@@ -30,16 +30,26 @@
 
 extern ptrdiff_t xbox_GetMemoryOffset(void);
 
-#if defined(_WIN32)
+/* Windows (a VEH decodes the trapped access) and Linux x86-64 (the title's SIGSEGV handler, through
+ * xbox_PosixMmioFault): the Linux dedicated server, 2026-12-08. Other hosts get the stubs at the end. */
+#if defined(_WIN32) || (defined(__x86_64__) && defined(__linux__))
+#if !defined(_WIN32)
+#  define NVNET_POSIX 1
+#  include "../platform/mmio_decode_x86_64.h"
+#  include <unistd.h>
+#  define NVNET_TLS __thread
+#else
+#  define NVNET_TLS __declspec(thread)
+#endif
 
 typedef void (*recomp_func_t)(void);
 extern recomp_func_t recomp_lookup(uint32_t xbox_va);
 extern int  xbox_worker_stack_alloc(void);
 extern void xbox_worker_stack_free(int slot);
 extern uint32_t xbox_GetConnectedInterrupt(uint32_t vector);
-extern __declspec(thread) uint32_t g_eax, g_ecx, g_edx, g_esp;
-extern __declspec(thread) uint32_t g_ebx, g_esi, g_edi;
-extern __declspec(thread) uint32_t g_fs_base;
+extern NVNET_TLS uint32_t g_eax, g_ecx, g_edx, g_esp;
+extern NVNET_TLS uint32_t g_ebx, g_esi, g_edi;
+extern NVNET_TLS uint32_t g_fs_base;
 extern uint32_t xbox_AllocThreadTib(void);
 
 #define NIC_BASE    0xFEF00000u
@@ -243,7 +253,13 @@ void xbox_ConsoleMac(uint8_t mac[6])
         DWORD n = sizeof name;
         uint32_t h = 2166136261u;
         DWORD i;
+#ifdef NVNET_POSIX
+        if (gethostname(name, sizeof name) != 0) strcpy(name, "xbox");
+        name[sizeof name - 1] = 0;
+        n = (DWORD)strlen(name);
+#else
         if (!GetComputerNameA(name, &n)) { strcpy(name, "xbox"); n = 4; }
+#endif
         for (i = 0; i < n; i++) h = (h ^ (uint8_t)name[i]) * 16777619u;
         mac[0] = 0x00; mac[1] = 0x50; mac[2] = 0xF2;
         mac[3] = (uint8_t)(h >> 16); mac[4] = (uint8_t)(h >> 8); mac[5] = (uint8_t)h;
@@ -671,6 +687,16 @@ int xbox_NvnetHandleMmio(void *ctx, uint32_t va)
     int ok;
     if (!xbox_NvnetOwnsAddress(va))
         return 0;
+#ifdef NVNET_POSIX
+    /* from a signal handler (xbox_PosixMmioFault), as OHCI's: stdio deliberately, see apu_mmio_hook.c */
+    ok = mmio_emulate_x86_64((ucontext_t *)ctx, va - NIC_BASE, NULL, nic_read, nic_write);
+    if (!ok && s_undecoded++ < 20) {
+        const uint8_t *ip = (const uint8_t *)(uintptr_t)((ucontext_t *)ctx)->uc_mcontext.gregs[REG_RIP];
+        fprintf(stderr, "  [NVNET] undecoded access at +0x%03X: %02X %02X %02X %02X %02X %02X\n",
+                va - NIC_BASE, ip[0], ip[1], ip[2], ip[3], ip[4], ip[5]);
+    }
+    return ok;
+#else
     ok = mmio_emulate((PCONTEXT)ctx, va - NIC_BASE, NULL, nic_read, nic_write);
     if (!ok && s_undecoded++ < 20) {
         const uint8_t *ip = (const uint8_t *)((PCONTEXT)ctx)->Rip;
@@ -678,6 +704,7 @@ int xbox_NvnetHandleMmio(void *ctx, uint32_t va)
                 va - NIC_BASE, ip[0], ip[1], ip[2], ip[3], ip[4], ip[5]);
     }
     return ok;
+#endif
 }
 
 /* ---- interrupts -------------------------------------------------------- */

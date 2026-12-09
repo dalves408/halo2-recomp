@@ -29,6 +29,7 @@
 #include <sys/statvfs.h>
 #include <dirent.h>
 #include <fnmatch.h>
+#include <strings.h>
 #endif
 
 /* Get the ANSI path from OBJECT_ATTRIBUTES (platform-independent). */
@@ -516,6 +517,11 @@ static NTSTATUS nt_read_file(
 /* Every read is timed for the log's disk figures (rpz_disk_read): two clock
  * reads a call. The reads are synchronous on the calling game thread, so this
  * is how long the game waited on the drive. */
+/* Set by a title that watches some of its own files (Halo 2 co-op resync: its checkpoints): called after each
+ * successful read (op 0) or write (op 1), with the bytes moved and the offset they were at (NULL offset: the file's
+ * current position, the hook asks), and just before a close (op 2, no bytes). A read hook may change the bytes. */
+void (*xbox_file_io_hook)(HANDLE h, int op, void *buffer, uint32_t bytes, const LARGE_INTEGER *offset);
+
 NTSTATUS __stdcall xbox_NtReadFile(
     HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
     PXBOX_IO_STATUS_BLOCK IoStatusBlock, PVOID Buffer, ULONG Length,
@@ -529,6 +535,8 @@ NTSTATUS __stdcall xbox_NtReadFile(
     QueryPerformanceCounter(&t1);
     rpz_disk_read(IoStatusBlock && st == STATUS_SUCCESS ? IoStatusBlock->Information : 0,
                   (uint64_t)(t1.QuadPart - t0.QuadPart), FileHandle);
+    if (xbox_file_io_hook && st == STATUS_SUCCESS && IoStatusBlock)
+        xbox_file_io_hook(FileHandle, 0, Buffer, (uint32_t)IoStatusBlock->Information, ByteOffset);
     return st;
 }
 
@@ -628,6 +636,8 @@ NTSTATUS __stdcall xbox_NtWriteFile(
         NTSTATUS st = xbox_vdisk_io(FileHandle, 1, Buffer, Length, ByteOffset, &done);
         IoStatusBlock->Status = st;
         IoStatusBlock->Information = done;
+        if (st == STATUS_SUCCESS && xbox_file_io_hook)
+            xbox_file_io_hook(FileHandle, 1, Buffer, done, ByteOffset);
         if (st == STATUS_SUCCESS && Event) SetEvent(Event);
         return st;
     }
@@ -645,6 +655,8 @@ NTSTATUS __stdcall xbox_NtWriteFile(
     if (result) {
         IoStatusBlock->Status = STATUS_SUCCESS;
         IoStatusBlock->Information = bytes_written;
+        if (xbox_file_io_hook)
+            xbox_file_io_hook(FileHandle, 1, Buffer, (uint32_t)bytes_written, ByteOffset);
         if (Event) SetEvent(Event);
         return STATUS_SUCCESS;
     }
@@ -660,6 +672,8 @@ NTSTATUS __stdcall xbox_NtClose(HANDLE Handle)
 {
     XBOX_TRACE(XBOX_LOG_FILE, "NtClose(handle=%p)", Handle);
     if (Handle && Handle != INVALID_HANDLE_VALUE) {
+        if (xbox_file_io_hook)
+            xbox_file_io_hook(Handle, 2, NULL, 0, NULL);
         if (xbox_vdisk_close(Handle))
             return STATUS_SUCCESS;
         overwrite_settle(Handle);
@@ -1468,6 +1482,38 @@ static int posix_obj_path(PXBOX_OBJECT_ATTRIBUTES oa, char* host_path, size_t n)
     return xbox_translate_path(xbox_path, host_path, (DWORD)n) ? 1 : 0;
 }
 
+/* The in-memory disk (kernel_vdisk.c), as in the Win32 backend: a bare
+ * PartitionN device path, and the cache volume root <save>/Cache. */
+static int posix_vdisk_path_part(const char *host_path)
+{
+    size_t pl = strlen(XBOX_VDISK_PREFIX);
+    if (host_path && !strncmp(host_path, XBOX_VDISK_PREFIX, pl) &&
+        host_path[pl] >= '0' && host_path[pl] <= '5' && host_path[pl + 1] == 0)
+        return host_path[pl] - '0';
+    return -1;
+}
+
+static int posix_is_cache_volume_root(const char *host_path)
+{
+    const char *save = xbox_vdisk_save_dir();
+    size_t sl;
+    if (!host_path || !save || !save[0])
+        return 0;
+    sl = strlen(save);
+    return !strncmp(host_path, save, sl) && !strcmp(host_path + sl, "/Cache");
+}
+
+static NTSTATUS posix_vdisk_handle(HANDLE h, PHANDLE FileHandle, PXBOX_IO_STATUS_BLOCK IoStatusBlock)
+{
+    if (!h || h == INVALID_HANDLE_VALUE) {
+        if (IoStatusBlock) { IoStatusBlock->Status = STATUS_UNSUCCESSFUL; IoStatusBlock->Information = 0; }
+        return STATUS_UNSUCCESSFUL;
+    }
+    *FileHandle = h;
+    if (IoStatusBlock) { IoStatusBlock->Status = STATUS_SUCCESS; IoStatusBlock->Information = 1; }
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS __stdcall xbox_NtCreateFile(
     PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
     PXBOX_OBJECT_ATTRIBUTES ObjectAttributes, PXBOX_IO_STATUS_BLOCK IoStatusBlock,
@@ -1483,6 +1529,24 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     if (!posix_obj_path(ObjectAttributes, host_path, MAX_PATH)) {
         xbox_log(XBOX_LOG_ERROR, XBOX_LOG_FILE, "NtCreateFile: path translation failed");
         return STATUS_OBJECT_PATH_NOT_FOUND;
+    }
+
+    {
+        int part = posix_vdisk_path_part(host_path);
+        if (part >= 0) {
+            /* A directory open of the device that is not a free-space query
+             * wants a folder: the save dir, as on Win32. */
+            if ((CreateOptions & XBOX_FILE_DIRECTORY_FILE) &&
+                !(CreateOptions & XBOX_FILE_OPEN_FOR_FREE_SPACE_QUERY))
+                snprintf(host_path, sizeof host_path, "%s", xbox_vdisk_save_dir());
+            else
+                return posix_vdisk_handle(xbox_vdisk_open(part), FileHandle, IoStatusBlock);
+        } else if ((CreateOptions & XBOX_FILE_OPEN_FOR_FREE_SPACE_QUERY) &&
+                   posix_is_cache_volume_root(host_path) &&
+                   xbox_path_tree(get_xbox_path(ObjectAttributes)) == XBOX_TREE_DEVICE) {
+            /* The cache volume's geometry is the FATX header the title wrote. */
+            return posix_vdisk_handle(xbox_vdisk_open(5), FileHandle, IoStatusBlock);
+        }
     }
 
     int fd;
@@ -1573,6 +1637,15 @@ NTSTATUS __stdcall xbox_NtReadFile(
     if (!IoStatusBlock)
         return STATUS_INVALID_PARAMETER;
 
+    if (xbox_vdisk_part(FileHandle) >= 0) {
+        uint32_t done = 0;
+        NTSTATUS st = xbox_vdisk_io(FileHandle, 0, Buffer, Length, ByteOffset, &done);
+        IoStatusBlock->Status = st;
+        IoStatusBlock->Information = done;
+        if (st == STATUS_SUCCESS && Event) SetEvent(Event);
+        return st;
+    }
+
     int fd = w32_handle_fd(FileHandle);
     if (fd < 0) {
         IoStatusBlock->Status = STATUS_INVALID_HANDLE;
@@ -1610,6 +1683,15 @@ NTSTATUS __stdcall xbox_NtWriteFile(
     if (!IoStatusBlock)
         return STATUS_INVALID_PARAMETER;
 
+    if (xbox_vdisk_part(FileHandle) >= 0) {
+        uint32_t done = 0;
+        NTSTATUS st = xbox_vdisk_io(FileHandle, 1, Buffer, Length, ByteOffset, &done);
+        IoStatusBlock->Status = st;
+        IoStatusBlock->Information = done;
+        if (st == STATUS_SUCCESS && Event) SetEvent(Event);
+        return st;
+    }
+
     int fd = w32_handle_fd(FileHandle);
     if (fd < 0) {
         IoStatusBlock->Status = STATUS_INVALID_HANDLE;
@@ -1638,6 +1720,8 @@ NTSTATUS __stdcall xbox_NtClose(HANDLE Handle)
 {
     XBOX_TRACE(XBOX_LOG_FILE, "NtClose(handle=%p)", Handle);
     if (Handle && Handle != INVALID_HANDLE_VALUE) {
+        if (xbox_vdisk_close(Handle))
+            return STATUS_SUCCESS;
         overwrite_settle(w32_handle_fd(Handle));
         /* Before CloseHandle: once the object is freed its address can come
          * back as the next handle, which must not inherit this search. */
@@ -1666,6 +1750,51 @@ NTSTATUS __stdcall xbox_NtQueryInformationFile(
     (void)Length;
     if (!IoStatusBlock || !FileInformation)
         return STATUS_INVALID_PARAMETER;
+
+    {   /* An in-memory device: its fixed size, as on Win32. */
+        int part = xbox_vdisk_part(FileHandle);
+        if (part >= 0) {
+            uint64_t size = xbox_vdisk_size(part), pos = 0;
+            switch (FileInformationClass) {
+            case XboxFileBasicInformation: {
+                PXBOX_FILE_BASIC_INFORMATION info = (PXBOX_FILE_BASIC_INFORMATION)FileInformation;
+                memset(info, 0, sizeof *info);
+                info->FileAttributes = XBOX_FILE_ATTRIBUTE_NORMAL;
+                IoStatusBlock->Information = sizeof *info;
+                break;
+            }
+            case XboxFileStandardInformation: {
+                PXBOX_FILE_STANDARD_INFORMATION info = (PXBOX_FILE_STANDARD_INFORMATION)FileInformation;
+                memset(info, 0, sizeof *info);
+                info->AllocationSize.QuadPart = (LONGLONG)size;
+                info->EndOfFile.QuadPart = (LONGLONG)size;
+                info->NumberOfLinks = 1;
+                IoStatusBlock->Information = sizeof *info;
+                break;
+            }
+            case XboxFilePositionInformation: {
+                PXBOX_FILE_POSITION_INFORMATION info = (PXBOX_FILE_POSITION_INFORMATION)FileInformation;
+                xbox_vdisk_get_pos(FileHandle, &pos);
+                info->CurrentByteOffset.QuadPart = (LONGLONG)pos;
+                IoStatusBlock->Information = sizeof *info;
+                break;
+            }
+            case XboxFileNetworkOpenInformation: {
+                PXBOX_FILE_NETWORK_OPEN_INFORMATION info = (PXBOX_FILE_NETWORK_OPEN_INFORMATION)FileInformation;
+                memset(info, 0, sizeof *info);
+                info->EndOfFile.QuadPart = (LONGLONG)size;
+                info->AllocationSize.QuadPart = (LONGLONG)size;
+                info->FileAttributes = XBOX_FILE_ATTRIBUTE_NORMAL;
+                IoStatusBlock->Information = sizeof *info;
+                break;
+            }
+            default:
+                return STATUS_NOT_IMPLEMENTED;
+            }
+            IoStatusBlock->Status = STATUS_SUCCESS;
+            return STATUS_SUCCESS;
+        }
+    }
 
     int fd = w32_handle_fd(FileHandle);
     if (fd < 0)
@@ -1739,6 +1868,13 @@ NTSTATUS __stdcall xbox_NtSetInformationFile(
     (void)Length;
     if (!IoStatusBlock || !FileInformation)
         return STATUS_INVALID_PARAMETER;
+
+    if (xbox_vdisk_part(FileHandle) >= 0) {
+        if (FileInformationClass == XboxFilePositionInformation)
+            xbox_vdisk_set_pos(FileHandle, (uint64_t)((PXBOX_FILE_POSITION_INFORMATION)FileInformation)->CurrentByteOffset.QuadPart);
+        IoStatusBlock->Status = STATUS_SUCCESS;
+        return STATUS_SUCCESS;
+    }
 
     int fd = w32_handle_fd(FileHandle);
     if (fd < 0)
@@ -1910,7 +2046,31 @@ NTSTATUS __stdcall xbox_NtQueryVolumeInformationFile(
              * XBOX_SECTORS_PER_CLUSTER above. */
             info->BytesPerSector = XBOX_BYTES_PER_SECTOR;
             info->SectorsPerAllocationUnit = XBOX_SECTORS_PER_CLUSTER;
-            if (fd >= 0 && fstatvfs(fd, &vfs) == 0) {
+            if (xbox_vdisk_part(FileHandle) >= 0) {
+                /* An in-memory device: the cluster size its FATX header
+                 * gives, the space that of the save dir (Win32 does the
+                 * same with the host drive). */
+                uint8_t hdr[12];
+                LARGE_INTEGER off;
+                uint32_t got = 0;
+                off.QuadPart = 0;
+                if (xbox_vdisk_io(FileHandle, 0, hdr, 12, &off, &got) == 0 && got == 12 &&
+                    !memcmp(hdr, "FATX", 4)) {
+                    uint32_t sec = (uint32_t)hdr[8] | ((uint32_t)hdr[9] << 8) |
+                                   ((uint32_t)hdr[10] << 16) | ((uint32_t)hdr[11] << 24);
+                    if (sec >= 1 && sec <= 256 && !(sec & (sec - 1)))
+                        info->SectorsPerAllocationUnit = sec;
+                }
+                fd = -1;
+                if (statvfs(xbox_vdisk_save_dir(), &vfs) == 0) {
+                    ULONGLONG cs = (ULONGLONG)info->BytesPerSector * info->SectorsPerAllocationUnit;
+                    info->TotalAllocationUnits.QuadPart = (ULONGLONG)vfs.f_blocks * vfs.f_frsize / cs;
+                    info->AvailableAllocationUnits.QuadPart = (ULONGLONG)vfs.f_bavail * vfs.f_frsize / cs;
+                } else {
+                    info->TotalAllocationUnits.QuadPart = 1048576;
+                    info->AvailableAllocationUnits.QuadPart = 524288;
+                }
+            } else if (fd >= 0 && fstatvfs(fd, &vfs) == 0) {
                 ULONGLONG cs = (ULONGLONG)info->BytesPerSector * info->SectorsPerAllocationUnit;
                 ULONGLONG total = (ULONGLONG)vfs.f_blocks * vfs.f_frsize;
                 ULONGLONG avail = (ULONGLONG)vfs.f_bavail * vfs.f_frsize;
@@ -1933,7 +2093,7 @@ NTSTATUS __stdcall xbox_NtQueryVolumeInformationFile(
 
 NTSTATUS __stdcall xbox_NtFlushBuffersFile(HANDLE FileHandle, PXBOX_IO_STATUS_BLOCK IoStatusBlock)
 {
-    int fd = w32_handle_fd(FileHandle);
+    int fd = xbox_vdisk_part(FileHandle) >= 0 ? -1 : w32_handle_fd(FileHandle);
     if (fd >= 0) fsync(fd);
     if (IoStatusBlock) {
         IoStatusBlock->Status = STATUS_SUCCESS;
@@ -1953,6 +2113,17 @@ NTSTATUS __stdcall xbox_NtQueryFullAttributesFile(
         return STATUS_INVALID_PARAMETER;
     if (!posix_obj_path(ObjectAttributes, host_path, MAX_PATH))
         return STATUS_OBJECT_PATH_NOT_FOUND;
+    {
+        int part = posix_vdisk_path_part(host_path);
+        if (part >= 0) {
+            uint64_t size = xbox_vdisk_size(part);
+            memset(FileInformation, 0, sizeof *FileInformation);
+            FileInformation->EndOfFile.QuadPart = (LONGLONG)size;
+            FileInformation->AllocationSize.QuadPart = (LONGLONG)size;
+            FileInformation->FileAttributes = XBOX_FILE_ATTRIBUTE_NORMAL;
+            return STATUS_SUCCESS;
+        }
+    }
     if (stat(host_path, &st) != 0)
         return STATUS_OBJECT_NAME_NOT_FOUND;
 
@@ -1970,9 +2141,20 @@ NTSTATUS __stdcall xbox_NtQueryFullAttributesFile(
 #define MAX_DIR_CONTEXTS 64
 typedef struct {
     HANDLE handle;
-    DIR*   dir;
+    struct dirent **dir;   /* the whole listing, sorted like NTFS (case-insensitive by name); NULL = not started */
+    int    n, pos;
     char   pattern[64];
 } DIR_CONTEXT;
+
+/* Windows lists a folder in name order and the game shows its profiles in the order it reads them; Linux readdir
+ * order is arbitrary, so the dedicated server's menu walk (first profile = the server's own) picked a bot's
+ * profile (2026-12-08). Read the folder whole and sort it. */
+static int dir_ctx_cmp(const struct dirent **x, const struct dirent **y) { return strcasecmp((*x)->d_name, (*y)->d_name); }
+static void dir_ctx_free(DIR_CONTEXT *c)
+{
+    if (c->dir) { for (int i = 0; i < c->n; i++) free(c->dir[i]); free(c->dir); }
+    c->dir = NULL; c->n = c->pos = 0;
+}
 
 static DIR_CONTEXT s_dir_contexts[MAX_DIR_CONTEXTS];
 static CRITICAL_SECTION s_dir_cs;
@@ -1989,9 +2171,7 @@ void xbox_dir_context_drop(HANDLE FileHandle)
     EnterCriticalSection(&s_dir_cs);
     for (int i = 0; i < MAX_DIR_CONTEXTS; i++) {
         if (s_dir_contexts[i].handle == FileHandle) {
-            if (s_dir_contexts[i].dir)
-                closedir(s_dir_contexts[i].dir);
-            s_dir_contexts[i].dir = NULL;
+            dir_ctx_free(&s_dir_contexts[i]);
             s_dir_contexts[i].handle = NULL;
         }
     }
@@ -2029,10 +2209,11 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
     }
 
     if (RestartScan || ctx->dir == NULL) {
-        if (ctx->dir) { closedir(ctx->dir); ctx->dir = NULL; }
+        dir_ctx_free(ctx);
         const char* dpath = w32_handle_path(FileHandle);
         if (!dpath) { LeaveCriticalSection(&s_dir_cs); return STATUS_UNSUCCESSFUL; }
-        ctx->dir = opendir(dpath);
+        ctx->n = scandir(dpath, &ctx->dir, NULL, dir_ctx_cmp);
+        if (ctx->n < 0) { ctx->dir = NULL; ctx->n = 0; }
         if (!ctx->dir) {
             LeaveCriticalSection(&s_dir_cs);
             IoStatusBlock->Status = STATUS_NO_MORE_FILES;
@@ -2053,10 +2234,9 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
     const char* dpath = w32_handle_path(FileHandle);
     struct stat st;
     for (;;) {
-        de = readdir(ctx->dir);
+        de = ctx->pos < ctx->n ? ctx->dir[ctx->pos++] : NULL;
         if (!de) {
-            closedir(ctx->dir);
-            ctx->dir = NULL;
+            dir_ctx_free(ctx);
             ctx->handle = NULL;
             LeaveCriticalSection(&s_dir_cs);
             IoStatusBlock->Status = STATUS_NO_MORE_FILES;

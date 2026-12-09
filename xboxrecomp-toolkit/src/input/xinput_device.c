@@ -278,8 +278,14 @@ int xbox_InputAnyOpen(void)
     return any;
 }
 
+/* Set by the title before input starts (a dedicated server): no host controller is opened, read or rumbled.
+ * The title's own pad scripts (usb_gamepad.c) still drive the ports. */
+int xbox_input_off;
+
 void xbox_InputInit(void)
 {
+    if (xbox_input_off)
+        return;
     /* Keep the default SIGINT/SIGTERM: SDL would turn them into an SDL_QUIT
      * that nothing reads without a window, and Ctrl-C would stop working. */
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
@@ -292,7 +298,7 @@ void xbox_InputInit(void)
 
 DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
 {
-    if (dwPort >= XBOX_MAX_CONTROLLERS || !pState)
+    if (dwPort >= XBOX_MAX_CONTROLLERS || !pState || xbox_input_off)
         return ERROR_DEVICE_NOT_CONNECTED;
 
     update_controllers();
@@ -357,6 +363,8 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
 {
     if (dwPort >= XBOX_MAX_CONTROLLERS || !pVibration)
         return ERROR_DEVICE_NOT_CONNECTED;
+    if (xbox_input_off)
+        return ERROR_SUCCESS;
 
     update_controllers();
     SDL_LockJoysticks();
@@ -378,7 +386,7 @@ BOOL xbox_InputIsConnected(DWORD dwPort)
 {
     BOOL connected;
 
-    if (dwPort >= XBOX_MAX_CONTROLLERS)
+    if (dwPort >= XBOX_MAX_CONTROLLERS || xbox_input_off)
         return FALSE;
     update_controllers();
     SDL_LockJoysticks();
@@ -390,7 +398,7 @@ BOOL xbox_InputIsConnected(DWORD dwPort)
 DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILITIES *pCaps)
 {
     (void)dwFlags;
-    if (dwPort >= XBOX_MAX_CONTROLLERS || !pCaps)
+    if (dwPort >= XBOX_MAX_CONTROLLERS || !pCaps || xbox_input_off)
         return ERROR_DEVICE_NOT_CONNECTED;
 
     update_controllers();

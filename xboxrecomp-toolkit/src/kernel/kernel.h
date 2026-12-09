@@ -556,13 +556,20 @@ void xbox_path_set_in_memory_partitions(int enable);
  * the in-memory disk (kernel_vdisk.c). */
 void xbox_build_partition_table(unsigned char sector[512]);
 
-#ifdef _WIN32
 /* In-memory raw disk devices. kernel_path maps bare PartitionN to this
  * prefix when in-memory partitions are on; kernel_file and the disk IOCTL
- * hook then call into kernel_vdisk.c. Inert until xbox_vdisk_init. */
+ * hook then call into kernel_vdisk.c. Inert until xbox_vdisk_init. The save
+ * dir is a host path: wide on Win32, bytes on POSIX (no real file has the
+ * POSIX prefix: /proc has no such entry). */
+#ifdef _WIN32
 #define XBOX_VDISK_PREFIX L"\\\\?\\XboxVirtualDisk\\Partition"
 void     xbox_vdisk_init(const wchar_t *save_dir);
 const wchar_t *xbox_vdisk_save_dir(void);
+#else
+#define XBOX_VDISK_PREFIX "/proc/xbox-virtual-disk/Partition"
+void     xbox_vdisk_init(const char *save_dir);
+const char *xbox_vdisk_save_dir(void);
+#endif
 HANDLE   xbox_vdisk_open(int part);
 int      xbox_vdisk_part(HANDLE h);
 int      xbox_vdisk_close(HANDLE h);
@@ -571,7 +578,6 @@ NTSTATUS xbox_vdisk_io(HANDLE h, int write, void *buf, uint32_t len,
                        const LARGE_INTEGER *off, uint32_t *done);
 int      xbox_vdisk_get_pos(HANDLE h, uint64_t *pos);
 int      xbox_vdisk_set_pos(HANDLE h, uint64_t pos);
-#endif
 
 
 /*

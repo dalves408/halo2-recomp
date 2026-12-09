@@ -143,7 +143,8 @@ static int s_user_in_game[2];
 /* The root a to_save 2 rule maps under. By the whole name: TitleCache
  * starts with the same letter as TDATA and must not follow its saves. */
 #define USER_RULE_DIR(r)                                                    \
-    ((strcmp((r)->sub_posix, "/UDATA") == 0 && s_user_in_game[0]) ||        \
+    (strcmp((r)->sub_posix, "/UDATA") == 0 && s_udata_dir[0] ? s_udata_dir : \
+     (strcmp((r)->sub_posix, "/UDATA") == 0 && s_user_in_game[0]) ||        \
      (strcmp((r)->sub_posix, "/TDATA") == 0 && s_user_in_game[1])           \
          ? s_game_dir : s_user_dir)
 
@@ -456,6 +457,26 @@ static int is_utility_cache_map_name(const char *name)
 static WCHAR s_game_dir[MAX_PATH];
 static WCHAR s_save_dir[MAX_PATH];
 static WCHAR s_user_dir[MAX_PATH];   /* UDATA/TDATA/TitleCache root: s_save_dir or RECOMP_SAVE_DIR */
+static WCHAR s_udata_dir[MAX_PATH];  /* UDATA alone, when set (xbox_path_set_udata_dir) */
+
+/* The profiles and saves (UDATA) under dir instead of the save dir; TDATA (downloaded content) and the rest stay.
+ * A title's dedicated server keeps its own profiles there, so the normal game never lists them. Before
+ * xbox_path_init. */
+void xbox_path_set_udata_dir(const char *dir)
+{
+    WCHAR *p;
+    size_t len;
+    s_udata_dir[0] = 0;
+    if (!dir || !dir[0] || !MultiByteToWideChar(CP_UTF8, 0, dir, -1, s_udata_dir, MAX_PATH - 96)) {
+        s_udata_dir[0] = 0;
+        return;
+    }
+    for (p = s_udata_dir; *p; p++) if (*p == L'/') *p = L'\\';
+    len = wcslen(s_udata_dir);
+    if (len > 3 && s_udata_dir[len - 1] == L'\\') s_udata_dir[len - 1] = 0;
+    SHCreateDirectoryExW(NULL, s_udata_dir, NULL);
+    xbox_log(XBOX_LOG_INFO, XBOX_LOG_PATH, "profiles and saves (UDATA) in %S", s_udata_dir);
+}
 
 /* Nonzero when a host path lies in the shared cache folder (<save>\Cache, behind
  * the utility drives Z: and the Partition3-5 devices; kernel_vdisk.c). Only the
@@ -996,6 +1017,7 @@ translate:
 static char s_game_dir[MAX_PATH];
 static char s_save_dir[MAX_PATH];
 static char s_user_dir[MAX_PATH];   /* UDATA/TDATA/TitleCache root: s_save_dir or RECOMP_SAVE_DIR */
+static char s_udata_dir[MAX_PATH];  /* UDATA alone, when set (xbox_path_set_udata_dir) */
 static BOOL s_initialized = FALSE;
 static char s_ephemeral_map_dir[MAX_PATH];
 static int  s_ephemeral_map_atexit;
@@ -1011,6 +1033,23 @@ static void strip_trailing_slash(char* s)
 }
 
 /* Recursively create a directory and all missing parents. */
+static void mkdir_p(const char* path);
+
+/* See the Windows one: UDATA alone under dir. Backslashes are taken as separators. Before xbox_path_init. */
+void xbox_path_set_udata_dir(const char *dir)
+{
+    size_t len;
+    s_udata_dir[0] = 0;
+    if (!dir || !dir[0] || strlen(dir) >= sizeof(s_udata_dir) - 96)
+        return;
+    snprintf(s_udata_dir, sizeof(s_udata_dir), "%s", dir);
+    for (char *p = s_udata_dir; *p; p++) if (*p == '\\') *p = '/';
+    len = strlen(s_udata_dir);
+    if (len > 1 && s_udata_dir[len - 1] == '/') s_udata_dir[len - 1] = 0;
+    mkdir_p(s_udata_dir);
+    xbox_log(XBOX_LOG_INFO, XBOX_LOG_PATH, "profiles and saves (UDATA) in %s", s_udata_dir);
+}
+
 static void mkdir_p(const char* path)
 {
     char tmp[MAX_PATH];
@@ -1250,7 +1289,15 @@ void xbox_path_init(const char* game_dir, const char* save_dir)
             mkdir_p(path);
         }
 
-        if (s_volatile_partitions && xbox_prepare_volatile_part_dir()) {
+        if (s_in_memory_partitions) {
+            /* As on Win32: the devices in memory, the config sectors and
+             * cache records in small files in the save dir. The raw images
+             * had no FATX on the cache partitions, so Halo 2 formatted them
+             * and rebooted through HalReturnToFirmware on every start. */
+            xbox_vdisk_init(s_save_dir);
+            xbox_log(XBOX_LOG_INFO, XBOX_LOG_PATH,
+                     "partition devices: in-memory (DiskConfig.bin in the save dir; no PartitionN.img)");
+        } else if (s_volatile_partitions && xbox_prepare_volatile_part_dir()) {
             xbox_create_partition_images(s_part_img_dir);
             xbox_log(XBOX_LOG_INFO, XBOX_LOG_PATH,
                      "partition devices: session-temporary at %s (not written to the save dir)",
@@ -1319,7 +1366,19 @@ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, D
 
     {
         int digit = xbox_partition_device_digit(xbox_path);
-        if (digit) {
+        size_t plen = strlen(xbox_path);
+        /* In-memory devices: only the bare device name (see the Win32
+         * xbox_partition_device_path); PartitionN\ is the volume root and
+         * follows the path rules. */
+        if (digit && s_in_memory_partitions &&
+            !(plen && (xbox_path[plen - 1] == '\\' || xbox_path[plen - 1] == '/')))
+        {
+            snprintf(host_path_buf, buf_size, XBOX_VDISK_PREFIX "%c", digit);
+            fprintf(stderr, "  [PATH] %s -> in-memory device\n", xbox_path);
+            fflush(stderr);
+            return TRUE;
+        }
+        if (digit && !s_in_memory_partitions) {
             snprintf(host_path_buf, buf_size, "%s/Partition%c.img",
                      xbox_partition_image_dir(), digit);
             fprintf(stderr, "  [PATH] %s -> partition image\n", xbox_path);

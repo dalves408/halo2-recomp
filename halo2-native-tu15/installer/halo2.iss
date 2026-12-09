@@ -78,6 +78,15 @@ Source: "..\third_party\SDL3-3.4.20\LICENSE.txt"; DestDir: "{app}"; DestName: "S
 Source: "..\keymap.ini"; DestDir: "{app}"; Flags: ignoreversion
 ; the shader starter list, recorded in play: built in the background at the first start (shipped, never committed)
 Source: "shader_keys.bin"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+; the bots' starter memory (what they learned on our PCs): each map's file is copied to data\bot_memory the first
+; time a PC has none for that map (src/h2_bot.c mem_seed), so a player's own learning is never replaced
+Source: "bot_starter\*.txt"; DestDir: "{app}\bot_starter"; Flags: ignoreversion skipifsourcedoesntexist
+; the System Link dedicated server: the same game exe with -server (the Halo 2 Recomp Server shortcut), or
+; h2server.exe in a terminal. It keeps everything of its own in {app}\server (settings, profiles, bots, logs),
+; never in the player's data folder; its web page and the profile its first start copies ship there too.
+Source: "{#BuildDir}\h2server.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\src\webui\index.html"; DestDir: "{app}\server\webui"; Flags: ignoreversion
+Source: "..\linux-server\docker\profile-template\profile"; DestDir: "{app}\server\profile-template"; Flags: ignoreversion
 ; the import tool only runs during setup; it is not installed
 Source: "{#BuildDir}\halo2_import.exe"; DestDir: "{tmp}"; Flags: ignoreversion deleteafterinstall
 ; title update 1.5, made from the disc (scripts/convert_tu_patches.py); beside the importer
@@ -99,6 +108,7 @@ Name: "{app}\data"
 [Icons]
 Name: "{autoprograms}\Halo 2 Recomp"; Filename: "{app}\halo2_recomp.exe"; WorkingDir: "{app}"
 Name: "{autoprograms}\Halo 2 Recomp Settings"; Filename: "{app}\config.exe"; WorkingDir: "{app}"
+Name: "{autoprograms}\Halo 2 Recomp Server"; Filename: "{app}\halo2_recomp.exe"; Parameters: "-server"; WorkingDir: "{app}"; Comment: "System Link dedicated server (tray icon); its own data is in the server folder"
 Name: "{autodesktop}\Halo 2 Recomp"; Filename: "{app}\halo2_recomp.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Tasks]

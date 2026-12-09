@@ -28,13 +28,34 @@
  *
  * Existing PartitionN.img files are migrated once: the config sectors are
  * copied out of Partition0.img and the images are deleted.
+ *
+ * Win32 and POSIX share this file: only the host-file helpers below (paths,
+ * read, write, delete, folder clear) differ. On POSIX the paths are bytes
+ * with '/' and the device handle is the compat layer's event object.
  */
-#if defined(_WIN32)
-
 #include "kernel.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+typedef WCHAR vd_ch;
+#define VDS(s)   L##s
+#define VD_SEP   L"\\"
+#define vd_fmt(buf, ...) swprintf_s(buf, MAX_PATH, __VA_ARGS__)
+#define vd_cpy(dst, src) wcscpy_s(dst, MAX_PATH, src)
+#else
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+typedef char vd_ch;
+#define VDS(s)   s
+#define VD_SEP   "/"
+#define vd_fmt(buf, ...) snprintf(buf, MAX_PATH, __VA_ARGS__)
+#define vd_cpy(dst, src) snprintf(dst, MAX_PATH, "%s", src)
+#endif
 
 #define VD_PAGE        4096u
 #define VD_CHUNK_PAGES 1024u
@@ -71,10 +92,10 @@ static VDISK            s_disk[6];
 static VD_HANDLE        s_handles[VD_MAX_HANDLES];
 static CRITICAL_SECTION s_cs;
 static volatile LONG    s_ready;
-static WCHAR            s_cfg_path[MAX_PATH];
-static WCHAR            s_save_dir[MAX_PATH];
+static vd_ch            s_cfg_path[MAX_PATH];
+static vd_ch            s_save_dir[MAX_PATH];
 
-const wchar_t *xbox_vdisk_save_dir(void) { return s_save_dir; }
+const vd_ch *xbox_vdisk_save_dir(void) { return s_save_dir; }
 static uint8_t          s_cfg_saved[VD_CFG_SIZE];
 
 static void vd_lock(void)
@@ -140,27 +161,13 @@ static void vd_copy_out(int part, uint64_t off, uint8_t *dst, uint32_t n)
     }
 }
 
-/* The config area back to its file, when it changed. */
-static void vd_save_config(void)
-{
-    uint8_t now[VD_CFG_SIZE];
-    HANDLE f;
-    DWORD w = 0;
-    if (!s_cfg_path[0]) return;
-    vd_copy_out(0, VD_CFG_OFFSET, now, VD_CFG_SIZE);
-    if (!memcmp(now, s_cfg_saved, VD_CFG_SIZE)) return;
-    f = CreateFileW(s_cfg_path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (f == INVALID_HANDLE_VALUE) {
-        fprintf(stderr, "  [DISK] could not save the drive's config sectors (err=%lu)\n", GetLastError());
-        return;
-    }
-    if (WriteFile(f, now, VD_CFG_SIZE, &w, NULL) && w == VD_CFG_SIZE)
-        memcpy(s_cfg_saved, now, VD_CFG_SIZE);
-    CloseHandle(f);
-}
+/* ---- host files: the only part that differs between Win32 and POSIX ---- */
 
-static int vd_read_file(const WCHAR *path, uint64_t off, uint8_t *buf, uint32_t n)
+/* Bytes read from `path` at `off` (the rest of buf zeroed), -1 if it cannot
+ * be opened. */
+static int vd_read_file(const vd_ch *path, uint64_t off, uint8_t *buf, uint32_t n)
 {
+#ifdef _WIN32
     HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     LARGE_INTEGER li;
     DWORD got = 0;
@@ -170,8 +177,75 @@ static int vd_read_file(const WCHAR *path, uint64_t off, uint8_t *buf, uint32_t 
     if (!SetFilePointerEx(f, li, NULL, FILE_BEGIN) || !ReadFile(f, buf, n, &got, NULL)) got = 0;
     CloseHandle(f);
     return (int)got;
+#else
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    ssize_t got;
+    if (fd < 0) return -1;
+    memset(buf, 0, n);
+    got = pread(fd, buf, n, (off_t)off);
+    close(fd);
+    return got < 0 ? 0 : (int)got;
+#endif
 }
 
+/* Write all of buf as the whole of `path` (made or replaced). 1 when done;
+ * `excl` fails if the file is already there. */
+static int vd_write_file(const vd_ch *path, const uint8_t *buf, uint32_t n, int excl)
+{
+#ifdef _WIN32
+    HANDLE f = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, excl ? CREATE_NEW : CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD w = 0;
+    BOOL ok;
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    ok = WriteFile(f, buf, n, &w, NULL) && w == n;
+    CloseHandle(f);
+    return ok;
+#else
+    int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC | (excl ? O_EXCL : O_TRUNC), 0644);
+    ssize_t w;
+    if (fd < 0) return 0;
+    w = write(fd, buf, n);
+    close(fd);
+    return w == (ssize_t)n;
+#endif
+}
+
+static int vd_delete_file(const vd_ch *path)
+{
+#ifdef _WIN32
+    return DeleteFileW(path) != 0;
+#else
+    return unlink(path) == 0;
+#endif
+}
+
+static void vd_make_dir(const vd_ch *path)
+{
+#ifdef _WIN32
+    CreateDirectoryW(path, NULL);
+#else
+    mkdir(path, 0755);
+#endif
+}
+
+/* The config area back to its file, when it changed. */
+static void vd_save_config(void)
+{
+    uint8_t now[VD_CFG_SIZE];
+    if (!s_cfg_path[0]) return;
+    vd_copy_out(0, VD_CFG_OFFSET, now, VD_CFG_SIZE);
+    if (!memcmp(now, s_cfg_saved, VD_CFG_SIZE)) return;
+    if (!vd_write_file(s_cfg_path, now, VD_CFG_SIZE, 0)) {
+#ifdef _WIN32
+        fprintf(stderr, "  [DISK] could not save the drive's config sectors (err=%lu)\n", GetLastError());
+#else
+        fprintf(stderr, "  [DISK] could not save the drive's config sectors (%s)\n", strerror(errno));
+#endif
+        return;
+    }
+    memcpy(s_cfg_saved, now, VD_CFG_SIZE);
+}
 
 /* Halo 2's XAPI formats Z:/Y: if it does not see a FATX volume, then
  * reboots the title through HalReturnToFirmware. A cache that starts
@@ -181,8 +255,9 @@ static int vd_read_file(const WCHAR *path, uint64_t off, uint8_t *buf, uint32_t 
  * Host files (fonts, preferences, cache maps) still live under SaveData. */
 /* Remove everything under dir (files and subfolders), keeping dir itself.
  * Returns the number of files removed. */
-static int vd_clear_dir(const WCHAR *dir)
+static int vd_clear_dir(const vd_ch *dir)
 {
+#ifdef _WIN32
     WIN32_FIND_DATAW fd;
     WCHAR pat[MAX_PATH], sub[MAX_PATH];
     HANDLE f;
@@ -207,6 +282,30 @@ static int vd_clear_dir(const WCHAR *dir)
     } while (FindNextFileW(f, &fd));
     FindClose(f);
     return n;
+#else
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    char sub[MAX_PATH];
+    struct stat st;
+    int n = 0;
+    if (!d)
+        return 0;
+    while ((e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+            continue;
+        snprintf(sub, sizeof sub, "%s/%s", dir, e->d_name);
+        if (lstat(sub, &st) != 0)
+            continue;
+        if (S_ISDIR(st.st_mode)) {
+            n += vd_clear_dir(sub);
+            rmdir(sub);
+        } else if (unlink(sub) == 0) {
+            n++;
+        }
+    }
+    closedir(d);
+    return n;
+#endif
 }
 
 /* A title formatting a cache partition (3-5) writes a new FATX header at its
@@ -220,7 +319,7 @@ static int vd_clear_dir(const WCHAR *dir)
 static void vd_cache_formatted(int part)
 {
     static int on = -1;
-    WCHAR dir[MAX_PATH];
+    vd_ch dir[MAX_PATH];
     int n;
     if (on < 0) {
         const char *e = getenv("RECOMP_CACHE_FORMAT_CLEARS");
@@ -235,9 +334,9 @@ static void vd_cache_formatted(int part)
         fprintf(stderr, "  [DISK] Partition%d formatted by the title (shared cache folder kept)\n", part);
         return;
     }
-    swprintf_s(dir, MAX_PATH, L"%s\\Cache", s_save_dir);
+    vd_fmt(dir, VDS("%s") VD_SEP VDS("Cache"), s_save_dir);
     n = vd_clear_dir(dir);
-    CreateDirectoryW(dir, NULL);
+    vd_make_dir(dir);
     fprintf(stderr, "  [DISK] Partition%d formatted by the title: emptied its cache folder"
                     " (%d file(s) removed)\n", part, n);
 }
@@ -257,53 +356,41 @@ static void vd_cache_formatted(int part)
 #define VD_CACHEDB_OFFSET 0x800u
 #define VD_CACHEDB_SIZE   0x200u
 
-static void vd_cachedb_path(WCHAR *out)
+static void vd_cachedb_path(vd_ch *out)
 {
-    swprintf_s(out, MAX_PATH, L"%s\\CacheDB.bin", s_save_dir);
+    vd_fmt(out, VDS("%s") VD_SEP VDS("CacheDB.bin"), s_save_dir);
 }
 
 static void vd_save_cachedb(void)
 {
-    WCHAR path[MAX_PATH];
+    vd_ch path[MAX_PATH];
     uint8_t b[VD_CACHEDB_SIZE];
-    HANDLE f;
-    DWORD w = 0;
     if (!s_save_dir[0]) return;
     vd_copy_out(0, VD_CACHEDB_OFFSET, b, VD_CACHEDB_SIZE);
     vd_cachedb_path(path);
-    f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (f != INVALID_HANDLE_VALUE) {
-        WriteFile(f, b, VD_CACHEDB_SIZE, &w, NULL);
-        CloseHandle(f);
-    }
+    vd_write_file(path, b, VD_CACHEDB_SIZE, 0);
 }
 
-static void vd_cache_hdr_path(int part, WCHAR *out)
+static void vd_cache_hdr_path(int part, vd_ch *out)
 {
-    swprintf_s(out, MAX_PATH, L"%s\\CacheHeader%d.bin", s_save_dir, part);
+    vd_fmt(out, VDS("%s") VD_SEP VDS("CacheHeader%d.bin"), s_save_dir, part);
 }
 
 static void vd_save_cache_hdr(int part)
 {
-    WCHAR path[MAX_PATH];
+    vd_ch path[MAX_PATH];
     uint8_t *b = (uint8_t *)malloc(VD_CACHE_HDR);
-    HANDLE f;
-    DWORD w = 0;
     if (!b || !s_save_dir[0]) { free(b); return; }
     vd_copy_out(part, 0, b, VD_CACHE_HDR);
     vd_cache_hdr_path(part, path);
-    f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (f != INVALID_HANDLE_VALUE) {
-        WriteFile(f, b, VD_CACHE_HDR, &w, NULL);
-        CloseHandle(f);
-    }
+    vd_write_file(path, b, VD_CACHE_HDR, 0);
     free(b);
 }
 
 /* 1 when a saved header was loaded into the partition. */
 static int vd_load_cache_hdr(int part)
 {
-    WCHAR path[MAX_PATH];
+    vd_ch path[MAX_PATH];
     uint8_t *b = (uint8_t *)malloc(VD_CACHE_HDR);
     int ok = 0;
     if (!b) return 0;
@@ -334,31 +421,33 @@ static void vd_seed_cache_fatx(int part)
     free(b);
 }
 
-void xbox_vdisk_init(const WCHAR *save_dir)
+void xbox_vdisk_init(const vd_ch *save_dir)
 {
     uint8_t table[512], cfg[VD_CFG_SIZE];
-    WCHAR img[MAX_PATH];
+    vd_ch img[MAX_PATH];
     const char *ov = getenv("RECOMP_DISK_CONFIG");
     int p, have, removed = 0;
 
     vd_lock();
-    wcscpy_s(s_save_dir, MAX_PATH, save_dir);
-    if (ov && ov[0])
+    vd_cpy(s_save_dir, save_dir);
+    if (ov && ov[0]) {
+#ifdef _WIN32
         MultiByteToWideChar(CP_UTF8, 0, ov, -1, s_cfg_path, MAX_PATH);
-    else
-        swprintf_s(s_cfg_path, MAX_PATH, L"%s\\DiskConfig.bin", save_dir);
+#else
+        snprintf(s_cfg_path, MAX_PATH, "%s", ov);
+#endif
+    } else {
+        vd_fmt(s_cfg_path, VDS("%s") VD_SEP VDS("DiskConfig.bin"), save_dir);
+    }
 
     xbox_build_partition_table(table);
-    {   /* the cache partitions' own folders (kernel_path.c rules) */
-        static const WCHAR *const dirs[] = { L"Cache" };
-        WCHAR d[MAX_PATH];
-        for (p = 0; p < 1; p++) {
-            swprintf_s(d, MAX_PATH, L"%s\\%s", save_dir, dirs[p]);
-            CreateDirectoryW(d, NULL);
-        }
+    {   /* the cache partitions' own folder (kernel_path.c rules) */
+        vd_ch d[MAX_PATH];
+        vd_fmt(d, VDS("%s") VD_SEP VDS("Cache"), save_dir);
+        vd_make_dir(d);
     }
     {
-        WCHAR dbp[MAX_PATH];
+        vd_ch dbp[MAX_PATH];
         uint8_t db[VD_CACHEDB_SIZE];
         vd_cachedb_path(dbp);
         if (vd_read_file(dbp, 0, db, VD_CACHEDB_SIZE) == (int)VD_CACHEDB_SIZE) {
@@ -370,14 +459,9 @@ void xbox_vdisk_init(const WCHAR *save_dir)
 
     have = vd_read_file(s_cfg_path, 0, cfg, VD_CFG_SIZE) >= 0;
     /* One-time move from the old image: its config sectors, then the images. */
-    swprintf_s(img, MAX_PATH, L"%s\\Partition0.img", save_dir);
+    vd_fmt(img, VDS("%s") VD_SEP VDS("Partition0.img"), save_dir);
     if (!have && vd_read_file(img, VD_CFG_OFFSET, cfg, VD_CFG_SIZE) > 0) {
-        HANDLE f = CreateFileW(s_cfg_path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
-        DWORD w = 0;
-        if (f != INVALID_HANDLE_VALUE) {
-            have = WriteFile(f, cfg, VD_CFG_SIZE, &w, NULL) && w == VD_CFG_SIZE;
-            CloseHandle(f);
-        }
+        have = vd_write_file(s_cfg_path, cfg, VD_CFG_SIZE, 1);
         if (have)
             fprintf(stderr, "  [DISK] moved the drive's config sectors out of Partition0.img\n");
         else
@@ -388,8 +472,8 @@ void xbox_vdisk_init(const WCHAR *save_dir)
     }
     if (have) {
         for (p = 0; p <= 5; p++) {
-            swprintf_s(img, MAX_PATH, L"%s\\Partition%d.img", save_dir, p);
-            if (DeleteFileW(img)) removed++;
+            vd_fmt(img, VDS("%s") VD_SEP VDS("Partition%d.img"), save_dir, p);
+            if (vd_delete_file(img)) removed++;
         }
         if (removed)
             fprintf(stderr, "  [DISK] removed %d old partition image(s) from the save folder\n", removed);
@@ -528,4 +612,3 @@ int xbox_vdisk_set_pos(HANDLE h, uint64_t pos)
     return v != NULL;
 }
 
-#endif /* _WIN32 */

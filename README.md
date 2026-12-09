@@ -320,11 +320,27 @@ copies off.
   10 seconds after a match ends. Being signed in alone, System Link and the campaign stay
   at 60. `RECOMP_HALO2_LIVE_60=1` keeps 60 fps in matches too.
 
-## System Link co-op (removed in 1.1.8)
+## System Link co-op (experimental)
 
-Versions 1.1.3 to 1.1.7 had an experimental System Link campaign co-op between two PCs. It
-was taken out of 1.1.8: it was not reliable enough yet, and it may come back later. 1.1.8
-plays System Link as the game always did (no campaign with another PC).
+Two PCs can play the campaign together over System Link, each with its own Master Chief.
+Bungie cut network co-op from Halo 2 before release. The game still has the mode it would
+have used, a lockstep mode in which both machines run the whole game from shared button
+presses, and this release switches it on. (It was in 1.1.3 to 1.1.7, out of 1.1.8 and
+1.1.9, and is back from the next release.)
+
+1. Both PCs: **System Link** in the main menu, on the same network (or Tailscale or XLink Kai).
+2. The host creates the game. In **GAME SETUP** they pick co-op (the lobby then says
+   **Cooperative**) with a level and difficulty.
+3. The other PC joins that game, and the host chooses **START GAME**.
+
+It is experimental. If the two games drift apart, the joined PC takes the host's checkpoint
+and carries on instead of leaving. Bots play multiplayer only: remove them with **X** on the
+Choose Profile screen before a co-op game. To turn co-op off: `data\settings.ini`,
+`[network]` `systemlink_coop=0`.
+
+Each co-op session writes its own log, `data\logs\coop-<date>-<time>.log`, on both PCs.
+If co-op fails, open an issue with **Report a problem** in `config.exe` and attach the
+`coop-*.log` and the game log (`halo2-*.log`) from both PCs.
 
 ## System Link over the internet (XLink Kai)
 

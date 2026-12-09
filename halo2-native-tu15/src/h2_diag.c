@@ -18,14 +18,16 @@
  * dbghelp while it is suspended). Output goes through WriteFile, never the C runtime's stream lock, which a stuck
  * thread may hold. */
 #include <windows.h>
-#include <io.h>
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef H2_LINUX_SERVER
+#include <io.h>
 #include <tlhelp32.h>
+#endif
 
 #include "h2_layout.h"
 #include "settings.h"
@@ -37,6 +39,177 @@ extern int halo2_overlay_active(void);
 #define LOG_CAP  (20u << 20)
 #define MAX_FRAMES 24
 #define FREEZE_SECS 10
+
+#ifdef H2_LINUX_SERVER
+/* ---- the Linux dedicated server's log: stdout and stderr go through a pipe to data/logs/halo2-<date>.log; the
+ * terminal (docker logs) gets the server's own lines and the network, crash and error ones ---- */
+#include <signal.h>
+#include <execinfo.h>
+static int s_log_fd = -1, s_orig_fd = -1, s_pipe_rd = -1;
+static unsigned long long s_file_bytes;
+static int s_capped;
+static void (*volatile s_server_tee)(const char *line, size_t n);
+void h2_diag_server_mode(void (*net_line)(const char *line, size_t n)) { s_server_tee = net_line; }
+static int has_key(const char *s, size_t n, const char *const *keys, size_t nk, size_t within)
+{
+    size_t i, k;
+    for (i = 0; i < nk; i++)
+        for (k = 0; k + strlen(keys[i]) <= n && k < within; k++)
+            if (!memcmp(s + k, keys[i], strlen(keys[i]))) return 1;
+    return 0;
+}
+static int important(const char *s, size_t n)
+{
+    static const char *const keys[] = { "[CRASH]", "[FREEZE]", "[BUILD]", "ERROR", "[FATAL]", "[LOG]", "[GAME]", "[NVNET]", "[SERVER]" };
+    return has_key(s, n, keys, sizeof keys / sizeof keys[0], n);
+}
+static int server_line(const char *s, size_t n)
+{
+    static const char *const keys[] = { "[NVNET]", "[NAT]", "[CRASH]", "[FREEZE]", "[FATAL]" };
+    return has_key(s, n, keys, sizeof keys / sizeof keys[0], 16);
+}
+static int terminal_line(const char *s, size_t n)
+{
+    static const char *const keys[] = { "[SERVER]", "[CRASH]", "[FATAL]", "[BUILD]", "ERROR" };
+    return has_key(s, n, keys, sizeof keys / sizeof keys[0], 24);
+}
+static void emit(const char *line, size_t n)
+{
+    if (s_server_tee && server_line(line, n)) s_server_tee(line, n);
+    if (s_orig_fd >= 0 && (!s_server_tee || terminal_line(line, n))) { ssize_t r = write(s_orig_fd, line, n); (void)r; }
+    if (s_log_fd < 0) return;
+    if (s_file_bytes > LOG_CAP && !important(line, n)) {
+        if (!s_capped) {
+            static const char note[] = "[LOG] this log reached 20 MB: from here on only reports and errors are kept\n";
+            ssize_t r = write(s_log_fd, note, sizeof note - 1); (void)r;
+            s_capped = 1;
+        }
+        return;
+    }
+    if (write(s_log_fd, line, n) > 0) s_file_bytes += n;
+}
+static void put(const char *s) { emit(s, strlen(s)); }
+static void putf(const char *fmt, ...)
+{
+    char b[2048];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof b, fmt, ap);
+    va_end(ap);
+    put(b);
+}
+static DWORD WINAPI tee_thread(LPVOID p)
+{
+    static char buf[65536], line[8192];
+    size_t ln = 0;
+    (void)p;
+    for (;;) {
+        ssize_t got = read(s_pipe_rd, buf, sizeof buf), i;
+        if (got <= 0) { if (got < 0 && errno == EINTR) continue; break; }
+        for (i = 0; i < got; i++) {
+            line[ln++] = buf[i];
+            if (buf[i] == '\n' || ln == sizeof line) { emit(line, ln); ln = 0; }
+        }
+    }
+    return 0;
+}
+static int by_name(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
+static void prune_logs(const char *dir)
+{
+    static char names[64][MAX_PATH];
+    char pat[MAX_PATH], path[MAX_PATH];
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+    int n = 0, i;
+    snprintf(pat, sizeof pat, "%s\\halo2-*.log", dir);
+    if ((h = FindFirstFileA(pat, &fd)) == INVALID_HANDLE_VALUE) return;
+    do { if (n < 64) snprintf(names[n++], MAX_PATH, "%s", fd.cFileName); } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    qsort(names, n, MAX_PATH, by_name);
+    for (i = 0; i < n - (LOG_KEEP - 1); i++) {
+        snprintf(path, sizeof path, "%s\\%s", dir, names[i]);
+        DeleteFileA(path);
+    }
+}
+static void build_line(void)
+{
+    char cpu[128] = "?", os[128] = "Linux", line[256];
+    FILE *f = fopen("/proc/cpuinfo", "r");
+    if (f) {
+        while (fgets(line, sizeof line, f))
+            if (!strncmp(line, "model name", 10) && strchr(line, ':')) {
+                snprintf(cpu, sizeof cpu, "%s", strchr(line, ':') + 2);
+                cpu[strcspn(cpu, "\n")] = 0;
+                break;
+            }
+        fclose(f);
+    }
+    if ((f = fopen("/etc/os-release", "r")) != NULL) {
+        while (fgets(line, sizeof line, f))
+            if (!strncmp(line, "PRETTY_NAME=", 12)) {
+                snprintf(os, sizeof os, "%s", line + 12);
+                os[strcspn(os, "\n")] = 0;
+                if (os[0] == '"') { memmove(os, os + 1, strlen(os)); os[strcspn(os, "\"")] = 0; }
+                break;
+            }
+        fclose(f);
+    }
+    putf("[BUILD] h2server (Linux dedicated server) | %s | %s, %ld logical CPUs\n", os, cpu, sysconf(_SC_NPROCESSORS_ONLN));
+}
+void h2_diag_video(const char *why) { (void)why; }
+static void crash_signal(int sig, siginfo_t *si, void *uc)
+{
+    void *pcs[MAX_FRAMES];
+    char b[160];
+    int n, i;
+    (void)uc;
+    n = snprintf(b, sizeof b, "[CRASH] signal %d at address %p\n", sig, si ? si->si_addr : NULL);
+    emit(b, (size_t)n);
+    n = backtrace(pcs, MAX_FRAMES);
+    for (i = 0; i < n; i++) {
+        char **nm = backtrace_symbols(pcs + i, 1);
+        int k = snprintf(b, sizeof b, "[CRASH]   %s\n", nm ? nm[0] : "?");
+        emit(b, (size_t)k);
+        free(nm);
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+void h2_diag_start_log(void)
+{
+    char root[MAX_PATH], dir[MAX_PATH], path[MAX_PATH];
+    SYSTEMTIME st;
+    int pfd[2];
+    struct sigaction sa;
+    halo2_install_root(root, sizeof root);
+    h2_data_path(root, "", dir, sizeof dir);
+    CreateDirectoryA(dir, NULL);
+    h2_data_path(root, "logs", dir, sizeof dir);
+    CreateDirectoryA(dir, NULL);
+    prune_logs(dir);
+    GetLocalTime(&st);
+    snprintf(path, sizeof path, "%s/halo2-%04d%02d%02d-%02d%02d%02d.log", dir, st.wYear, st.wMonth, st.wDay,
+             st.wHour, st.wMinute, st.wSecond);
+    { int i; for (i = 0; path[i]; i++) if (path[i] == '\\') path[i] = '/'; }
+    s_log_fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    s_orig_fd = dup(2);
+    if (pipe(pfd) == 0) {
+        s_pipe_rd = pfd[0];
+        dup2(pfd[1], 1);
+        dup2(pfd[1], 2);
+        close(pfd[1]);
+        setvbuf(stdout, NULL, _IOLBF, 0);
+        CloseHandle(CreateThread(NULL, 0, tee_thread, NULL, 0, NULL));
+    }
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = crash_signal;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigaction(SIGILL, &sa, NULL);
+    sigaction(SIGFPE, &sa, NULL);
+    sigaction(SIGABRT, &sa, NULL);
+    build_line();
+}
+#else
 
 static void put(const char *s) { DWORD n; WriteFile(GetStdHandle(STD_ERROR_HANDLE), s, (DWORD)strlen(s), &n, NULL); }
 
@@ -135,12 +308,28 @@ static size_t scrub(const char *in, size_t n, char *out, size_t cap)
     return o;
 }
 
+/* A dedicated server (h2_server.c): no terminal echo; its network and crash lines also go to its own log, which the
+ * tray console shows. */
+static void (*volatile s_server_tee)(const char *line, size_t n);
+void h2_diag_server_mode(void (*net_line)(const char *line, size_t n)) { s_server_tee = net_line; }
+static int server_line(const char *s, size_t n)
+{
+    static const char *const keys[] = { "[NVNET]", "[NAT]", "[CRASH]", "[FREEZE]", "[FATAL]" };
+    size_t i, k;
+    for (i = 0; i < sizeof keys / sizeof keys[0]; i++)
+        for (k = 0; k + strlen(keys[i]) <= n && k < 16; k++)
+            if (!memcmp(s + k, keys[i], strlen(keys[i]))) return 1;
+    return 0;
+}
+
 static void emit(const char *line, size_t n)
 {
     static char clean[8192 + 64];
     DWORD w;
     size_t m = scrub(line, n, clean, sizeof clean);
-    if (s_orig && !WriteFile(s_orig, clean, (DWORD)m, &w, NULL))
+    if (s_server_tee) {
+        if (server_line(clean, m)) s_server_tee(clean, m);
+    } else if (s_orig && !WriteFile(s_orig, clean, (DWORD)m, &w, NULL))
         s_orig = NULL;
     if (s_file == INVALID_HANDLE_VALUE)
         return;
@@ -392,6 +581,10 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep)
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+/* 1 when the log's lines also reach the terminal this process was started from (the server's -cli first start
+ * prints its setup lines itself only when they would not, h2_first_setup.c) */
+int h2_diag_tees(void) { return s_orig != NULL; }
+
 /* The process the player starts takes the log (its game and downloader processes inherit the pipe); every
  * process gets the crash report, and the game process the freeze watch. */
 void h2_diag_start_log(void)
@@ -453,6 +646,7 @@ void h2_diag_start_log(void)
     atexit(flush_log);
     build_line();
 }
+#endif /* !H2_LINUX_SERVER */
 
 /* [GAME] the game's own state, read once a second from the frame loop and printed only when it changes, so a
  * report shows what the game thought was happening (issue #6: a lobby with 0 players and nothing in the log).
@@ -572,7 +766,10 @@ static const char *screen_name(uint32_t id)
     }
 }
 
-volatile LONG g_h2_screen_id, g_h2_screen_seq;   /* the last screen opened, and a count of them (h2_server.c) */
+/* 1 while the four-quadrant Choose Profile screen (30) is up; its profile list (10) opening over it keeps it, any
+ * other screen ends it (the companion bot's add-bot key, h2_bot.c) */
+volatile LONG g_h2_profile_screen;
+volatile LONG g_h2_screen_id, g_h2_screen_seq;   /* the last screen opened, and a count of them */
 
 void h2_diag_screen(uint32_t id, uint32_t arg2)
 {
@@ -581,6 +778,8 @@ void h2_diag_screen(uint32_t id, uint32_t arg2)
     const char *name = screen_name(id);
     LONG n = InterlockedIncrement(&lines);
     (void)arg2;
+    if (id == 30) g_h2_profile_screen = 1;
+    else if (id != 10 && id != 7 && id != 167) g_h2_profile_screen = 0;   /* 7: its "Sign out?" box; 167: the name keyboard */
     g_h2_screen_id = (LONG)id;
     InterlockedIncrement(&g_h2_screen_seq);
     if (n > GAME_SCREEN_CAP)

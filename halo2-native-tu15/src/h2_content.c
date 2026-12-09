@@ -74,7 +74,13 @@ void halo2_content_sign(void)
         int r;
         if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.') continue;
         snprintf(meta, sizeof meta, "%s\\%s\\ContentMeta.xbx", dir, fd.cFileName);
-        if (GetFileAttributesA(meta) == INVALID_FILE_ATTRIBUTES) continue;
+        if (GetFileAttributesA(meta) == INVALID_FILE_ATTRIBUTES) {
+            /* Linux names are case-sensitive and the Map Pack disc writes contentmeta.xbx: the game finds it either
+             * way (the kernel matches names without case), so this must too, or the server never re-signs the
+             * packages and the game ignores them (Unraid, 2026-12-08) */
+            snprintf(meta, sizeof meta, "%s\\%s\\contentmeta.xbx", dir, fd.cFileName);
+            if (GetFileAttributesA(meta) == INVALID_FILE_ATTRIBUTES) continue;
+        }
         n++;
         r = resign(meta, hdkey);
         if (r > 0) fixed++;

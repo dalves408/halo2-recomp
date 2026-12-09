@@ -571,10 +571,17 @@ static void tone_fill(int16_t *pcm, unsigned n)
     static unsigned long t;           /* samples since start */
     unsigned i;
 
+    /* RECOMP_XBLC_TONE_HZ sets the base pitch (default 180), so two
+     * machines sending tones at once can be told apart in a recording. */
+    static double base = -1.0;
+    if (base < 0.0) {
+        const char *e = getenv("RECOMP_XBLC_TONE_HZ");
+        base = e && atof(e) > 50.0 ? atof(e) : 180.0;
+    }
     for (i = 0; i < n; i++, t++) {
         double sec = (double)t / (double)s_rate;
         unsigned long ms = (unsigned long)(sec * 1000.0) % 700ul;
-        double f = 180.0 + 60.0 * sin(sec * 2.0 * 3.14159265 * 3.0);
+        double f = base + base / 3.0 * sin(sec * 2.0 * 3.14159265 * 3.0);
         phase += 2.0 * 3.14159265 * f / (double)s_rate;
         if (phase > 2.0 * 3.14159265) phase -= 2.0 * 3.14159265;
         pcm[i] = ms < 400ul
@@ -621,11 +628,234 @@ int usb_xblc_mic_frame(uint8_t *out, int max)
     return (int)(n * 2u);
 }
 
+/* ---- the earpiece -------------------------------------------------------- */
+
+/* With a Communicator plugged in, XHV mixes the voices of the other players
+ * into the headset and sends them down the earpiece endpoint, one
+ * millisecond of 16-bit mono PCM a frame at the device's rate (32 bytes at
+ * 16 kHz). On the recomp that stream is silent: the headset mix becomes
+ * earpiece PCM through a GP DSP effect (SRC) that is not emulated. It is
+ * not needed either. Halo 2 also sends talker voice to a speaker mixbin,
+ * and the APU mixdown plays every mixbin, so a player with the Communicator
+ * hears the others through the normal game sound. Tested 2026-11-25: two
+ * PCs, both with the Communicator, each heard the other and not itself.
+ *
+ * So playback is off by default; RECOMP_XBLC_EARPIECE=1 turns it on, for
+ * the day the earpiece carries audio. It plays through the host's default
+ * sound output in 20 ms buffers. The console's frame clock and the sound
+ * card's clock are never exactly equal, so the queue is kept under 120 ms:
+ * a starved queue gets 20 ms of silence put in front, and a full one drops
+ * a buffer.
+ * RECOMP_XBLC_EAR_WAV=<file> records the stream (mono, RECOMP_XBLC_EAR_WAV_SECS
+ * seconds, default 300). */
+#if defined(_WIN32)
+#define EAR_BUFS     12
+#define EAR_MS       20
+#define EAR_SAMPLES  (24000 * EAR_MS / 1000)
+#define EAR_MAX_Q    6                  /* 120 ms */
+static HWAVEOUT s_waveout;
+static WAVEHDR  s_ehdr[EAR_BUFS];
+static int16_t  s_ebuf[EAR_BUFS][EAR_SAMPLES];
+static int16_t  s_epend[EAR_SAMPLES];
+static unsigned s_epend_n, s_ear_rate;
+static int      s_ear_on = -1;
+static unsigned long s_ear_dropped, s_ear_padded;
+
+static void ear_close(void)
+{
+    int i;
+    if (!s_waveout)
+        return;
+    waveOutReset(s_waveout);
+    for (i = 0; i < EAR_BUFS; i++)
+        waveOutUnprepareHeader(s_waveout, &s_ehdr[i], sizeof s_ehdr[i]);
+    waveOutClose(s_waveout);
+    s_waveout = NULL;
+    s_ear_rate = 0;
+}
+
+static void ear_open(unsigned rate)
+{
+    WAVEFORMATEX wf;
+    MMRESULT r;
+    int i;
+
+    ear_close();
+    memset(&wf, 0, sizeof wf);
+    wf.wFormatTag      = WAVE_FORMAT_PCM;
+    wf.nChannels       = 1;
+    wf.nSamplesPerSec  = rate;
+    wf.wBitsPerSample  = 16;
+    wf.nBlockAlign     = 2;
+    wf.nAvgBytesPerSec = rate * 2u;
+    r = waveOutOpen(&s_waveout, WAVE_MAPPER, &wf, 0, 0, CALLBACK_NULL);
+    if (r != MMSYSERR_NOERROR) {
+        static int warned;
+        s_waveout = NULL;
+        s_ear_rate = rate;              /* don't retry every frame */
+        if (!warned++) {
+            fprintf(stderr, "  [XBLC] no sound output for the earpiece "
+                            "(waveOutOpen %u Hz: error %u)\n", rate, (unsigned)r);
+            fflush(stderr);
+        }
+        return;
+    }
+    for (i = 0; i < EAR_BUFS; i++) {
+        memset(&s_ehdr[i], 0, sizeof s_ehdr[i]);
+        s_ehdr[i].lpData = (LPSTR)s_ebuf[i];
+        s_ehdr[i].dwBufferLength = rate * EAR_MS / 1000u * 2u;
+        waveOutPrepareHeader(s_waveout, &s_ehdr[i], sizeof s_ehdr[i]);
+    }
+    s_ear_rate = rate;
+    s_epend_n = 0;
+    fprintf(stderr, "  [XBLC] earpiece playing through the default sound "
+                    "output at %u Hz (RECOMP_XBLC_EARPIECE)\n", rate);
+    fflush(stderr);
+}
+
+static int ear_free_buf(int *queued)
+{
+    int i, free_i = -1;
+    *queued = 0;
+    for (i = 0; i < EAR_BUFS; i++) {
+        if (s_ehdr[i].dwFlags & WHDR_INQUEUE)
+            (*queued)++;
+        else if (free_i < 0)
+            free_i = i;
+    }
+    return free_i;
+}
+
+static void ear_queue(const int16_t *pcm, unsigned n)
+{
+    int queued, b = ear_free_buf(&queued);
+    if (b < 0 || queued >= EAR_MAX_Q) {
+        s_ear_dropped++;
+        return;
+    }
+    if (queued == 0) {
+        /* Starting, or starved: put 20 ms of silence ahead so the next
+         * buffer has time to arrive before this one runs out. */
+        memset(s_ebuf[b], 0, n * 2u);
+        waveOutWrite(s_waveout, &s_ehdr[b], sizeof s_ehdr[b]);
+        s_ear_padded++;
+        b = ear_free_buf(&queued);
+        if (b < 0)
+            return;
+    }
+    memcpy(s_ebuf[b], pcm, n * 2u);
+    waveOutWrite(s_waveout, &s_ehdr[b], sizeof s_ehdr[b]);
+}
+
+static void ear_play(const int16_t *pcm, unsigned n)
+{
+    unsigned block, i;
+
+    if (s_ear_on < 0) {
+        const char *e = getenv("RECOMP_XBLC_EARPIECE");
+        s_ear_on = e && *e == '1';
+    }
+    if (!s_ear_on)
+        return;
+    if (s_ear_rate != s_rate)
+        ear_open(s_rate);
+    if (!s_waveout)
+        return;
+    block = s_rate * EAR_MS / 1000u;
+    for (i = 0; i < n; i++) {
+        s_epend[s_epend_n++] = pcm[i];
+        if (s_epend_n >= block) {
+            ear_queue(s_epend, block);
+            s_epend_n = 0;
+        }
+    }
+}
+#else
+static void ear_play(const int16_t *pcm, unsigned n) { (void)pcm; (void)n; }
+#endif
+
+static FILE    *s_ewav;
+static int      s_ewav_state = -1;
+static unsigned long s_ewav_frames, s_ewav_max, s_ewav_rate;
+
+static void ewav_header(unsigned long frames)
+{
+    uint8_t h[44];
+    unsigned long data = frames * 2ul, r = s_ewav_rate;
+    memcpy(h, "RIFF", 4);
+    h[4] = (uint8_t)(data + 36); h[5] = (uint8_t)((data + 36) >> 8);
+    h[6] = (uint8_t)((data + 36) >> 16); h[7] = (uint8_t)((data + 36) >> 24);
+    memcpy(h + 8, "WAVEfmt ", 8);
+    h[16] = 16; h[17] = h[18] = h[19] = 0;
+    h[20] = 1; h[21] = 0;                       /* PCM */
+    h[22] = 1; h[23] = 0;                       /* mono */
+    h[24] = (uint8_t)r; h[25] = (uint8_t)(r >> 8); h[26] = (uint8_t)(r >> 16); h[27] = 0;
+    h[28] = (uint8_t)(r * 2); h[29] = (uint8_t)((r * 2) >> 8);
+    h[30] = (uint8_t)((r * 2) >> 16); h[31] = 0;
+    h[32] = 2; h[33] = 0; h[34] = 16; h[35] = 0;
+    memcpy(h + 36, "data", 4);
+    h[40] = (uint8_t)data; h[41] = (uint8_t)(data >> 8);
+    h[42] = (uint8_t)(data >> 16); h[43] = (uint8_t)(data >> 24);
+    fseek(s_ewav, 0, SEEK_SET);
+    fwrite(h, 1, sizeof h, s_ewav);
+    fseek(s_ewav, 0, SEEK_END);
+}
+
+static void ewav_write(const int16_t *pcm, unsigned n)
+{
+    if (s_ewav_state < 0) {
+        const char *p = getenv("RECOMP_XBLC_EAR_WAV");
+        const char *s = getenv("RECOMP_XBLC_EAR_WAV_SECS");
+        s_ewav_state = 0;
+        if (p && *p && (s_ewav = fopen(p, "wb")) != NULL) {
+            s_ewav_rate = s_rate;
+            s_ewav_max = (unsigned long)s_rate * (unsigned long)(s && atoi(s) > 0 ? atoi(s) : 300);
+            ewav_header(0);
+            s_ewav_state = 1;
+            fprintf(stderr, "  [XBLC] recording the earpiece to %s\n", p);
+            fflush(stderr);
+        }
+    }
+    if (s_ewav_state != 1 || s_rate != s_ewav_rate)
+        return;
+    fwrite(pcm, 2, n, s_ewav);
+    s_ewav_frames += n;
+    if (s_ewav_frames / s_ewav_rate != (s_ewav_frames - n) / s_ewav_rate
+        || s_ewav_frames >= s_ewav_max)
+        ewav_header(s_ewav_frames);
+    if (s_ewav_frames >= s_ewav_max) {
+        fclose(s_ewav);
+        s_ewav = NULL;
+        s_ewav_state = 0;
+        fprintf(stderr, "  [XBLC] earpiece recording finished\n");
+        fflush(stderr);
+    }
+}
+
 void usb_xblc_speaker_frame(const uint8_t *data, int len)
 {
-    (void)data;
-    (void)len;
+    int16_t pcm[32];
+    unsigned n = (unsigned)(len > 0 ? len : 0) / 2u, i;
+
     s_speaker_frames++;
+    if (n > 32u)
+        n = 32u;
+    for (i = 0; i < n; i++)
+        pcm[i] = (int16_t)(data[2 * i] | (data[2 * i + 1] << 8));
+    ewav_write(pcm, n);
+    ear_play(pcm, n);
+#if defined(_WIN32)
+    {
+        /* One line a minute: how the earpiece queue is coping. */
+        static unsigned long last;
+        if (s_waveout && s_speaker_frames - last >= 60000ul) {
+            fprintf(stderr, "  [XBLC] earpiece: %lu buffers dropped, %lu padded "
+                            "in total\n", s_ear_dropped, s_ear_padded);
+            fflush(stderr);
+            last = s_speaker_frames;
+        }
+    }
+#endif
 }
 
 void usb_xblc_stats(unsigned long *mic_frames, unsigned long *mic_underruns,

@@ -1,0 +1,39 @@
+<?xml version="1.0"?>
+<!-- Unraid template for the Halo 2 Recomp System Link dedicated server.
+     Install by hand: copy this file to /boot/config/plugins/dockerMan/templates-user/my-halo2-server.xml,
+     then Docker > Add Container > Template: halo2-server.
+     The image address below works once the image is published to GitHub's registry (not done yet). -->
+<Container version="2">
+  <Name>halo2-server</Name>
+  <Repository>ghcr.io/dalves408/halo2-server:latest</Repository>
+  <Registry>https://github.com/dalves408/halo2-recomp/pkgs/container/halo2-server</Registry>
+  <Network>host</Network>
+  <MyIP/>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/dalves408/halo2-recomp/issues</Support>
+  <Project>https://github.com/dalves408/halo2-recomp</Project>
+  <Overview>Halo 2 Recomp dedicated server for System Link: hosts matches from a playlist around the clock, with optional bots, a web page to manage it (kick, ban, lock, skip, options) and no screen, sound or GPU.&#xD;
+&#xD;
+First start: pick your Halo 2 disc image (.iso, Halo 2 USA/Europe) below, and the Halo 2 Multiplayer Map Pack disc image too if you have it (optional). The server copies the game files from the disc into the Install folder (game_files/, about 4.7 GB; every file is checked) and installs the Map Pack's maps, once, then starts. The disc images are only read and can be removed afterwards. Instead of picking them, you can also put the .iso files in the Install folder, or copy game_files/ there from a Halo 2 Recomp install. The image holds no game files.&#xD;
+&#xD;
+Network type must be Host or br0 (Custom): players find System Link games by LAN broadcast, which Bridge blocks.&#xD;
+&#xD;
+Console: click the container icon > Console, then run: h2server console</Overview>
+  <Category>GameServers:</Category>
+  <WebUI>http://[IP]:[PORT:8080]/</WebUI>
+  <Icon>https://raw.githubusercontent.com/dalves408/halo2-recomp/main/linux-server/docker/unraid/halo2-server.png</Icon>
+  <ExtraParams>--stop-timeout 15</ExtraParams>
+  <PostArgs/>
+  <Config Name="Install folder" Target="/halo2" Default="/mnt/user/appdata/halo2-server" Mode="rw" Description="Holds game_files/ (set up from your disc image on the first start, or copied here from a Halo 2 Recomp install) and data/ (settings, profiles, logs, Map Pack maps; made on the first start)." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/halo2-server</Config>
+  <Config Name="Halo 2 disc image" Target="/setup/halo2.iso" Default="" Mode="ro" Description="Your Halo 2 disc image (.iso or .xiso, Halo 2 USA/Europe), for the first start: the server sets up game_files/ in the Install folder from it. Leave empty once game_files/ is there." Type="Path" Display="always" Required="false" Mask="false"/>
+  <Config Name="Map Pack disc image" Target="/setup/mappack.iso" Default="" Mode="ro" Description="Optional: your Halo 2 Multiplayer Map Pack disc image (.iso). Its maps (Containment, Warlock, Turf, Backwash, Gemini and more) are installed on the first start that finds it." Type="Path" Display="always" Required="false" Mask="false"/>
+  <Config Name="Server name" Target="H2_SERVER_NAME" Default="Halo 2 Server" Description="The name players see in Available Games (15 characters). Used on the first start; change it later on the web page." Type="Variable" Display="always" Required="false" Mask="false">Halo 2 Server</Config>
+  <Config Name="Web page password" Target="H2_WEB_PASSWORD" Default="" Description="Password of the web page. Empty: data/server.ini [web] password is used, and with none there the page is off." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="Web page port" Target="H2_WEB_PORT" Default="8080" Description="TCP port of the web page. With Host networking it must be free on the server (8080 is often taken)." Type="Variable" Display="always" Required="false" Mask="false">8080</Config>
+  <Config Name="Time zone" Target="TZ" Default="" Description="Time zone of the log times, e.g. America/Los_Angeles or Europe/Berlin. Empty: the Unraid server's own time zone (Host time zone below)." Type="Variable" Display="always" Required="false" Mask="false"/>
+  <Config Name="Host time zone" Target="/etc/localtime" Default="/etc/localtime" Mode="ro" Description="The Unraid server's time zone file, used when Time zone is empty. Leave as is." Type="Path" Display="advanced" Required="false" Mask="false">/etc/localtime</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Description="User the server runs as (99 = nobody)." Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Description="Group the server runs as (100 = users)." Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
+  <Config Name="UMASK" Target="UMASK" Default="000" Description="Permission mask for the files the server writes." Type="Variable" Display="advanced" Required="false" Mask="false">000</Config>
+</Container>

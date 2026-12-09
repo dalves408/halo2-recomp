@@ -2564,6 +2564,12 @@ static void bridge_MmSetAddressProtect(void)
     uint32_t size = STACK_ARG(1);
     uint32_t prot = STACK_ARG(2);
 
+    {   /* a title closing pages (not read-write): the call that did it */
+        static int odd;
+        if ((prot & 0xFF) != 0x04 && odd++ < 20)
+            fprintf(stderr, "  [KERNEL] MmSetAddressProtect(0x%08X, 0x%X, 0x%X) from 0x%08X\n",
+                    addr, size, prot, g_xbox_kernel_caller);
+    }
     xbox_MmSetAddressProtect(XBOX_TO_NATIVE(addr), size, prot);
     g_eax = 0;
 }
@@ -5900,12 +5906,9 @@ static void bridge_NtDeviceIoControlFile(void)
             return;
         }
         size.QuadPart = 0;
-#ifdef _WIN32
         if (xbox_vdisk_part(h) >= 0)
             size.QuadPart = (LONGLONG)xbox_vdisk_size(xbox_vdisk_part(h));
-        else
-#endif
-        if (h && h != INVALID_HANDLE_VALUE)
+        else if (h && h != INVALID_HANDLE_VALUE)
             GetFileSizeEx(h, &size);
         BRIDGE_MEM32(out_va +  0) = 0;                       /* StartingOffset */
         BRIDGE_MEM32(out_va +  4) = 0;
@@ -9756,6 +9759,12 @@ static void bridge_NtProtectVirtualMemory(void)
     uint32_t size    = size_ptr ? BRIDGE_MEM32(size_ptr) : 0;
     DWORD old = 0;
 
+    {
+        static int n;
+        if (n++ < 10)
+            fprintf(stderr, "  [KERNEL] NtProtectVirtualMemory(0x%08X, 0x%X, 0x%X) from 0x%08X\n",
+                    base_va, size, new_prot, g_xbox_kernel_caller);
+    }
     if (VirtualProtect(XBOX_TO_NATIVE(base_va), size, (DWORD)new_prot, &old)) {
         if (old_ptr)
             BRIDGE_MEM32(old_ptr) = (uint32_t)old;
