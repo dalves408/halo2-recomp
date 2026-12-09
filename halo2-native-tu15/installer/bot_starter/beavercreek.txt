@@ -1,0 +1,1910 @@
+# Halo 2 co-op bot memory for beavercreek (written by the bot; delete the file to forget the map)
+runs 10
+minutes 58.3
+deaths 64
+falls 0
+stucks 30
+push 0.00
+cover 0.00
+hist 4 13.1 22 6 0
+hist 5 14.7 16 8 0
+hist 9 15.6 12 10 0
+hist 10 14.9 14 6 0
+spot enemy 7.75 3.39 0.01 256 -1
+spot enemy 1.95 -0.37 -0.09 314 -1
+spot enemy -3.93 -3.82 0.12 242 -1
+spot ammo 11.68 -0.09 -1.29 1 -1
+spot ammo -9.70 -0.08 -1.34 1 -1
+spot ammo -5.98 -2.74 -1.34 1 -1
+spot ammo -7.93 5.35 0.27 1 -1
+spot ammo 8.35 2.67 -1.34 1 -1
+spot ammo 9.90 -4.66 -0.16 1 -1
+spot ammo 1.23 7.44 -0.78 1 -1
+spot ammo 18.30 -2.26 -0.19 1 -1
+spot ammo -16.52 2.13 -0.19 1 -1
+spot enemy 4.35 2.88 -0.01 77 -1
+spot ammo 1.20 -0.86 -0.82 1 -1
+spot death 2.04 1.21 -0.62 11 -1
+spot enemy -7.49 5.10 0.15 156 -1
+spot enemy -18.01 0.37 0.21 107 -1
+spot ammo -11.61 7.74 0.42 1 -1
+spot ammo -16.00 -6.61 0.08 1 -1
+spot death -10.43 6.80 -0.19 3 -1
+spot ammo -13.93 5.93 -0.19 1 -1
+spot enemy -13.38 -4.60 0.27 108 -1
+spot ammo -19.79 0.20 -0.19 1 -1
+spot ammo -2.57 2.89 0.26 1 -1
+spot ammo 5.21 2.16 -0.19 1 -1
+spot ammo -16.52 -2.31 0.29 1 -1
+spot ammo 17.24 5.75 -0.19 1 -1
+spot death -15.34 -7.19 -0.49 5 -1
+spot enemy 11.80 -6.47 -0.07 115 -1
+spot death 12.59 -6.88 -0.19 7 -1
+spot enemy -13.86 6.12 0.15 72 -1
+spot death -13.49 -3.39 -0.49 1 -1
+spot stuck -7.75 -2.65 -0.19 10 1
+spot death 10.64 1.06 0.01 1 -1
+spot enemy 18.48 4.07 0.17 99 -1
+spot enemy -7.53 -4.86 0.17 56 -1
+spot death 3.33 -0.77 -0.19 6 -1
+spot ammo 16.47 -5.94 -0.19 1 -1
+spot death -19.53 -0.85 0.53 3 -1
+spot ammo 20.05 4.49 -0.19 1 -1
+spot ammo 20.30 1.25 -0.19 1 -1
+spot enemy 9.62 -2.84 -0.32 43 -1
+spot ammo -4.90 0.95 0.28 1 -1
+spot enemy 18.99 -2.80 0.17 122 -1
+spot ammo -5.52 -5.50 -0.08 1 -1
+spot ammo 3.31 5.15 -0.23 1 -1
+spot stuck 12.20 -3.94 -1.20 7 2
+spot death 16.61 6.77 -0.19 2 -1
+spot ammo 13.12 5.99 -0.19 1 -1
+spot ammo 9.49 -8.05 -0.19 1 -1
+spot ammo 7.91 -0.07 -0.19 1 -1
+spot death -19.12 -4.94 -0.19 3 -1
+spot ammo -3.40 -1.26 -0.16 1 -1
+spot death -18.21 2.38 -0.19 5 -1
+spot stuck -4.78 -1.95 -0.19 2 0
+spot death 10.92 -5.90 -0.19 4 -1
+spot death -17.55 -6.23 0.66 1 -1
+spot stuck 8.13 -3.67 -0.19 1 -1
+spot ammo -0.32 8.01 2.94 1 -1
+spot ammo 3.50 -8.83 3.58 1 -1
+spot enemy -1.75 5.28 0.08 121 -1
+spot death -5.53 -1.38 -0.07 5 -1
+spot enemy -0.47 2.73 -0.00 82 -1
+spot ammo 13.38 -4.80 -0.19 1 -1
+spot ammo -10.59 4.06 -1.26 1 -1
+spot ammo 0.60 3.22 -0.71 1 -1
+spot death 1.16 -1.26 -0.79 7 -1
+spot ammo -12.05 -4.48 -0.19 1 -1
+spot death -8.79 -6.27 -0.19 2 -1
+spot ammo -7.07 -6.40 -0.19 1 -1
+spot death 0.38 2.58 -0.65 5 -1
+spot stuck -10.53 -6.21 -0.19 1 -1
+spot death -15.90 -4.70 -0.18 4 -1
+spot stuck 7.50 2.57 -1.25 14 2
+spot death 1.17 7.78 -0.80 4 -1
+spot stuck 18.47 0.88 -0.19 4 -1
+spot death 18.11 -4.43 -0.19 7 -1
+spot ammo 1.95 0.60 -0.66 1 -1
+spot death -13.43 5.21 -0.19 3 -1
+spot stuck -8.27 4.76 -0.19 4 1
+spot stuck 10.55 -4.34 -0.19 2 -1
+spot death 16.39 -5.96 -0.19 4 -1
+spot death -2.60 2.49 -0.03 5 -1
+spot death 19.75 -1.00 -0.19 13 -1
+spot death -1.83 -4.61 -0.19 4 -1
+spot ammo 8.91 5.09 0.89 1 -1
+spot death -2.39 -2.69 -0.17 4 -1
+spot death 4.96 -6.14 -0.19 3 -1
+spot ammo 2.40 -5.36 -0.57 1 -1
+spot enemy -3.74 0.58 0.22 77 -1
+spot enemy -18.15 6.69 0.53 3 -1
+spot ammo 4.42 -5.76 0.32 1 -1
+spot death -8.19 2.63 -1.35 2 -1
+spot stuck 18.49 -3.98 -0.19 6 0
+spot death -1.05 -0.52 -0.23 8 -1
+spot death -2.92 -0.93 -0.19 4 -1
+spot death -17.44 -0.35 -0.19 4 -1
+spot death -7.13 -4.79 -0.19 8 -1
+spot death 7.12 2.72 -0.96 12 -1
+spot ammo -17.11 5.42 -0.19 1 -1
+spot ammo -18.45 -5.29 -0.19 1 -1
+spot death -17.61 0.90 -0.19 1 -1
+spot death 18.29 -6.44 -0.19 1 -1
+spot death -11.11 -5.42 -0.09 4 -1
+spot stuck -18.40 -6.03 -0.19 2 -1
+spot death 11.68 -3.35 -1.35 1 -1
+spot death 11.07 6.42 -0.19 4 -1
+spot enemy 2.05 -5.46 -0.24 76 -1
+spot death -9.75 -4.13 -0.19 4 -1
+spot ammo -2.17 -4.08 0.25 1 -1
+spot death 1.21 -6.83 -0.79 7 -1
+spot death 14.66 -4.98 -0.19 1 -1
+spot death -0.06 -5.89 -0.65 5 -1
+spot death 19.07 3.20 -0.19 6 -1
+spot stuck -9.99 -4.02 -0.19 6 0
+spot enemy -17.73 -4.29 0.40 3 -1
+spot death 14.21 -7.59 -0.19 2 -1
+spot ammo -0.66 -6.01 -0.35 1 -1
+spot death -15.80 5.26 -0.19 2 -1
+spot death 21.46 0.26 -0.19 1 -1
+spot stuck 17.68 6.75 -0.19 2 2
+spot death 18.84 1.63 -0.19 5 -1
+spot enemy 6.88 -5.24 0.15 19 -1
+spot death 2.78 -5.17 -0.35 4 -1
+spot stuck -15.96 -1.57 -0.19 10 1
+spot death -4.18 -4.70 -0.19 6 -1
+spot stuck -14.10 -4.45 -0.19 9 0
+spot death -13.51 -5.36 -0.19 2 -1
+spot stuck -18.93 0.35 -0.19 1 -1
+spot stuck -14.90 -6.68 -0.19 6 2
+spot enemy 2.05 6.97 -0.34 3 -1
+spot death 18.74 -2.56 -0.19 3 -1
+spot death -2.88 0.51 -0.17 1 -1
+spot death 0.79 -3.75 -0.77 2 -1
+spot ammo 7.01 -5.56 0.01 1 -1
+spot death 4.09 0.87 -0.19 10 -1
+spot death 4.53 2.73 -0.19 8 -1
+spot stuck -15.54 -3.48 -0.19 4 1
+spot stuck -11.30 -3.14 -0.20 11 1
+spot death 9.12 -7.58 -0.19 5 -1
+spot ammo -13.22 -0.96 -1.36 1 -1
+spot ammo -23.73 -2.25 -1.36 1 -1
+spot death -4.98 2.51 -0.19 4 -1
+spot death -6.96 6.33 -0.05 5 -1
+spot stuck -19.79 1.80 -0.19 2 -1
+spot ammo 4.47 -1.36 -0.19 1 -1
+spot death 5.71 -2.85 -0.18 6 -1
+spot stuck -6.07 -2.39 -1.35 2 0
+spot death 12.43 -4.92 -0.72 1 -1
+spot stuck 9.57 -2.05 -1.06 5 1
+spot death 9.43 -2.07 -1.35 1 -1
+spot death 20.02 -4.28 -0.19 1 -1
+spot death 0.80 4.54 -0.78 5 -1
+spot stuck -7.61 1.99 -1.35 1 -1
+spot ammo -25.04 -5.00 -1.36 1 -1
+spot death 11.17 4.11 -0.04 1 -1
+spot death 9.44 2.88 -0.04 3 -1
+spot death 8.32 5.54 0.01 2 -1
+spot death 18.73 6.08 0.03 2 -1
+spot death -12.65 2.36 0.02 2 -1
+spot ammo 19.41 3.10 -0.01 1 -1
+spot death -5.64 -5.97 -0.18 3 -1
+spot stuck -9.88 3.65 -1.07 14 1
+spot death -10.00 4.25 -1.10 1 -1
+spot ammo -0.56 1.41 0.33 1 -1
+spot death -5.03 -3.59 -0.20 3 -1
+spot ammo 7.11 4.43 0.86 1 -1
+spot stuck -10.70 0.64 -1.30 1 -1
+spot stuck -11.31 2.90 -0.22 6 1
+spot death -7.92 -2.45 -1.35 1 -1
+spot death 5.15 4.61 -0.19 5 -1
+spot stuck -7.73 -0.55 -0.19 2 1
+spot death -10.46 4.57 -5.54 1 -1
+spot stuck 20.77 2.05 -0.19 1 -1
+spot death -15.84 -2.29 -0.19 2 -1
+spot death -4.18 14.28 0.01 1 -1
+spot enemy -8.09 0.38 -0.62 16 -1
+spot stuck -19.22 -4.29 -0.19 1 -1
+spot death 7.17 -0.54 -0.19 7 -1
+spot enemy 13.67 5.17 0.16 10 -1
+spot stuck -11.18 3.92 -0.19 1 -1
+spot enemy 6.59 -1.13 0.16 10 -1
+spot stuck -15.84 3.41 -0.19 2 0
+spot stuck 9.66 1.27 -0.77 3 3
+spot ammo -19.74 3.40 -0.19 1 -1
+spot death -13.75 7.39 -0.19 2 -1
+spot death -19.50 3.72 -0.19 2 -1
+spot ammo -19.19 3.51 1.49 1 -1
+spot death 7.23 -4.56 -0.19 4 -1
+spot death 7.19 -2.52 -0.19 2 -1
+spot death -17.68 4.71 -0.19 2 -1
+spot death 8.63 -3.61 -0.19 1 -1
+spot stuck 9.42 -6.82 -0.19 2 -1
+spot stuck 18.47 3.45 -0.19 6 -1
+spot ammo 15.14 5.27 2.09 1 -1
+spot death -12.11 6.51 -0.19 1 -1
+spot ammo -6.50 8.06 -0.19 1 -1
+spot stuck 0.46 -3.83 -0.73 1 0
+spot stuck -12.74 -3.63 -0.19 9 2
+spot death 6.76 0.99 -0.19 1 -1
+spot death 11.97 0.09 0.01 1 -1
+spot enemy 16.63 -7.30 0.14 8 -1
+spot death -18.89 -2.41 -0.19 2 -1
+spot stuck -15.26 1.32 -0.19 2 -1
+spot death -0.47 4.55 -0.22 4 -1
+spot stuck 15.77 3.81 -0.19 7 -1
+spot death 4.84 58.03 -1.92 1 -1
+spot death -0.40 1.05 -0.30 3 -1
+spot death -9.02 57.62 -4.05 1 -1
+spot death -46.62 -1.32 -2.96 1 -1
+spot death -64.27 -32.66 -3.36 1 -1
+spot stuck 20.01 -4.36 -0.19 1 -1
+spot death -51.55 -29.53 -3.92 1 -1
+spot death -57.39 -28.89 -3.86 1 -1
+spot death -44.04 -3.38 -2.11 1 -1
+spot stuck 14.68 -3.67 -0.19 4 1
+spot stuck -12.63 -6.26 -0.19 1 -1
+spot stuck -13.87 3.41 -0.19 2 0
+spot ammo -2.34 6.76 -0.19 1 -1
+spot death -2.53 5.92 -0.19 5 -1
+spot death -16.81 3.17 -0.19 1 -1
+spot ammo 19.47 -5.82 -0.19 1 -1
+spot death -6.19 1.88 -0.19 2 -1
+spot ammo -5.31 4.79 -3.05 1 -1
+spot death -8.40 7.43 -0.19 2 -1
+spot death -5.35 5.28 -0.19 3 -1
+spot stuck 15.63 6.78 -0.19 1 -1
+spot stuck 16.71 4.26 -0.19 1 2
+spot stuck 16.62 -4.72 -0.19 1 -1
+spot death -7.13 0.48 -4.33 1 -1
+spot death -8.34 4.20 -4.49 1 -1
+spot death -6.48 3.40 -4.49 1 -1
+spot death -8.17 -2.24 -4.49 1 -1
+spot stuck 1.70 -0.18 -0.73 1 -1
+spot death -6.80 7.94 -0.19 1 -1
+spot death -9.14 -0.73 -4.48 1 -1
+spot stuck 21.15 0.35 -0.19 1 -1
+spot ammo 13.98 -8.31 -0.19 1 -1
+spot death 15.35 4.80 0.33 1 -1
+spot death 8.15 3.69 -0.19 1 -1
+spot death 7.10 4.95 0.75 1 -1
+spot stuck -15.05 4.99 -0.19 1 -1
+spot stuck 11.05 0.30 -1.35 2 -1
+spot death -6.31 3.71 -0.19 1 -1
+spot enemy 21.16 1.11 0.16 1 -1
+spot enemy -8.07 8.97 1.04 3 -1
+spot death 2.40 5.16 -0.70 2 -1
+spot death -10.33 -2.52 -0.28 1 -1
+vside E782060D 0 0 0 0 0 0 0 1 0
+vvalue E4960321 3.78 66.3
+vvalue E77305FE 5.26 51.3
+vvalue E8780703 3.31 42.2
+vvalue E6960521 0.40 8.7
+vvalue E80B0696 0.55 21.9
+vvalue E44702D2 1.91 25.0
+vvalue E62E04B9 0.45 2.1
+vvalue E74605D1 2.23 19.3
+vvalue E701058C 5.83 35.1
+vvalue E66404EF 2.56 29.6
+vvalue E2DB0166 7.24 119.5
+vvalue E192001D 6.59 30.4
+vvalue E82906B4 10.33 101.5
+vvalue EA1F08AA 0.00 9.7
+vvalue E4F0037B 26.78 230.1
+vvalue E8970722 2.27 66.3
+vdrove E8780703
+vdrove E77305FE
+vdrove E66404EF
+vdrove E82906B4
+vdrove E76C05F7
+vdrove E8970722
+vdrove E9970822
+vdrove E81F06AA
+vdrove E93407BF
+vdrove E9E2086D
+vdrove E76705F2
+vdrove E68E0519
+vdrove E64E04D9
+vdrove E2DB0166
+vdrove E44C02D7
+vdrove E87306FE
+vseat E77305FE 1 1
+vseat E66404EF 0 1
+vseat E82906B4 0 1
+vseat E76C05F7 0 1
+vseat E8970722 1 1
+vseat E9970822 0 1
+vseat E93407BF 0 1
+vseat E9E2086D 1 1
+vseat E81F06AA 0 1
+vseat E9E2086D 0 1
+vseat E76705F2 0 1
+vseat E64E04D9 1 1
+vseat E64E04D9 0 1
+vseat E76705F2 2 1
+vseat E2DB0166 0 1
+vseat E44C02D7 0 1
+vseat E75A05E5 0 1
+vseat E87306FE 0 1
+vseat E9080793 0 1
+vseat E7B60641 0 1
+vseat E70B0596 0 1
+vseat E8970722 0 1
+vseat E76C05F7 1 1
+vseat E8780703 0 1
+vseat E68E0519 0 1
+vseat E8780703 2 1
+vseat E68E0519 1 1
+vseat E93607C1 0 1
+vseat E77205FD 0 1
+wspeed E57B0406 11.004 170
+wspeed E4B2033D 21.067 1870
+wspeed E192001D 18.139 176
+wspeed E34B01D6 6.116 611
+wspeed E500038B 21.167 31
+wspeed E3D4025F 15.678 14
+wspeed E4960321 12.009 503
+wspeed E32801B3 17.746 167
+wspeed E44702D2 21.335 4505
+wspeed E8780703 24.257 69
+wspeed E6960521 18.914 62
+wspeed E18E0019 21.124 292
+wspeed E62E04B9 6.886 639
+wspeed E77305FE 6.115 34
+wspeed E40E0299 21.390 2896
+wspeed E35001DB 17.741 484
+wspeed E3080193 18.938 118
+wspeed E2BD0148 20.925 137
+wspeed E63104BC 15.580 528
+wspeed E50B0396 20.612 4844
+wspeed E3A80233 6.242 2357
+wspeed E5BE0449 12.454 635
+wspeed E42E02B9 20.387 166
+wspeed E37401FF 8.100 73
+wspeed E4BA0345 16.744 25
+wspeed E54603D1 17.835 413
+wspeed E39E0229 21.051 2755
+wspeed E2E0016B 6.697 509
+wspeed E43902C4 19.542 97
+wspeed E2DB0166 20.868 669
+wspeed E51603A1 21.039 3700
+wspeed E35201DD 21.151 2863
+wmiss E57B0406 0.138 0.066 87 -0.058 0.154 2 0.000 0.000 0
+wmiss E4B2033D -0.073 -0.065 1712 -0.493 0.120 19 0.000 0.000 0
+wmiss E192001D 0.505 -0.232 132 0.049 -0.040 1 0.000 0.000 0
+wmiss E34B01D6 -0.072 0.048 563 -0.097 -0.022 2 0.000 0.000 0
+wmiss E500038B -0.237 0.007 29 0.000 0.000 0 0.000 0.000 0
+wmiss E3D4025F -0.076 -0.054 11 0.000 0.000 0 0.000 0.000 0
+wmiss E4960321 -0.106 0.370 174 -0.156 0.206 11 0.000 0.000 0
+wmiss E32801B3 -0.031 -0.537 115 -0.048 0.054 1 0.000 0.000 0
+wmiss E44702D2 0.005 -0.232 3843 -0.590 0.007 369 0.556 -0.044 16
+wmiss E8780703 -0.024 0.042 1 0.000 0.000 0 0.000 0.000 0
+wmiss E6960521 -0.083 -0.182 26 -0.616 0.294 9 0.000 0.000 0
+wmiss E18E0019 0.217 -0.169 46 -0.069 -0.177 17 -0.064 0.100 4
+wmiss E62E04B9 0.109 0.163 497 1.000 -0.204 79 0.473 0.028 11
+wmiss E77305FE 0.000 0.000 0 0.022 0.027 1 0.000 0.000 0
+wmiss E40E0299 0.032 0.101 2531 -0.353 0.009 142 0.000 0.000 0
+wmiss E35001DB -0.373 0.253 292 0.043 0.001 1 0.000 0.000 0
+wmiss E3080193 0.115 -0.053 103 0.147 0.058 7 0.000 0.000 0
+wmiss E2BD0148 0.280 0.047 99 -0.014 -0.101 1 0.000 0.000 0
+wmiss E63104BC 0.089 -0.318 340 -0.037 0.001 2 0.000 0.000 0
+wmiss E50B0396 -0.106 -0.061 4436 0.357 0.266 89 0.000 0.000 0
+wmiss E3A80233 -0.053 -0.045 2107 0.424 0.533 24 -0.011 0.061 4
+wmiss E5BE0449 0.130 -0.224 440 -0.041 0.317 124 0.349 0.274 9
+wmiss E42E02B9 0.287 0.011 102 0.268 0.175 7 0.000 0.000 0
+wmiss E37401FF -0.080 -0.398 27 0.000 0.000 0 0.000 0.000 0
+wmiss E4BA0345 -0.146 -0.071 10 -0.011 -0.008 1 0.000 0.000 0
+wmiss E54603D1 -0.203 -0.480 209 0.001 0.218 10 0.000 0.000 0
+wmiss E39E0229 0.074 0.003 2570 0.288 0.317 39 0.000 0.000 0
+wmiss E2E0016B 0.337 -0.164 439 0.390 -0.290 31 0.000 0.000 0
+wmiss E43902C4 -0.490 -0.203 60 0.000 0.000 0 0.000 0.000 0
+wmiss E2DB0166 -0.439 0.060 372 0.183 -1.000 50 0.000 0.000 0
+wmiss E51603A1 -0.054 0.230 3361 0.777 -0.334 111 0.000 0.000 0
+wmiss E35201DD 0.139 -0.117 2605 -0.300 0.576 48 0.000 0.000 0
+node -8.16 3.15 -0.14
+node -3.09 6.57 -0.15
+node -1.93 6.22 -0.19
+node -1.02 5.43 -0.19
+node -0.42 4.35 -0.19
+node 0.10 3.27 -0.34
+node 0.43 2.12 -0.46
+node 1.20 1.26 -0.82
+node -0.25 1.13 -0.42
+node 0.51 0.26 -0.82
+node -18.58 5.07 -0.14
+node -17.38 4.85 -0.19
+node -16.19 4.69 -0.19
+node -14.99 4.61 -0.19
+node -13.78 4.72 -0.19
+node -12.64 4.28 -0.19
+node -12.81 5.47 -0.19
+node -11.60 5.59 -0.19
+node -14.21 5.84 -0.19
+node -15.84 5.84 -0.19
+node -13.48 6.81 -0.19
+node -12.64 7.69 -0.19
+node -11.76 8.57 -0.19
+node -9.30 7.43 -0.19
+node -10.40 6.89 -0.19
+node -15.86 -5.98 -0.14
+node -16.93 -5.42 -0.19
+node -16.17 -4.48 -0.19
+node -16.55 -3.33 -0.19
+node -16.72 -2.13 -0.19
+node -17.64 -1.35 -0.19
+node -18.48 -0.44 -0.19
+node -19.30 0.48 -0.19
+node -19.88 1.55 -0.19
+node -9.46 -4.56 -0.15
+node -8.24 -4.64 -0.19
+node -7.02 -4.71 -0.19
+node -5.74 -4.76 -0.19
+node -4.54 -4.73 -0.19
+node -3.82 -3.76 -0.19
+node -2.87 -2.96 -0.18
+node -1.95 -2.18 -0.17
+node -1.91 -0.98 -0.19
+node -1.81 0.24 -0.07
+node -0.83 -0.48 -0.33
+node 2.11 1.42 -0.59
+node -9.84 -6.20 -0.14
+node -10.81 -5.49 -0.19
+node -12.01 -5.74 -0.19
+node -12.90 -4.90 -0.19
+node -13.01 -6.43 -0.19
+node -13.80 -4.10 -0.19
+node -15.03 -4.10 -0.19
+node -15.61 -5.18 -0.19
+node 17.26 -6.72 -0.15
+node 16.12 -7.09 -0.19
+node 15.00 -6.62 -0.19
+node 15.42 -8.12 -0.19
+node 14.27 -7.67 -0.19
+node 13.13 -7.29 -0.19
+node 12.01 -6.83 -0.19
+node 10.88 -6.28 -0.19
+node 9.92 -5.55 -0.19
+node -17.47 -4.78 -0.19
+node -18.96 2.18 -0.19
+node -17.76 2.18 -0.19
+node -16.94 3.06 -0.19
+node 14.22 4.90 -0.15
+node 14.17 6.10 -0.19
+node 13.08 5.28 -0.19
+node 11.92 4.96 -0.19
+node 10.70 4.62 -0.19
+node 9.54 4.30 -0.19
+node 8.32 4.02 -0.19
+node -7.99 1.91 -0.19
+node -7.99 0.71 -0.19
+node -7.75 -0.53 -0.19
+node -7.49 -1.71 -0.19
+node -7.49 -2.90 -0.09
+node 20.19 3.59 -0.15
+node 19.01 4.05 -0.19
+node 17.79 4.31 -0.19
+node 16.54 4.41 -0.19
+node 7.17 3.66 -0.19
+node 6.28 4.52 -0.19
+node 6.12 3.03 -0.23
+node 4.98 2.60 -0.16
+node 4.54 1.46 -0.19
+node 3.36 1.70 -0.19
+node 1.08 -1.15 -0.81
+node 2.20 -1.05 -0.34
+node 3.38 -1.19 -0.19
+node 3.98 5.76 -0.14
+node 3.06 6.63 -0.19
+node 1.96 6.85 -0.66
+node 0.82 7.26 -0.81
+node 0.13 6.25 -0.60
+node -0.20 5.12 -0.32
+node -2.07 4.37 -0.17
+node -3.14 3.81 -0.22
+node 1.21 5.72 -0.81
+node -19.69 -0.94 -0.19
+node 19.23 -5.13 -0.20
+node 18.20 -4.49 -0.19
+node 16.98 -4.43 -0.19
+node 15.74 -4.43 -0.19
+node 14.53 -4.44 -0.19
+node 13.32 -4.79 -0.19
+node 12.19 -5.22 -0.19
+node 17.29 -4.39 0.73
+node 11.79 -4.46 -1.03
+node 18.83 6.07 -0.15
+node 17.77 6.73 -0.19
+node 18.78 1.18 -0.14
+node 19.95 0.87 -0.19
+node 19.49 2.16 -0.19
+node 20.53 -0.19 -0.19
+node -18.76 -1.35 -0.19
+node -18.02 -2.40 -0.19
+node -19.03 -3.08 -0.19
+node -18.36 -5.95 -0.14
+node -18.93 -4.30 -0.19
+node -8.63 -6.27 -0.19
+node -7.48 -6.62 -0.19
+node -5.10 -5.67 -0.14
+node -4.88 -3.11 -1.05
+node -4.81 -2.06 -0.15
+node -14.40 8.14 -0.15
+node -17.38 0.99 -0.19
+node -6.57 -0.10 -0.19
+node -5.37 -0.09 -0.19
+node -4.11 -0.07 -0.19
+node -3.15 -0.83 -0.19
+node 0.16 -1.19 -0.71
+node 4.23 -1.63 -0.18
+node 5.11 -2.52 -0.19
+node 6.20 -3.11 -0.19
+node 7.32 -3.71 -0.20
+node 8.46 -3.20 0.03
+node 8.74 -2.04 -0.19
+node 7.99 -1.06 -0.19
+node 7.47 0.10 -0.19
+node 6.94 1.18 -0.19
+node 4.77 3.78 -0.18
+node 17.76 5.54 -0.19
+node 16.79 6.27 -0.19
+node 15.31 4.26 -0.19
+node 10.59 5.52 -0.19
+node 19.22 0.27 -0.19
+node 1.68 -2.28 -0.64
+node 1.97 -3.78 -0.60
+node -9.21 5.85 -0.19
+node -8.05 5.42 -0.19
+node 11.94 -9.10 0.27
+node 12.94 -8.57 -0.14
+node 11.86 -7.97 -0.19
+node 20.75 2.52 -0.19
+node 19.07 -0.97 -0.19
+node 19.13 -2.22 -0.19
+node 19.07 -3.43 -0.19
+node -0.39 -6.45 -0.37
+node -0.38 -5.24 -0.53
+node 0.15 -4.16 -0.67
+node -1.57 -5.17 -0.19
+node -2.80 -5.03 -0.19
+node -1.87 -4.01 -0.19
+node -6.25 -6.63 -0.19
+node 10.74 -8.93 0.15
+node 15.08 -5.40 -0.19
+node 18.29 -5.72 -0.19
+node -10.62 -6.63 0.68
+node -14.15 -5.56 0.53
+node 6.86 2.29 -0.91
+node -18.38 3.84 -0.19
+node -3.49 -2.37 -0.20
+node 10.62 -7.73 -0.19
+node 9.88 -8.23 0.63
+node 9.48 -6.95 -0.19
+node -1.19 -3.58 0.35
+node -3.21 0.40 -0.19
+node -2.33 0.93 0.45
+node -2.19 2.12 0.17
+node -8.05 4.43 0.52
+node -9.76 4.86 -0.69
+node -8.44 7.17 0.03
+node -7.31 7.60 -0.19
+node -6.44 7.72 0.63
+node -6.30 6.85 -0.19
+node -5.54 5.90 -0.19
+node -5.55 4.62 -0.21
+node -5.35 3.36 -0.20
+node -4.99 2.14 -0.19
+node -4.79 0.89 -0.19
+node 16.12 -6.21 -0.19
+node 13.67 -6.00 -0.19
+node 20.27 -1.05 -0.19
+node 20.66 -2.19 -0.19
+node 9.61 6.29 -0.15
+node 2.18 0.24 -0.30
+node -4.97 -2.96 -2.07
+node -4.93 -2.93 -3.02
+node -4.87 -2.92 -3.95
+node 6.51 -5.69 -0.15
+node 5.31 -5.85 -0.19
+node 4.04 -5.91 -0.19
+node 2.79 -5.78 -0.23
+node 1.71 -5.54 -0.75
+node -10.75 7.90 -0.19
+node -9.70 3.84 -1.34
+node -8.80 3.03 -1.35
+node -7.91 2.21 -1.35
+node -6.15 -3.60 -0.19
+node 8.39 5.25 -0.19
+node 4.95 5.04 -0.19
+node 6.77 5.63 -0.19
+node 7.92 2.80 -1.22
+node 20.15 -2.86 -0.19
+node -4.35 -1.30 -0.19
+node 2.81 5.36 -0.29
+node -0.68 0.39 -0.21
+node -1.30 1.44 -0.19
+node 8.49 2.82 -0.19
+node -16.91 6.43 -0.19
+node 11.07 -2.96 -1.35
+node 0.75 -4.71 -0.74
+node 0.73 -6.83 -0.79
+node 1.85 -7.35 -0.79
+node -4.09 5.85 -0.19
+node 3.54 0.50 -0.19
+node 9.88 -3.14 -1.35
+node 1.05 4.49 -0.80
+node -15.81 7.68 -0.19
+node -14.80 6.92 -0.19
+node 14.35 -8.87 -0.19
+node -1.03 -2.55 0.99
+node -0.90 -1.35 0.79
+node -5.94 -2.33 -0.19
+node -0.10 -4.12 0.51
+node 17.51 6.39 0.72
+node 18.70 -3.28 0.71
+node 8.57 -7.78 -0.19
+node 8.01 -6.71 -0.19
+node 7.04 -7.46 -0.19
+node -0.77 -6.22 0.70
+node 4.21 -4.62 -0.19
+node -15.40 1.65 -0.14
+node -15.62 0.43 -0.19
+node -15.84 -0.77 -0.19
+node -19.50 3.29 -0.19
+node 3.10 -3.96 -0.19
+node -13.39 -2.96 -0.19
+node -12.87 -1.85 -0.19
+node -14.94 -6.64 0.25
+node 1.25 2.93 -0.81
+node 2.42 2.42 0.14
+node 15.64 6.68 -0.19
+node -15.25 -2.51 0.02
+node 6.24 -6.89 -0.19
+node -3.01 5.29 -0.19
+node -17.03 -0.23 -0.19
+node -5.95 -2.58 -1.35
+node -12.26 -3.46 -0.19
+node -11.05 -3.49 -0.19
+node -16.62 1.66 -0.19
+node 19.12 4.85 0.72
+node 0.94 -3.16 -0.28
+node 1.00 2.80 0.30
+node -4.05 3.01 -0.19
+node 9.05 2.33 -1.35
+node 10.11 1.78 -1.35
+node -3.32 1.89 -0.19
+node 9.57 -1.97 -1.35
+node 21.18 0.15 0.89
+node 1.38 0.46 -0.83
+node 20.68 1.24 0.72
+node 18.61 2.19 0.63
+node -7.18 -2.81 -1.35
+node -7.55 -0.89 -1.29
+node -1.27 6.24 0.72
+node 5.77 0.84 -0.19
+node 18.47 3.44 -0.19
+node -3.90 -5.82 -0.19
+node -3.55 -4.66 -0.19
+node 2.89 -0.54 -0.19
+node 11.20 -5.54 -0.16
+node 12.43 -3.85 -1.35
+node -12.17 6.98 -0.19
+node -17.73 -3.74 -0.19
+node -0.29 6.04 0.46
+node -17.88 6.34 -0.19
+node -7.29 0.81 -1.35
+node -8.37 0.26 -1.35
+node -9.62 -0.00 -1.35
+node -10.78 0.40 -1.35
+node -10.39 1.71 -0.61
+node -10.66 2.83 -0.17
+node -11.73 3.41 -0.19
+node -10.91 -0.82 -1.26
+node -10.73 -1.93 -0.66
+node -9.53 -3.52 0.53
+node -10.38 4.48 -2.16
+node -10.41 4.57 -4.15
+node 15.88 5.71 0.74
+node -15.39 -5.71 0.88
+node 7.19 -2.42 -0.19
+node 9.97 4.40 0.72
+node -11.12 4.39 0.24
+node -10.07 4.45 0.88
+node -13.48 3.41 -0.19
+node -15.80 3.47 0.73
+node 4.73 0.24 -0.19
+node 11.64 6.15 -0.19
+node 12.64 6.83 -0.19
+node -8.70 -3.03 -0.19
+node 13.55 -9.79 -0.17
+node 8.63 2.83 0.72
+node 4.22 -0.41 0.23
+node -17.17 2.82 0.72
+node -14.60 8.33 0.75
+node 12.06 4.25 0.72
+node 6.81 -1.26 -0.19
+node 5.43 -0.77 -0.19
+node 6.22 -0.28 -0.19
+node 5.89 -4.66 -0.19
+node 8.24 1.04 -0.19
+node 8.98 0.06 -0.18
+node 10.11 0.48 -0.19
+node -11.61 -4.99 0.68
+node 10.31 -3.27 -0.14
+node 10.11 -2.10 0.09
+node 9.52 -1.08 0.44
+node -14.53 -0.10 -0.19
+node -14.20 -2.06 0.42
+node 10.84 4.14 0.82
+node -14.69 3.41 -0.19
+node -14.11 3.40 0.72
+node -13.77 2.22 -0.19
+node -17.26 7.33 0.53
+node -15.47 4.62 0.89
+node -8.92 4.17 -0.19
+node -8.98 8.55 0.21
+node -8.21 9.17 0.93
+node 9.53 -2.83 0.46
+node 8.62 1.90 0.58
+node 7.42 2.07 0.54
+node 10.11 0.58 -1.35
+node 19.72 -4.79 0.87
+node -10.20 -1.94 0.35
+node -4.23 7.05 -0.19
+node 17.08 -3.32 -0.14
+node 16.64 -2.22 0.26
+node 16.49 -1.14 0.88
+node 16.66 0.06 0.85
+node 16.83 1.32 0.84
+node 16.95 2.44 0.34
+node 5.95 1.96 -0.18
+node 15.38 2.53 -0.19
+node -8.60 -4.20 0.90
+node -10.65 -4.24 0.69
+node 17.56 1.06 -0.19
+node 19.95 4.80 -0.19
+node 20.04 -4.18 -0.19
+node -6.36 1.08 -0.19
+node -6.17 2.47 -0.19
+node -13.58 -0.76 0.25
+node 14.69 -3.63 0.68
+node 13.75 -3.51 -0.19
+node 12.55 -3.28 -0.19
+node -12.96 3.09 0.85
+node -13.78 1.01 -0.19
+node -13.60 2.02 0.71
+node 17.05 -0.03 -0.19
+node 17.72 -1.04 -0.19
+node 5.06 -7.17 -0.19
+node -2.87 4.18 0.71
+node -6.34 6.50 0.72
+node -4.96 4.58 0.84
+node -9.51 3.22 0.40
+node -6.36 5.37 0.52
+node 5.64 6.10 -0.19
+node 4.16 -3.19 0.13
+node -13.00 -5.62 0.88
+node 2.33 4.24 -0.33
+node 0.38 -5.18 0.84
+node -4.98 -3.30 -0.13
+node 16.16 4.44 0.86
+node -3.93 0.44 0.72
+node -15.39 -4.51 0.89
+node 1.37 0.72 0.20
+node 3.17 -2.75 0.98
+node -7.31 6.66 0.58
+node 2.72 1.46 0.85
+node -0.49 1.55 0.72
+node 15.56 -3.23 -0.19
+node 12.92 -2.17 -0.54
+node -6.24 4.10 0.63
+node -5.92 2.63 0.75
+node 17.74 4.38 0.74
+node 14.84 3.41 0.53
+node 14.54 -7.96 0.72
+node 13.98 2.96 -0.19
+node 12.74 2.98 -0.19
+node 7.10 5.56 0.72
+node 10.78 -4.41 -0.19
+node 7.55 3.32 0.90
+node -16.28 5.51 0.89
+node 11.32 0.13 -1.35
+node 10.00 -0.64 -1.35
+node 10.18 -5.45 0.90
+node -2.24 -2.69 0.87
+node -7.04 8.79 1.05
+node -10.13 8.95 -0.05
+node -15.14 -1.41 0.81
+node 3.49 -6.79 0.45
+edge 0 74 0
+edge 0 377 0
+edge 0 339 1
+edge 0 151 0
+edge 1 2 0
+edge 1 227 0
+edge 1 258 0
+edge 1 348 0
+edge 2 3 0
+edge 2 98 0
+edge 2 258 0
+edge 2 278 0
+edge 3 4 0
+edge 3 97 0
+edge 3 98 0
+edge 3 5 0
+edge 3 96 0
+edge 3 230 0
+edge 3 278 0
+edge 4 5 0
+edge 4 97 0
+edge 4 98 0
+edge 4 230 0
+edge 5 6 0
+edge 5 8 0
+edge 5 230 0
+edge 5 253 0
+edge 5 266 0
+edge 5 97 0
+edge 6 7 0
+edge 6 8 0
+edge 6 9 0
+edge 6 45 0
+edge 6 219 0
+edge 6 253 0
+edge 6 266 0
+edge 7 8 0
+edge 7 9 0
+edge 7 45 0
+edge 7 90 0
+edge 7 89 0
+edge 7 149 0
+edge 7 253 0
+edge 8 9 0
+edge 8 45 0
+edge 8 219 0
+edge 8 220 0
+edge 8 273 0
+edge 9 44 0
+edge 9 89 0
+edge 9 45 0
+edge 9 133 0
+edge 9 149 0
+edge 10 11 0
+edge 10 173 0
+edge 10 222 0
+edge 10 289 0
+edge 10 248 0
+edge 11 12 0
+edge 11 66 0
+edge 11 173 0
+edge 11 222 0
+edge 11 289 0
+edge 11 309 0
+edge 11 405 0
+edge 12 13 0
+edge 12 19 0
+edge 12 66 0
+edge 12 18 0
+edge 12 20 0
+edge 12 16 0
+edge 12 222 0
+edge 13 14 0
+edge 13 18 0
+edge 13 20 0
+edge 13 16 0
+edge 13 15 0
+edge 13 19 0
+edge 13 308 1
+edge 14 15 0
+edge 14 16 0
+edge 14 18 0
+edge 14 308 1
+edge 14 334 1
+edge 15 16 1
+edge 15 183 1
+edge 15 296 1
+edge 15 308 0
+edge 15 306 0
+edge 15 17 1
+edge 16 17 0
+edge 16 20 0
+edge 16 18 0
+edge 16 286 0
+edge 17 20 0
+edge 17 24 0
+edge 17 21 0
+edge 17 183 0
+edge 17 286 0
+edge 17 306 1
+edge 18 19 0
+edge 18 20 0
+edge 18 127 0
+edge 18 66 0
+edge 19 222 0
+edge 19 232 0
+edge 19 231 0
+edge 20 21 0
+edge 20 127 0
+edge 20 232 0
+edge 21 22 0
+edge 21 127 0
+edge 21 286 0
+edge 22 23 0
+edge 22 207 0
+edge 22 286 0
+edge 23 24 0
+edge 23 151 0
+edge 23 184 0
+edge 23 207 0
+edge 23 340 0
+edge 24 151 0
+edge 24 183 0
+edge 24 286 0
+edge 24 207 0
+edge 24 152 0
+edge 24 184 0
+edge 25 26 0
+edge 25 27 0
+edge 25 53 0
+edge 25 252 1
+edge 25 303 0
+edge 26 27 0
+edge 26 63 0
+edge 26 120 0
+edge 26 53 0
+edge 27 28 1
+edge 27 52 1
+edge 27 63 0
+edge 27 53 1
+edge 27 171 0
+edge 27 29 0
+edge 28 29 1
+edge 28 63 1
+edge 28 30 1
+edge 28 118 1
+edge 28 117 1
+edge 28 52 1
+edge 28 247 0
+edge 29 30 1
+edge 29 247 1
+edge 29 118 1
+edge 29 256 1
+edge 30 31 0
+edge 30 117 0
+edge 30 118 0
+edge 30 119 0
+edge 30 259 0
+edge 30 101 0
+edge 31 32 0
+edge 31 101 0
+edge 31 117 0
+edge 31 128 0
+edge 31 259 0
+edge 31 247 0
+edge 31 119 0
+edge 32 33 0
+edge 32 65 1
+edge 32 64 1
+edge 32 128 0
+edge 32 66 1
+edge 32 101 0
+edge 33 64 0
+edge 33 65 0
+edge 33 66 0
+edge 34 35 0
+edge 34 46 0
+edge 34 122 0
+edge 34 47 0
+edge 34 48 0
+edge 34 123 0
+edge 34 262 3
+edge 34 299 1
+edge 35 36 0
+edge 35 123 0
+edge 35 122 0
+edge 35 46 0
+edge 35 78 1
+edge 35 299 1
+edge 35 357 0
+edge 36 37 0
+edge 36 123 0
+edge 36 124 0
+edge 36 122 0
+edge 36 211 0
+edge 37 38 0
+edge 37 124 0
+edge 37 126 0
+edge 37 211 0
+edge 37 166 0
+edge 37 164 0
+edge 37 384 0
+edge 38 39 0
+edge 38 124 0
+edge 38 164 0
+edge 38 125 0
+edge 38 211 0
+edge 38 126 0
+edge 38 281 0
+edge 39 40 0
+edge 39 125 0
+edge 39 174 0
+edge 39 126 0
+edge 39 165 0
+edge 39 164 0
+edge 39 211 0
+edge 40 41 0
+edge 40 125 0
+edge 40 174 0
+edge 40 165 0
+edge 40 126 0
+edge 40 178 0
+edge 40 384 0
+edge 41 42 0
+edge 41 132 0
+edge 41 178 0
+edge 41 174 0
+edge 41 235 0
+edge 42 43 0
+edge 42 44 0
+edge 42 132 0
+edge 42 179 0
+edge 42 217 0
+edge 42 180 0
+edge 42 219 0
+edge 43 219 0
+edge 43 179 0
+edge 43 180 0
+edge 43 132 0
+edge 43 220 0
+edge 44 133 0
+edge 44 89 0
+edge 44 149 0
+edge 44 174 0
+edge 44 219 0
+edge 44 235 0
+edge 45 88 0
+edge 45 90 0
+edge 45 198 0
+edge 45 89 0
+edge 46 47 0
+edge 46 122 0
+edge 46 48 0
+edge 46 170 0
+edge 46 123 0
+edge 46 327 0
+edge 47 48 0
+edge 47 262 2
+edge 47 327 0
+edge 47 170 0
+edge 47 358 0
+edge 48 49 0
+edge 48 50 0
+edge 48 327 0
+edge 48 381 0
+edge 49 50 0
+edge 49 51 3
+edge 49 171 0
+edge 49 252 0
+edge 49 261 1
+edge 49 327 1
+edge 49 381 0
+edge 50 171 0
+edge 50 252 1
+edge 50 327 0
+edge 51 52 1
+edge 51 171 0
+edge 51 250 1
+edge 51 252 0
+edge 52 53 1
+edge 52 171 2
+edge 52 256 1
+edge 52 250 0
+edge 52 252 2
+edge 53 171 1
+edge 53 303 0
+edge 53 252 1
+edge 53 387 0
+edge 54 55 0
+edge 54 109 0
+edge 54 193 0
+edge 54 169 0
+edge 54 104 0
+edge 55 56 0
+edge 55 57 0
+edge 55 168 0
+edge 55 193 0
+edge 56 57 0
+edge 56 58 0
+edge 56 59 0
+edge 56 168 0
+edge 56 193 0
+edge 56 194 0
+edge 57 58 0
+edge 57 233 0
+edge 58 59 0
+edge 58 194 0
+edge 58 154 0
+edge 58 233 0
+edge 58 399 0
+edge 59 60 0
+edge 59 154 0
+edge 59 155 0
+edge 59 108 0
+edge 59 194 0
+edge 59 168 0
+edge 60 61 0
+edge 60 155 0
+edge 60 175 0
+edge 60 108 0
+edge 60 110 0
+edge 60 62 0
+edge 60 194 0
+edge 61 62 0
+edge 61 108 0
+edge 61 110 0
+edge 61 175 0
+edge 61 177 0
+edge 61 284 0
+edge 61 223 1
+edge 62 110 0
+edge 62 108 0
+edge 62 177 1
+edge 62 175 0
+edge 62 107 0
+edge 62 284 0
+edge 63 120 0
+edge 63 119 0
+edge 63 121 0
+edge 63 118 0
+edge 63 117 0
+edge 64 65 0
+edge 64 128 0
+edge 64 173 0
+edge 64 248 0
+edge 65 66 0
+edge 65 128 0
+edge 65 173 0
+edge 65 248 0
+edge 65 263 0
+edge 66 173 0
+edge 66 128 0
+edge 67 68 0
+edge 67 69 0
+edge 67 146 1
+edge 67 302 0
+edge 67 255 0
+edge 67 398 1
+edge 68 69 0
+edge 68 70 0
+edge 68 145 0
+edge 68 255 0
+edge 68 311 0
+edge 68 319 0
+edge 68 302 0
+edge 69 70 0
+edge 69 311 0
+edge 69 319 0
+edge 69 312 0
+edge 70 71 0
+edge 70 147 0
+edge 70 311 0
+edge 70 319 0
+edge 70 333 0
+edge 70 72 0
+edge 71 72 0
+edge 71 147 0
+edge 71 311 0
+edge 71 319 0
+edge 72 73 1
+edge 72 197 0
+edge 72 147 0
+edge 72 212 0
+edge 72 305 0
+edge 72 333 0
+edge 73 83 1
+edge 73 212 0
+edge 73 221 1
+edge 73 84 0
+edge 73 315 0
+edge 73 215 0
+edge 73 214 0
+edge 74 75 0
+edge 75 76 0
+edge 76 77 0
+edge 76 129 1
+edge 77 78 0
+edge 77 236 1
+edge 77 129 1
+edge 78 122 0
+edge 78 123 1
+edge 78 211 1
+edge 78 299 0
+edge 78 313 1
+edge 78 236 1
+edge 79 80 0
+edge 79 115 0
+edge 79 156 0
+edge 79 280 1
+edge 79 264 0
+edge 79 360 0
+edge 80 81 0
+edge 80 111 0
+edge 80 115 0
+edge 80 144 0
+edge 80 264 0
+edge 80 113 0
+edge 80 280 0
+edge 81 82 0
+edge 81 144 1
+edge 81 111 0
+edge 81 280 0
+edge 81 264 0
+edge 81 354 1
+edge 81 275 0
+edge 82 144 0
+edge 82 146 1
+edge 82 354 1
+edge 82 280 0
+edge 82 356 1
+edge 82 385 0
+edge 82 397 0
+edge 83 84 0
+edge 83 85 0
+edge 83 221 0
+edge 83 172 0
+edge 83 212 1
+edge 83 86 0
+edge 83 215 0
+edge 84 85 0
+edge 84 212 0
+edge 84 143 0
+edge 84 213 0
+edge 84 214 0
+edge 84 215 0
+edge 85 86 1
+edge 85 142 0
+edge 85 143 0
+edge 85 172 0
+edge 85 87 0
+edge 85 279 0
+edge 86 87 0
+edge 86 143 0
+edge 86 88 0
+edge 86 279 0
+edge 86 310 0
+edge 86 321 0
+edge 87 88 0
+edge 87 228 0
+edge 87 142 0
+edge 87 279 0
+edge 87 316 0
+edge 87 310 0
+edge 88 228 0
+edge 88 254 0
+edge 88 198 0
+edge 88 230 0
+edge 88 253 0
+edge 89 90 0
+edge 89 133 0
+edge 89 149 0
+edge 89 198 0
+edge 90 91 0
+edge 90 133 0
+edge 90 149 0
+edge 90 228 0
+edge 90 198 0
+edge 91 134 0
+edge 91 228 0
+edge 91 149 0
+edge 91 316 0
+edge 91 283 0
+edge 92 93 0
+edge 92 143 0
+edge 92 213 0
+edge 92 218 0
+edge 92 253 0
+edge 92 379 0
+edge 93 94 0
+edge 93 218 0
+edge 94 95 0
+edge 94 100 0
+edge 94 218 0
+edge 95 96 0
+edge 95 100 0
+edge 96 97 0
+edge 96 100 0
+edge 96 288 0
+edge 97 100 0
+edge 97 230 0
+edge 97 288 0
+edge 98 99 0
+edge 98 258 0
+edge 99 180 0
+edge 99 181 0
+edge 99 227 0
+edge 99 267 0
+edge 99 258 0
+edge 99 270 0
+edge 99 374 0
+edge 100 218 0
+edge 100 230 0
+edge 100 382 0
+edge 101 117 0
+edge 101 119 0
+edge 102 103 0
+edge 102 159 0
+edge 102 169 0
+edge 102 104 1
+edge 102 216 0
+edge 102 346 0
+edge 102 361 0
+edge 103 104 1
+edge 103 159 0
+edge 103 109 0
+edge 103 169 0
+edge 103 158 1
+edge 103 216 0
+edge 103 195 1
+edge 104 105 0
+edge 104 109 0
+edge 104 193 0
+edge 104 169 0
+edge 105 106 0
+edge 105 109 0
+edge 105 168 0
+edge 105 193 0
+edge 105 365 0
+edge 105 349 1
+edge 105 393 0
+edge 106 107 1
+edge 106 168 0
+edge 106 108 1
+edge 106 110 0
+edge 106 194 0
+edge 106 223 0
+edge 106 365 0
+edge 107 108 0
+edge 107 194 0
+edge 107 366 1
+edge 108 110 0
+edge 108 194 0
+edge 109 159 1
+edge 109 169 0
+edge 109 193 0
+edge 109 158 1
+edge 110 175 0
+edge 110 177 0
+edge 110 223 1
+edge 111 112 0
+edge 111 144 0
+edge 111 264 0
+edge 111 360 0
+edge 112 144 0
+edge 112 238 0
+edge 112 145 0
+edge 112 302 0
+edge 113 114 0
+edge 113 115 0
+edge 113 148 0
+edge 113 156 0
+edge 113 275 1
+edge 113 157 0
+edge 113 274 0
+edge 114 116 0
+edge 114 148 0
+edge 114 156 0
+edge 114 115 0
+edge 114 272 0
+edge 114 274 0
+edge 114 275 1
+edge 115 156 0
+edge 115 144 0
+edge 115 275 1
+edge 115 280 1
+edge 116 148 0
+edge 116 195 0
+edge 116 272 0
+edge 116 274 0
+edge 117 118 0
+edge 117 119 0
+edge 117 121 0
+edge 118 119 0
+edge 118 121 0
+edge 118 287 0
+edge 119 120 0
+edge 119 121 0
+edge 120 121 0
+edge 121 287 0
+edge 122 123 0
+edge 122 124 0
+edge 122 166 0
+edge 123 166 0
+edge 123 124 0
+edge 124 166 0
+edge 124 211 0
+edge 124 281 0
+edge 125 126 0
+edge 125 174 0
+edge 125 199 0
+edge 125 211 0
+edge 125 165 0
+edge 126 174 0
+edge 126 217 0
+edge 126 211 0
+edge 127 231 0
+edge 127 232 0
+edge 127 318 0
+edge 128 263 0
+edge 128 259 0
+edge 129 130 0
+edge 129 362 0
+edge 129 236 0
+edge 130 131 0
+edge 130 179 0
+edge 130 192 0
+edge 130 217 0
+edge 130 236 0
+edge 130 362 0
+edge 131 132 0
+edge 131 217 0
+edge 131 179 0
+edge 131 192 0
+edge 131 386 0
+edge 132 174 0
+edge 132 179 0
+edge 132 217 0
+edge 133 149 0
+edge 134 135 0
+edge 134 283 0
+edge 134 321 0
+edge 134 316 0
+edge 134 322 0
+edge 134 380 0
+edge 135 136 0
+edge 135 304 0
+edge 135 244 0
+edge 135 321 0
+edge 135 320 0
+edge 135 322 0
+edge 135 380 0
+edge 136 137 0
+edge 136 304 0
+edge 136 320 0
+edge 136 323 0
+edge 137 138 0
+edge 137 202 0
+edge 137 304 0
+edge 137 323 0
+edge 138 139 1
+edge 138 304 0
+edge 138 342 1
+edge 139 140 2
+edge 139 329 0
+edge 139 304 1
+edge 139 320 1
+edge 139 342 0
+edge 139 330 0
+edge 140 141 0
+edge 140 304 0
+edge 140 320 0
+edge 141 142 0
+edge 141 279 0
+edge 141 320 0
+edge 141 322 0
+edge 141 324 0
+edge 141 325 0
+edge 142 279 0
+edge 142 172 1
+edge 142 221 0
+edge 142 215 2
+edge 142 322 0
+edge 143 213 0
+edge 144 145 0
+edge 144 238 0
+edge 145 238 0
+edge 145 255 0
+edge 145 302 0
+edge 146 356 1
+edge 146 385 0
+edge 146 302 0
+edge 146 398 1
+edge 147 197 0
+edge 147 311 0
+edge 147 319 0
+edge 147 305 0
+edge 148 157 0
+edge 148 195 0
+edge 149 150 0
+edge 150 162 0
+edge 150 224 0
+edge 150 206 0
+edge 150 205 0
+edge 150 249 0
+edge 150 165 0
+edge 150 265 0
+edge 151 152 0
+edge 151 183 0
+edge 151 184 0
+edge 151 307 0
+edge 151 339 0
+edge 152 182 0
+edge 152 184 0
+edge 152 183 0
+edge 152 339 1
+edge 152 390 0
+edge 153 154 0
+edge 153 155 0
+edge 153 167 0
+edge 153 240 0
+edge 153 314 0
+edge 154 155 0
+edge 154 233 0
+edge 155 167 0
+edge 155 175 0
+edge 156 280 0
+edge 156 274 0
+edge 157 158 0
+edge 157 195 0
+edge 158 159 0
+edge 158 196 0
+edge 158 216 0
+edge 158 195 0
+edge 158 239 0
+edge 159 216 0
+edge 159 239 0
+edge 159 361 0
+edge 159 195 0
+edge 160 161 0
+edge 160 163 0
+edge 160 224 0
+edge 160 225 0
+edge 160 226 0
+edge 160 243 0
+edge 160 205 0
+edge 161 162 0
+edge 161 163 0
+edge 161 206 0
+edge 161 224 0
+edge 161 165 0
+edge 161 225 0
+edge 161 237 0
+edge 162 224 0
+edge 162 163 0
+edge 162 237 0
+edge 162 265 0
+edge 163 164 0
+edge 163 165 0
+edge 163 224 0
+edge 163 243 0
+edge 163 178 0
+edge 164 165 0
+edge 164 281 0
+edge 164 282 0
+edge 164 224 0
+edge 165 178 0
+edge 167 176 0
+edge 167 175 0
+edge 168 193 0
+edge 168 194 0
+edge 169 193 0
+edge 169 346 0
+edge 170 327 0
+edge 171 252 0
+edge 171 303 0
+edge 172 215 1
+edge 172 221 0
+edge 172 344 0
+edge 172 355 0
+edge 173 248 0
+edge 174 217 0
+edge 175 176 0
+edge 175 177 0
+edge 176 240 0
+edge 176 241 0
+edge 176 177 0
+edge 177 240 0
+edge 177 241 1
+edge 178 234 0
+edge 178 237 0
+edge 179 180 0
+edge 179 192 0
+edge 179 217 0
+edge 180 181 0
+edge 180 220 0
+edge 180 270 0
+edge 180 219 0
+edge 181 270 0
+edge 181 220 0
+edge 181 267 0
+edge 182 183 1
+edge 182 307 0
+edge 182 339 0
+edge 182 377 1
+edge 182 189 0
+edge 183 208 1
+edge 183 296 1
+edge 184 185 0
+edge 184 390 0
+edge 184 187 0
+edge 184 340 0
+edge 185 186 0
+edge 185 187 0
+edge 185 390 0
+edge 186 187 0
+edge 186 390 0
+edge 187 188 0
+edge 187 375 0
+edge 187 378 0
+edge 187 348 0
+edge 187 390 0
+edge 188 189 0
+edge 188 227 0
+edge 188 348 0
+edge 188 378 0
+edge 189 190 0
+edge 189 376 0
+edge 189 378 0
+edge 189 395 1
+edge 190 191 0
+edge 190 267 0
+edge 190 363 0
+edge 190 395 0
+edge 191 192 0
+edge 191 267 0
+edge 191 270 0
+edge 191 363 0
+edge 191 362 0
+edge 191 396 0
+edge 192 270 0
+edge 192 363 0
+edge 192 362 0
+edge 195 196 0
+edge 195 216 0
+edge 196 216 0
+edge 197 212 0
+edge 198 273 0
+edge 198 228 0
+edge 198 283 0
+edge 198 388 0
+edge 199 200 0
+edge 199 260 0
+edge 200 201 0
+edge 202 203 0
+edge 202 242 0
+edge 202 241 0
+edge 202 257 0
+edge 202 323 0
+edge 202 304 0
+edge 203 204 0
+edge 203 244 0
+edge 203 257 0
+edge 203 323 0
+edge 203 373 0
+edge 204 205 0
+edge 204 244 0
+edge 204 249 0
+edge 204 206 0
+edge 204 373 0
+edge 204 413 0
+edge 205 206 0
+edge 205 226 0
+edge 205 244 0
+edge 205 249 0
+edge 206 224 0
+edge 206 226 0
+edge 206 225 0
+edge 206 249 0
+edge 207 286 0
+edge 207 411 0
+edge 208 209 0
+edge 208 300 0
+edge 209 210 1
+edge 210 290 0
+edge 212 214 0
+edge 213 214 0
+edge 213 379 0
+edge 214 379 0
+edge 214 402 0
+edge 215 268 1
+edge 215 221 0
+edge 216 239 0
+edge 216 346 0
+edge 217 236 0
+edge 218 230 0
+edge 218 382 0
+edge 219 220 0
+edge 220 392 0
+edge 221 315 0
+edge 221 324 0
+edge 221 268 0
+edge 222 231 0
+edge 222 232 0
+edge 222 289 0
+edge 222 337 0
+edge 223 229 1
+edge 223 285 0
+edge 224 237 0
+edge 225 226 0
+edge 227 258 0
+edge 227 348 0
+edge 227 376 0
+edge 228 283 0
+edge 228 310 0
+edge 228 321 0
+edge 229 271 0
+edge 230 253 0
+edge 231 232 0
+edge 231 318 0
+edge 233 314 0
+edge 233 399 0
+edge 234 235 0
+edge 234 409 0
+edge 236 384 0
+edge 237 265 0
+edge 237 383 0
+edge 238 302 0
+edge 240 241 0
+edge 240 242 0
+edge 240 257 0
+edge 241 242 0
+edge 241 257 0
+edge 242 257 0
+edge 244 249 0
+edge 244 323 0
+edge 244 380 0
+edge 245 246 0
+edge 245 263 1
+edge 245 309 0
+edge 245 336 1
+edge 245 334 0
+edge 246 247 0
+edge 246 331 0
+edge 247 256 0
+edge 247 259 1
+edge 247 332 0
+edge 247 331 0
+edge 249 380 0
+edge 250 251 0
+edge 250 256 1
+edge 250 261 1
+edge 250 332 0
+edge 251 332 0
+edge 251 331 0
+edge 251 364 0
+edge 252 303 0
+edge 253 254 0
+edge 253 382 0
+edge 254 391 0
+edge 254 388 0
+edge 254 382 0
+edge 255 302 0
+edge 256 332 0
+edge 257 373 0
+edge 260 276 0
+edge 261 262 1
+edge 261 327 1
+edge 261 358 0
+edge 262 298 0
+edge 262 299 1
+edge 262 313 1
+edge 262 347 0
+edge 262 358 1
+edge 264 275 0
+edge 264 280 0
+edge 264 360 0
+edge 264 397 0
+edge 267 270 0
+edge 267 376 0
+edge 268 269 2
+edge 269 345 3
+edge 271 407 0
+edge 272 274 0
+edge 275 280 0
+edge 275 354 1
+edge 275 353 1
+edge 276 277 0
+edge 277 291 0
+edge 279 310 0
+edge 279 316 0
+edge 279 322 0
+edge 281 282 0
+edge 283 316 0
+edge 284 403 0
+edge 289 337 0
+edge 290 291 0
+edge 291 292 0
+edge 292 293 0
+edge 292 297 0
+edge 293 294 0
+edge 293 297 0
+edge 294 295 1
+edge 295 296 1
+edge 295 306 1
+edge 295 339 1
+edge 295 377 0
+edge 296 306 1
+edge 296 308 0
+edge 296 368 0
+edge 297 298 0
+edge 298 347 0
+edge 299 313 1
+edge 299 357 0
+edge 299 358 0
+edge 299 347 0
+edge 302 385 0
+edge 303 387 0
+edge 304 320 0
+edge 305 319 0
+edge 305 311 0
+edge 306 307 0
+edge 307 377 1
+edge 307 339 0
+edge 308 334 1
+edge 308 335 0
+edge 308 336 0
+edge 308 368 0
+edge 309 338 0
+edge 309 334 0
+edge 309 335 0
+edge 310 321 0
+edge 310 316 0
+edge 310 322 0
+edge 311 312 0
+edge 311 319 0
+edge 313 357 0
+edge 315 404 0
+edge 315 343 0
+edge 315 344 0
+edge 316 321 0
+edge 320 321 0
+edge 320 322 0
+edge 321 322 0
+edge 324 325 1
+edge 324 343 0
+edge 324 344 0
+edge 325 326 0
+edge 325 330 0
+edge 326 330 0
+edge 327 358 0
+edge 328 329 0
+edge 328 367 2
+edge 328 342 0
+edge 329 330 0
+edge 329 342 0
+edge 331 364 0
+edge 332 364 0
+edge 332 412 0
+edge 334 335 0
+edge 334 336 0
+edge 335 368 0
+edge 335 336 0
+edge 336 369 0
+edge 336 370 0
+edge 338 405 0
+edge 339 377 1
+edge 340 341 0
+edge 340 411 0
+edge 341 410 0
+edge 343 344 0
+edge 344 355 0
+edge 345 406 0
+edge 345 407 0
+edge 346 361 0
+edge 349 350 0
+edge 349 393 0
+edge 350 351 0
+edge 350 372 0
+edge 350 393 0
+edge 351 352 0
+edge 352 353 0
+edge 352 371 0
+edge 353 354 0
+edge 353 359 0
+edge 354 359 0
+edge 354 356 0
+edge 354 385 0
+edge 356 398 0
+edge 356 400 0
+edge 359 371 0
+edge 362 363 0
+edge 363 396 0
+edge 365 366 0
+edge 365 393 0
+edge 366 367 0
+edge 366 393 0
+edge 367 394 0
+edge 369 370 0
+edge 371 372 0
+edge 373 413 0
+edge 375 378 0
+edge 375 390 0
+edge 378 395 0
+edge 378 390 0
+edge 380 389 0
+edge 385 397 0
+edge 385 398 0
+edge 390 395 0
+edge 398 400 0
+edge 400 401 0

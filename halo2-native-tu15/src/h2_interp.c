@@ -1933,6 +1933,14 @@ static void blend_camera_at(uint32_t va)
     if (a_rot >= 0 && c->rot.prev[0] * c->rot.cur[0] + c->rot.prev[1] * c->rot.cur[1] +
                       c->rot.prev[2] * c->rot.cur[2] < 0.7f)
         a_rot = -1.0f;
+    /* At a player's eyes the game's own camera is drawn (below), and its "cuts" are no cutscene shots: a turn started
+     * after holding still matched the held-still rule, and the cut drew every object where the game has it for that
+     * frame -- on a moving platform (2026-12-09, Quarantine Zone, Smooth Motion on: 29 cuts in 600 frames) the
+     * platform and everyone on it jumped ahead of their blended places for one frame at each turn. */
+    if (camera_at_a_body(raw)) {
+        s_dbg_cam_fp++;
+        return;
+    }
     /* A cut in either part is a cut of the camera, until the next update: a
      * part that holds still after its cut must not keep the other unblended. */
     if ((c->pos.cut && s_frame - c->pos.changed_frame < 2) || (c->rot.cut && s_frame - c->rot.changed_frame < 2)) {
@@ -1959,10 +1967,6 @@ static void blend_camera_at(uint32_t va)
     }
     if (a_pos < 0 && a_rot < 0)
         return;
-    if (camera_at_a_body(raw)) {
-        s_dbg_cam_fp++;
-        return;
-    }
     memcpy(s_cam_shown, raw, sizeof raw);
     if (a_pos >= 0)
         for (k = 0; k < 3; k++)
@@ -2156,6 +2160,9 @@ static void view_adjust(uint32_t camera, uint32_t camera2)
  * even steps). Restored after the draw like the blended camera. */
 static float s_vcam_prev[CAM_FLOATS];
 static uint32_t s_vcam_frame;
+static float s_vr_raw[CAM_FLOATS];          /* debug: the main view's camera as the game made it (clip note) */
+static uint32_t s_vr_frame = 0xFFFFFFFFu, s_vr_va;
+static int s_vr_seated, s_vr_atbody;
 static int s_vehcam_rule = 1;       /* RECOMP_HALO2_INTERP_VEHCAM=0 turns it off (test) */
 /* 1: left as the game has it; 2: the even camera is written (s_cam_shown, restored after the draw) */
 static int vehicle_camera_even(uint32_t va)
@@ -2248,8 +2255,18 @@ void h2_interp_view_render(uint32_t camera, uint32_t camera2, uint32_t bounds)
     if (camera2 && camera2 != camera)
         quarter_window_centre(camera2);
     view_adjust(camera, camera2);   /* field of view (settings) */
-    if (camera >= 0x10000u && camera < GUEST_HIGH_END)
+    if (camera >= 0x10000u && camera < GUEST_HIGH_END) {
         seated = blur_near_update(guest_floats(camera));
+        /* debug (2026-12-09, Quarantine Zone moving platform: a one-frame jump back at the start of each turn, Smooth
+         * Motion only): the game's camera of the main view and what each rule decided, for the capture timeline */
+        if (s_vr_frame != s_frame) {
+            s_vr_frame = s_frame;
+            memcpy(s_vr_raw, guest_floats(camera), sizeof s_vr_raw);
+            s_vr_va = camera;
+            s_vr_seated = seated;
+            s_vr_atbody = camera_at_a_body(s_vr_raw);
+        }
+    }
     phase_probe('V');
     if (s_on <= 0 || s_probe > 0 || s_trackonly || camera < 0x10000u || camera >= GUEST_HIGH_END)
         return;
@@ -2576,10 +2593,30 @@ static void clip_note(void)
             snprintf(cam, sizeof cam, " | camera %.2f %.2f %.2f drawn %+.3f %+.3f %+.3f",
                      s_cam_raw[0], s_cam_raw[1], s_cam_raw[2], s_cam_shown[0] - s_cam_raw[0],
                      s_cam_shown[1] - s_cam_raw[1], s_cam_shown[2] - s_cam_raw[2]);
-        snprintf(g_rclip_note, sizeof g_rclip_note, "upd %u | changed %u late %u | blended: objects %u particles %u camera %u | cuts: camera %u first-person %u, objects held as cut %u | first-person sets blended %X | frame %.1f ms | %s%s",
+        char view[200] = "";
+        if (s_vr_frame == s_frame && s_vr_va >= 0x10000u && s_vr_va < GUEST_HIGH_END) {
+            const float *dr = guest_floats(s_vr_va);   /* as drawn: after the blend rules, before the restore */
+            uint32_t par = 0xFFFFFFFFu;
+            if (hdr >= 0x80000000u && hdr < GUEST_HIGH_END && MEM32(hdr + 0x2C) == DATA_ARRAY_SIG &&
+                objs >= 0x80000000u && objs < GUEST_HIGH_END && MEM32(objs + 0x2C) == DATA_ARRAY_SIG) {
+                uint32_t unit = MEM32(MEM32(hdr + ARRAY_DATA) + PLAYER_UNIT), idx = unit & 0xFFFFu, e, ob;
+                if (unit != 0xFFFFFFFFu && idx < (MEM32(objs + ARRAY_MAX) & 0xFFFFu)) {
+                    e = MEM32(objs + ARRAY_DATA) + idx * 12u;
+                    ob = MEM32(e + 8);
+                    if (ob >= 0x80000000u && ob < GUEST_HIGH_END)
+                        par = MEM32(ob + 0x14);
+                }
+            }
+            snprintf(view, sizeof view, " | view %.3f %.3f %.3f fwd %.4f %.4f %.4f drawn %+.3f %+.3f %+.3f fwd %+.4f %+.4f %+.4f"
+                     " seated %d atbody %d parent %08X",
+                     s_vr_raw[0], s_vr_raw[1], s_vr_raw[2], s_vr_raw[3], s_vr_raw[4], s_vr_raw[5],
+                     dr[0] - s_vr_raw[0], dr[1] - s_vr_raw[1], dr[2] - s_vr_raw[2],
+                     dr[3] - s_vr_raw[3], dr[4] - s_vr_raw[4], dr[5] - s_vr_raw[5], s_vr_seated, s_vr_atbody, par);
+        }
+        snprintf(g_rclip_note, sizeof g_rclip_note, "upd %u | changed %u late %u | blended: objects %u particles %u camera %u | cuts: camera %u first-person %u, objects held as cut %u | first-person sets blended %X | frame %.1f ms | %s%s%s",
                  MEM32(GAME_TICK_COUNTER), s_dbg_changed - s_note_chg, s_dbg_late - s_note_late, s_dbg_blended - s_note_obj, s_dbg_points_blended - s_note_pts,
                  s_dbg_cam_blends - s_note_cam, s_dbg_cam_cuts - s_note_cut, s_dbg_fp_cuts - s_note_fpcut, s_dbg_snap - s_note_snap,
-                 s_fp_sets, s_frame_dt * 1000.0, body, cam);
+                 s_fp_sets, s_frame_dt * 1000.0, body, cam, view);
     }
     s_note_chg = s_dbg_changed; s_note_late = s_dbg_late; s_note_obj = s_dbg_blended; s_note_pts = s_dbg_points_blended; s_note_cam = s_dbg_cam_blends;
     s_note_cut = s_dbg_cam_cuts; s_note_snap = s_dbg_snap; s_note_fpcut = s_dbg_fp_cuts;

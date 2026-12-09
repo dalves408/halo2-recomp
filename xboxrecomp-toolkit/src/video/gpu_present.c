@@ -31,6 +31,9 @@ static ID3D11DeviceContext      *s_ctx;
 static IDXGISwapChain           *s_chain;
 /* Frames presented: a title's freeze watch reads it (Halo 2's h2_diag.c). */
 volatile LONG g_gpu_present_count;
+/* frames the title made: a present with a new frame id (the window loop repeats the last frame at 60 Hz while the
+ * title is busy or stuck, and those repeats count only in g_gpu_present_count). An id of 0 (unknown) counts each time. */
+volatile LONG g_gpu_new_frame_count;
 static ID3D11RenderTargetView   *s_rtv;
 static ID3D11Texture2D          *s_frame;      /* the guest frame, w x h */
 static ID3D11ShaderResourceView *s_srv;
@@ -886,6 +889,13 @@ static int gpu_present_frame_impl(const uint32_t *pixels, int allow_shared,
      * the caller keeps its own 16 ms sleep instead of spinning a core. */
     present_hr = IDXGISwapChain_Present(s_chain, (UINT)s_vsync, 0);
     InterlockedIncrement(&g_gpu_present_count);
+    {
+        static uint64_t s_counted_id;
+        if (!frame_id || frame_id != s_counted_id) {
+            s_counted_id = frame_id;
+            InterlockedIncrement(&g_gpu_new_frame_count);
+        }
+    }
     present_hr = present_test_result("present", present_hr);
     present_check_device(present_hr, "presenting frame");
     if (FAILED(present_hr))

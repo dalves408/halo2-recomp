@@ -9245,6 +9245,11 @@ static float s_hud_prev_top, s_hud_prev_bot;  /* its rows (equal: not known) */
 static int s_hud_rule;                   /* render log: which rule placed the last piece */
 static float s_hud_box[8][5];            /* split screen: this view's last boxes (pieces over 20 across): lo, hi, side, top, bottom */
 static int s_hud_nbox;
+/* the whole screen: a centred panel drawn this frame (a training / pickup message's background, 120+ across the
+ * middle): lo, hi, top, bottom; its corners and its text stay centred with it (1.2.0 co-op captures on 04a,
+ * 2026-12-09: "Your energy shields are down" text and corners went to the left and right edges, the bar stayed) */
+static float s_hud_panel[4];
+static int s_hud_panel_on;
 static uint32_t s_hud_box_gen;
 /* the columns of the 640-wide screen this draw's view covers: the whole screen, or a split-screen player's part
  * (2026-12-07: four players each get a quarter; the HUD goes to the edges of that quarter, not of the screen) */
@@ -9348,11 +9353,13 @@ static float hud_anchor_pick(const Nv2aXVsBatch *b, const Vsh *v)
         s_hud_gen = s_gen;
         s_hud_menu = s_hud_moved = 0;
         s_hud_prev_side = 0.0f;
+        s_hud_panel_on = 0;
     }
     if (s_hud_new_scene) {
         s_hud_new_scene = 0;
         s_hud_menu = s_hud_moved = 0;
         s_hud_prev_side = 0.0f;
+        s_hud_panel_on = 0;
     }
     /* always, in widescreen (the user, 2026-12-07: "dont make it a setting. if its wide screen then it will be on the
      * edges"; the "HUD at screen edges" option of 1.1.8 is gone): the whole screen's HUD and each split-screen
@@ -9440,6 +9447,24 @@ static float hud_anchor_pick(const Nv2aXVsBatch *b, const Vsh *v)
         side = 1.0f;
     if (s_hud_prev_side > 0.0f && lo >= s_hud_prev_lo - 8.0f && lo <= s_hud_prev_hi + 24.0f)
         side = s_hud_prev_side;         /* the same run as the draw before */
+    {
+        float top = 0.0f, bot = 0.0f;
+        int rows = hud_axis_range(b, v, 1, &top, &bot);
+        float mid = (s_view_x0 + s_view_x1) * 0.5f;
+        if (rows && top < bot && hi - lo >= 120.0f && lo < mid - 40.0f && hi > mid + 40.0f) {
+            /* a centred panel: it and what is drawn on it or round its border stay centred */
+            if (!s_hud_panel_on || lo < s_hud_panel[0] || hi > s_hud_panel[1] || top < s_hud_panel[2] || bot > s_hud_panel[3]) {
+                s_hud_panel[0] = s_hud_panel_on && s_hud_panel[0] < lo ? s_hud_panel[0] : lo;
+                s_hud_panel[1] = s_hud_panel_on && s_hud_panel[1] > hi ? s_hud_panel[1] : hi;
+                s_hud_panel[2] = s_hud_panel_on && s_hud_panel[2] < top ? s_hud_panel[2] : top;
+                s_hud_panel[3] = s_hud_panel_on && s_hud_panel[3] > bot ? s_hud_panel[3] : bot;
+            }
+            s_hud_panel_on = 1;
+            side = 1.0f, s_hud_rule = 18;
+        } else if (s_hud_panel_on && rows && lo >= s_hud_panel[0] - 14.0f && hi <= s_hud_panel[1] + 14.0f &&
+                   top >= s_hud_panel[2] - 14.0f && bot <= s_hud_panel[3] + 14.0f)
+            side = 1.0f, s_hud_rule = 19;   /* on the panel or on its border: its corners, its text */
+    }
     s_hud_prev_lo = lo;
     s_hud_prev_hi = hi;
     s_hud_prev_side = side;
@@ -9581,6 +9606,28 @@ static void blur_note_camera(const Nv2aXVsBatch *b, const Vsh *v)
     s_cam.ok = s_cam.vs[0] != 0.0f && s_cam.vs[1] != 0.0f && dc[1] != 0.0f;
 }
 
+/* the camera's place in the world: where its x, y and w rows are all 0 */
+static int blur_cam_centre(const float m[4][4], float out[3])
+{
+    float a[3][3], b[3], det;
+    int i;
+    for (i = 0; i < 3; i++) {
+        int r = i == 2 ? 3 : i;
+        a[i][0] = m[r][0]; a[i][1] = m[r][1]; a[i][2] = m[r][2]; b[i] = -m[r][3];
+    }
+    det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) +
+          a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    if (!(det > 1e-12f || det < -1e-12f))
+        return 0;
+    out[0] = (b[0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (b[1] * a[2][2] - a[1][2] * b[2]) +
+              a[0][2] * (b[1] * a[2][1] - a[1][1] * b[2])) / det;
+    out[1] = (a[0][0] * (b[1] * a[2][2] - a[1][2] * b[2]) - b[0] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) +
+              a[0][2] * (a[1][0] * b[2] - b[1] * a[2][0])) / det;
+    out[2] = (a[0][0] * (a[1][1] * b[2] - b[1] * a[2][1]) - a[0][1] * (a[1][0] * b[2] - b[1] * a[2][0]) +
+              b[0] * (a[1][0] * a[2][1] - a[1][1] * a[2][0])) / det;
+    return fabsf(out[0]) < 1e30f && fabsf(out[1]) < 1e30f && fabsf(out[2]) < 1e30f;   /* NaN fails too */
+}
+
 /* at the first HUD draw of a frame: blur what the 3D view drew (see above) */
 static void blur_apply(void)
 {
@@ -9619,6 +9666,21 @@ static void blur_apply(void)
     memcpy(c.p1, s_cam_prev.m[1], sizeof c.p1);
     memcpy(c.p3, s_cam_prev.m[3], sizeof c.p3);
     memcpy(c.vpp, s_cam_prev.vs, sizeof c.vpp);
+    /* On foot (first person, cutscenes: s_blur_near at its least) the blur follows the camera's turn only, not its
+     * travel. The blur takes every point as standing still, so travel smeared what moves along with the camera:
+     * 2026-12-09 1.2.0 capture, Quarantine Zone, riding a moving platform: the ally Elite on it blurred. The previous
+     * camera is moved to this camera's place: P + (prev centre - this centre) through the previous rows. A vehicle
+     * keeps the travel (its speed blur; the vehicle itself is kept sharp by the near distance). */
+    if (s_blur_near < 0.3f) {
+        float cc[3], cp[3];
+        if (blur_cam_centre((const float (*)[4])s_cam.m, cc) && blur_cam_centre((const float (*)[4])s_cam_prev.m, cp)) {
+            float d[3];
+            d[0] = cp[0] - cc[0]; d[1] = cp[1] - cc[1]; d[2] = cp[2] - cc[2];
+            c.p0[3] += c.p0[0] * d[0] + c.p0[1] * d[1] + c.p0[2] * d[2];
+            c.p1[3] += c.p1[0] * d[0] + c.p1[1] * d[1] + c.p1[2] * d[2];
+            c.p3[3] += c.p3[0] * d[0] + c.p3[1] * d[1] + c.p3[2] * d[2];
+        }
+    }
     c.dz[0] = s_cam.dz[0]; c.dz[1] = s_cam.dz[1];
     c.dz[2] = (float)s_cur->w / (float)(s_cur->pw ? s_cur->pw : s_cur->w);
     c.dz[3] = (float)s_cur->h / (float)(s_cur->ph ? s_cur->ph : s_cur->h);

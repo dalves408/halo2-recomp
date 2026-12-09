@@ -1600,6 +1600,26 @@ uint32_t h2_coop_virtual_user(uint32_t weapon)
     if (!(w = obj_body(weapon)) || !(u = obj_body(MEM32(w + 0x154)))) return 0xFFFFFFFFu;
     p = MEM32(u + 0x13C);
     if (p == 0xFFFFFFFFu) return 0xFFFFFFFFu;
+    /* only what the owner's own PC gives a user: a weapon in one of its first-person hand slots (the game's
+     * sub_00169112 looks in the two first-person weapons of each local user). A holstered weapon has none there, and
+     * this PC's own player keeps the game's answer. Without this the holstered weapon's events ran as the
+     * "secondary" (left hand) weapon: unit requests 0x39/0x3B put it in the other-weapon slot and the first person
+     * drew it as a second weapon (2026-12-06 shotgun, 2026-12-09 1.2.0 capture: the energy sword's first-person
+     * model drawn next to the plasma rifle, HUD showing one weapon). */
+    {
+        uint32_t g = MEM32(0x4F54F0);
+        int k, in_hand = 0, s;
+        if (g >= 0x10000u)
+            for (k = 0; k < 4; k++) {
+                uint32_t q = MEM32(g + 0xC + k * 4);
+                if (q != 0xFFFFFFFFu && (q & 0xFFFF) == (p & 0xFFFF)) return 0xFFFFFFFFu;   /* this PC's player */
+            }
+        for (k = 0; k < 2; k++) {
+            s = (int8_t)MEM8(u + 0x212 + k);                  /* current weapon slot, other (dual-wield) slot */
+            if (s >= 0 && s < 4 && MEM32(u + 0x218 + s * 4) == weapon) in_hand = 1;
+        }
+        if (!in_hand) return 0xFFFFFFFFu;
+    }
     s_vuser_player = p;
     if (said < 8) {
         said++;

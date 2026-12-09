@@ -1527,8 +1527,9 @@ static uint32_t find_overturned_vehicle(V3 me, float range, DWORD now, float *ou
  * near spots where it died twice. Each finished run (3+ minutes on the map) also tunes its caution for that map:
  * many deaths per minute -> pushes later and takes cover earlier; none -> a little bolder. A readable text file. */
 #define MEM_SPOTS 512
-enum { SPOT_STUCK, SPOT_FALL, SPOT_DEATH, SPOT_COVER, SPOT_ENEMY, SPOT_TURRET, SPOT_TGOOD, SPOT_TBAD, SPOT_VSTUCK, SPOT_AMMO, SPOT_KINDS };
-static const char *s_spot_names[SPOT_KINDS] = { "stuck", "fall", "death", "cover", "enemy", "turret", "turret_good", "turret_bad", "vstuck", "ammo" };
+enum { SPOT_STUCK, SPOT_FALL, SPOT_DEATH, SPOT_COVER, SPOT_ENEMY, SPOT_TURRET, SPOT_TGOOD, SPOT_TBAD, SPOT_VSTUCK, SPOT_AMMO, SPOT_HSEEN, SPOT_HKILL, SPOT_KINDS };
+static const char *s_spot_names[SPOT_KINDS] = { "stuck", "fall", "death", "cover", "enemy", "turret", "turret_good", "turret_bad", "vstuck", "ammo", "human", "human_kill" };
+/* human / human_kill (deathmatch): where human players are seen, and where a human stood when it killed a bot */
 /* esc (stuck spots): the unstick move that got it out last time (0 jump forward, 1 right, 2 left, 3 back up), -1 none;
  * vstuck (a vehicle stuck on debris): the side it got round on (0 left, 1 right), -1 none */
 typedef struct { float x, y, z; int kind, count, esc; } Spot;
@@ -1539,6 +1540,18 @@ static int s_mem_runs, s_mem_deaths, s_mem_falls, s_mem_stucks;
 static float s_mem_minutes, s_adapt_push, s_adapt_cover;
 static int s_run_deaths, s_run_falls, s_run_stucks;
 static DWORD s_run_t0, s_mem_saved_t;
+/* the bots' built-in names (a bot profile gets one when data\\bot_names.txt has none left); also how a bot tells
+ * another machine's bot from a human. "Halo 2 Server" is the dedicated server's own player, played by a bot. */
+static const char *const s_bot_builtin[] = { "Spartan-042", "ODST Raven", "Sgt Hornet", "Plasma Kid", "Covie Hunter", "Warthog Joe",
+                                             "Noble Wolf", "Lance Cpl Rook", "Blue Leader", "Shock Trooper", "Spartan-219", "Red Spartan",
+                                             "Grunt Slayer", "Pelican Pilot", "Halo Jumper", "Sgt Banshee" };
+#define BOT_BUILTIN_N ((int)(sizeof s_bot_builtin / sizeof s_bot_builtin[0]))
+static int s_vh_humans;   /* deathmatch: human players in this match (see "the challenge for humans") */
+/* the challenge data in the map file (wrec, wspot, bot lines), defined with the weapons */
+static void chal_write(FILE *f);
+static int chal_line(const char *line, int merge);
+static void chal_map_reset(void);
+static void chal_match_end(DWORD now, const char *why);
 /* what this run taught it (the end-of-run report) */
 static int s_run_nodes, s_run_edges, s_run_escapes, s_run_covers, s_run_enemies, s_run_routes, s_run_edge_fails;
 /* the last runs on this map (minutes, deaths, stucks, falls), to show whether it gets better */
@@ -2107,6 +2120,7 @@ static void mem_save(void)
     for (i = 0; i < s_wspd_n; i++) if (s_wspd[i].cn[0] + s_wspd[i].cn[1] + s_wspd[i].cn[2] > 0)
         fprintf(f, "wmiss %08X %.3f %.3f %d %.3f %.3f %d %.3f %.3f %d\n", s_wspd[i].key, s_wspd[i].cu[0], s_wspd[i].cr[0], s_wspd[i].cn[0],
                 s_wspd[i].cu[1], s_wspd[i].cr[1], s_wspd[i].cn[1], s_wspd[i].cu[2], s_wspd[i].cr[2], s_wspd[i].cn[2]);
+    chal_write(f);
     for (i = 0; i < s_nav_n; i++) fprintf(f, "node %.2f %.2f %.2f\n", s_nav[i].x, s_nav[i].y, s_nav[i].z);
     {
         /* tuning: a point the bot skipped or failed three times more than it walked through it goes (never the
@@ -2161,6 +2175,7 @@ static void mem_load(const char *map)
     s_prog_n = 0; s_prog_at = -1; s_prog_far_t = 0; s_leading = 0; s_lead_done = 0;
     s_mem_minutes = s_adapt_push = s_adapt_cover = 0;
     s_vside_n = 0;
+    chal_map_reset();
     cap_reset();
     mem_file(path, sizeof path, map);
     {
@@ -2177,7 +2192,8 @@ static void mem_load(const char *map)
             Hist h;
             sp.esc = -1;
             int pv, po, ps, pf;
-            if (sscanf(line, "prog %f %f %f %d %d %d %d", &nx, &ny, &nz, &pv, &po, &ps, &pf) == 7) {
+            if (chal_line(line, 0)) {}
+            else if (sscanf(line, "prog %f %f %f %d %d %d %d", &nx, &ny, &nz, &pv, &po, &ps, &pf) == 7) {
                 if (s_prog_n < PROG_MAX) {
                     Prog *q = &s_prog[s_prog_n++];
                     q->x = nx; q->y = ny; q->z = nz; q->veh = (uint8_t)pv;
@@ -2283,6 +2299,7 @@ static void mem_end_run(DWORD now)
         bot_log("[BOT] memory: slayer match on %s over: %.0f min, %d deaths: deaths are part of slayer, no extra caution (was push %+.2f, cover %+.2f)\n",
                 s_mem_map, minutes, s_run_deaths, s_adapt_push, s_adapt_cover);
         s_adapt_push = s_adapt_cover = 0;
+        chal_match_end(now, "the map is over");
         mem_save();
         return;
     }
@@ -2346,7 +2363,7 @@ static int spot_bogus(V3 at) { return fabsf(at.x) < 0.05f && fabsf(at.y) < 0.05f
 static void mem_spot(int kind, V3 at)
 {
     int i, low = 0;
-    float merge = kind == SPOT_ENEMY ? 4.0f : kind == SPOT_VSTUCK ? 3.0f : kind == SPOT_COVER || kind == SPOT_TGOOD || kind == SPOT_TBAD ? 2.0f : 1.5f;
+    float merge = kind == SPOT_ENEMY || kind == SPOT_HSEEN ? 4.0f : kind == SPOT_HKILL ? 3.0f : kind == SPOT_VSTUCK ? 3.0f : kind == SPOT_COVER || kind == SPOT_TGOOD || kind == SPOT_TBAD ? 2.0f : 1.5f;
     if (!s_mem_map[0] || !LEARN_ON || spot_bogus(at)) return;
     for (i = 0; i < s_spot_n; i++)
         if (s_spots[i].kind == kind && dist3d(v3(s_spots[i].x, s_spots[i].y, s_spots[i].z), at) < merge) {
@@ -2476,9 +2493,13 @@ static int mem_watch(V3 me, float *yaw)
     for (i = 0; i < s_spot_n; i++) {
         Spot *sp = &s_spots[i];
         float d;
-        if (sp->kind != SPOT_ENEMY || sp->count < 2 || fabsf(sp->z - me.z) > 4.0f) continue;
+        /* with humans in the match: where a human killed a bot from counts double (they come back to it) */
+        if (!(sp->kind == SPOT_ENEMY && sp->count >= 2) && !(s_vh_humans && sp->kind == SPOT_HKILL)) continue;
+        if (fabsf(sp->z - me.z) > 4.0f) continue;
         d = dist2d(v3(sp->x, sp->y, sp->z), me);
-        if (d > 3.0f && d < bd) { bd = d; best = i; }
+        if (d <= 3.0f) continue;
+        if (sp->kind == SPOT_HKILL) d *= 0.5f;
+        if (d < bd) { bd = d; best = i; }
     }
     if (best < 0) return 0;
     *yaw = atan2f(s_spots[best].y - me.y, s_spots[best].x - me.x);
@@ -2866,6 +2887,7 @@ static const WKind s_wk[] = {
     { "sentinel_beam", "sentinel beam", 1, 0.20f }, { "smg", "SMG", 0, 0.10f },
 };
 #define WK_N ((int)(sizeof s_wk / sizeof s_wk[0]))
+static float s_wrec_k[WK_N], s_wrec_d[WK_N];   /* kills / deaths with each kind on this map in matches before (x0.9 a match) */
 static int s_wk_kills[WK_N], s_wk_deaths[WK_N];
 static DWORD s_wk_ms[WK_N];
 static int s_cur_wk = -1, s_oth_wk = -1;     /* the kind in its hands, and the other one it carries (-1: none / not known) */
@@ -2887,9 +2909,10 @@ static float wk_pull(int k, int as_new)
 {
     float rec;
     if (k < 0) return 0.0f;
-    rec = (s_wk_kills[k] + 1.0f) / (s_wk_deaths[k] + 1.0f);      /* its own record with it this match */
+    /* its own record with it: this match, and half the weight of the matches before on this map (wrec) */
+    rec = (s_wk_kills[k] + 0.5f * s_wrec_k[k] + 1.0f) / (s_wk_deaths[k] + 0.5f * s_wrec_d[k] + 1.0f);
     if (rec > 3.0f) rec = 3.0f;
-    return s_wk[k].power + 0.25f * rec + (as_new && !s_wk_ms[k] ? 0.30f : 0.0f);
+    return s_wk[k].power + 0.25f * rec + (as_new && !s_wk_ms[k] && s_wrec_k[k] + s_wrec_d[k] < 3.0f ? 0.30f : 0.0f);
 }
 static void wk_reset(DWORD now)
 {
@@ -2939,6 +2962,381 @@ static const char *dm_name(int slot)
     return o[0] ? o : "?";
 }
 
+/* ---- the challenge for humans (2026-12-09, the user: "I want the bots to become more and more of a challenge to
+ * human players"). Players are told apart by name: a bot's name is in data\bot_memory\_bots.txt (each bot adds its
+ * own; the other machines' bots come with their map memory as "bot" lines) or data\bot_names.txt; any other name is a
+ * human. Kills and deaths are put to a player from the scoreboard: the slot whose score went up as the bot died killed
+ * it; its own score going up with a player in its sights is a kill of that player. Kept between matches: its weapon
+ * record per map (wrec), where power weapons lie and how long they take to come back (wspot), where humans are seen
+ * and where they killed bots from (spots "human", "human_kill"), each human's record against the bots
+ * (_rivals.txt) and one skill level for all the bots on this PC (_challenge.txt): it goes up while humans out-score
+ * the bots and down slowly while the bots win. The skill sets reaction time, turn speed, strafing, grenades and
+ * head-height aim with precision weapons, never past what a good player does: no aim through walls, no knowing what
+ * it can't see, reaction never under 150 ms. ---- */
+#define BOTSET_MAX 64
+static char s_botset[BOTSET_MAX][17];
+static int s_botset_n;
+#define WSP_MAX 24
+typedef struct { int k, count; V3 at; float resp; DWORD taken_t, seen_t; } WSpot;   /* resp: seconds to come back */
+static WSpot s_wsp[WSP_MAX];
+static int s_wsp_n;
+static DWORD s_up_t[DM_P][2];        /* when each slot's score last went up (the last two) */
+static int s_vh_open, s_vh_kills, s_vh_deaths, s_vb_kills, s_vb_deaths, s_vh_top, s_vh_mine, s_vh_named;
+#define VH_MAX 12
+static struct { char name[17]; int k, d; } s_vh[VH_MAX];   /* each human this match: my kills on them, their kills on me */
+static int s_vh_n;
+static int s_tgt_slot = -1;
+static DWORD s_tgt_slot_t, s_match_t, s_react_until;
+static float s_skill = 0.5f;
+
+static float sk_react(void) { float r = 350.0f - 400.0f * s_skill; return r < 150.0f ? 150.0f : r > 350.0f ? 350.0f : r; }
+static float sk_turn(void) { return s_mp ? 1.3f - 0.6f * s_skill : 1.0f; }      /* x the turn setting: smaller turns faster */
+static float sk_strafe(void) { return s_mp ? 1.4f - 0.8f * s_skill : 1.0f; }    /* x the strafe interval */
+static float sk_grenade(void) { return s_mp ? 1.4f - 0.8f * s_skill : 1.0f; }   /* x the grenade interval */
+static float sk_head(void) { return s_mp && s_skill > 0.55f ? 0.2f * (s_skill - 0.55f) / 0.45f : 0.0f; }   /* up from the centre */
+
+static int botset_has(const char *n)
+{
+    int i;
+    for (i = 0; i < s_botset_n; i++) if (!strcmp(s_botset[i], n)) return 1;
+    return 0;
+}
+static void botset_add(const char *n, int save)
+{
+    char path[MAX_PATH];
+    FILE *f;
+    if (!n[0] || !strcmp(n, "?") || botset_has(n) || s_botset_n >= BOTSET_MAX) return;
+    snprintf(s_botset[s_botset_n++], 17, "%s", n);
+    if (!save) return;
+    mem_file(path, sizeof path, "_bots");
+    mem_lock();
+    if ((f = fopen(path, "a")) != NULL) { fprintf(f, "%s\n", n); fclose(f); }
+    mem_unlock();
+    bot_log("[BOT] challenge: %s is a bot (kept in _bots.txt)\n", n);
+}
+static void botset_read(const char *path)
+{
+    char line[128];
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    while (fgets(line, sizeof line, f)) {
+        char *s = line, *e;
+        while (*s == ' ' || *s == '\t') s++;
+        for (e = s + strlen(s); e > s && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ' || e[-1] == '\t'); e--) ;
+        *e = 0;
+        if (*s && *s != '#' && strlen(s) <= 16) botset_add(s, 0);
+    }
+    fclose(f);
+}
+static void botset_load(void)
+{
+    char path[MAX_PATH];
+    int i;
+    for (i = 0; i < BOT_BUILTIN_N; i++) botset_add(s_bot_builtin[i], 0);
+    botset_add("Halo 2 Server", 0);
+    mem_file(path, sizeof path, "_bots");
+    mem_lock();
+    botset_read(path);
+    mem_unlock();
+    bot_path(path, sizeof path, "bot_names.txt");
+    botset_read(path);
+}
+/* a player slot that is a human (not this bot, not a name any bot has used) */
+static int dm_human(int slot)
+{
+    const char *n;
+    if (slot < 0 || slot >= DM_P || slot == s_my_slot || s_score[slot] < 0) return 0;
+    n = dm_name(slot);
+    return strcmp(n, "?") && !botset_has(n);
+}
+static int vh_index(int slot)
+{
+    const char *n = dm_name(slot);
+    int i;
+    for (i = 0; i < s_vh_n; i++) if (!strcmp(s_vh[i].name, n)) return i;
+    if (s_vh_n == VH_MAX) return -1;
+    snprintf(s_vh[s_vh_n].name, 17, "%s", n); s_vh[s_vh_n].k = s_vh[s_vh_n].d = 0;
+    return s_vh_n++;
+}
+
+static int wk_by_key(const char *key)
+{
+    int i;
+    for (i = 0; i < WK_N; i++) if (!strcmp(s_wk[i].key, key)) return i;
+    return -1;
+}
+static void chal_map_reset(void)
+{
+    memset(s_wrec_k, 0, sizeof s_wrec_k); memset(s_wrec_d, 0, sizeof s_wrec_d);
+    s_wsp_n = 0;
+}
+static void chal_write(FILE *f)
+{
+    int i;
+    for (i = 0; i < WK_N; i++) if (s_wrec_k[i] + s_wrec_d[i] > 0.05f) fprintf(f, "wrec %s %.2f %.2f\n", s_wk[i].key, s_wrec_k[i], s_wrec_d[i]);
+    for (i = 0; i < s_wsp_n; i++) fprintf(f, "wspot %s %.2f %.2f %.2f %d %.0f\n", s_wk[s_wsp[i].k].key, s_wsp[i].at.x, s_wsp[i].at.y,
+                                          s_wsp[i].at.z, s_wsp[i].count, s_wsp[i].resp);
+    for (i = 0; i < s_botset_n; i++) fprintf(f, "bot %s\n", s_botset[i]);
+}
+static WSpot *wsp_find(int k, V3 at, int add)
+{
+    int i;
+    for (i = 0; i < s_wsp_n; i++) if (s_wsp[i].k == k && dist3d(s_wsp[i].at, at) < 3.0f) return &s_wsp[i];
+    if (!add || s_wsp_n == WSP_MAX || spot_bogus(at)) return NULL;
+    memset(&s_wsp[s_wsp_n], 0, sizeof s_wsp[0]);
+    s_wsp[s_wsp_n].k = k; s_wsp[s_wsp_n].at = at;
+    return &s_wsp[s_wsp_n++];
+}
+/* a line of the map file (merge: another bot's file): 1 if it was one of these */
+static int chal_line(const char *line, int merge)
+{
+    char key[32];
+    float a, b, x, y, z, r;
+    int k, c, n;
+    if (sscanf(line, "wrec %31s %f %f", key, &a, &b) == 3) {
+        if ((k = wk_by_key(key)) >= 0 && (!merge || a + b > s_wrec_k[k] + s_wrec_d[k])) { s_wrec_k[k] = a; s_wrec_d[k] = b; }
+        return 1;
+    }
+    if (sscanf(line, "wspot %31s %f %f %f %d %f", key, &x, &y, &z, &c, &r) == 6) {
+        WSpot *w;
+        if ((k = wk_by_key(key)) >= 0 && (w = wsp_find(k, v3(x, y, z), 1)) != NULL) {
+            if (c > w->count) w->count = c;
+            if (r > 0 && (w->resp <= 0 || !merge)) w->resp = r;
+        }
+        return 1;
+    }
+    if (!strncmp(line, "bot ", 4)) {
+        char nm[32];
+        n = 0;
+        snprintf(nm, sizeof nm, "%s", line + 4);
+        for (n = (int)strlen(nm); n > 0 && (nm[n - 1] == '\n' || nm[n - 1] == '\r' || nm[n - 1] == ' '); n--) nm[n - 1] = 0;
+        if (nm[0] && strlen(nm) <= 16) botset_add(nm, merge);   /* another machine's bot: kept in _bots.txt */
+        return 1;
+    }
+    return 0;
+}
+
+/* a weapon of kind k seen lying at 'at' (line of sight) */
+static void wsp_seen(int k, V3 at, DWORD now)
+{
+    WSpot *w;
+    if (k < 0 || s_wk[k].power < 0.3f || !(w = wsp_find(k, at, 1))) return;
+    if (!w->seen_t || now - w->seen_t > 60000) { w->count++; s_mem_dirty = 1; }
+    if (w->taken_t && now - w->taken_t > 8000) {
+        float secs = (now - w->taken_t) / 1000.0f;   /* back within this (it may have been back sooner, unseen) */
+        w->resp = w->resp <= 0 || secs < w->resp ? secs : w->resp * 0.9f + secs * 0.1f;
+        bot_log("[BOT] weapons: the %s at %.1f %.1f is back %.0f s after I took it (it comes back in about %.0f s)\n",
+                wk_name(k), at.x, at.y, secs, w->resp);
+        w->taken_t = 0; s_mem_dirty = 1;
+    }
+    w->seen_t = now;
+}
+/* it now holds kind k (just picked up): from a known spot here? the clock for its return starts */
+static void wsp_taken(int k, V3 me, DWORD now)
+{
+    int i;
+    for (i = 0; i < s_wsp_n; i++)
+        if (s_wsp[i].k == k && dist3d(s_wsp[i].at, me) < 3.0f) {
+            s_wsp[i].taken_t = now;
+            bot_log("[BOT] weapons: took the %s from its spot%s\n", wk_name(k), s_wsp[i].resp > 0 ? "" : " (timing its return)");
+            if (s_wsp[i].resp > 0) bot_log("[BOT] weapons: it should be back in about %.0f s: I'll be there\n", s_wsp[i].resp);
+            return;
+        }
+}
+/* power weapons: at the start of a match the nearest known one; later one coming back soon that it took before */
+static int dm_power_goal(V3 me, DWORD now, V3 *g)
+{
+    static int going = -1, why;
+    static DWORD said, wait_until;
+    int i, pick = -1, w = 0;
+    float bd = 1e9f;
+    if (s_pick_idx != NONE_IDX) { going = -1; return 0; }
+    if (going >= 0 && going < s_wsp_n) {
+        WSpot *p = &s_wsp[going];
+        if (p->k == s_cur_wk || p->k == s_oth_wk || now > wait_until) going = -1;
+        else if (why == 1 && dist2d(me, p->at) < 2.5f) {   /* match start, there and nothing to pick up: someone was first */
+            p->taken_t = now; going = -1;
+            bot_log("[BOT] weapons: the %s spot is empty: someone got there first (timing its return)\n", wk_name(p->k));
+        }
+        else { *g = p->at; return 1; }   /* there: it waits on the spot for the weapon to come back */
+    }
+    going = -1;
+    for (i = 0; i < s_wsp_n; i++) {
+        WSpot *p = &s_wsp[i];
+        float d = dist2d(p->at, me), due;
+        if (s_wk[p->k].power < 0.45f || p->k == s_cur_wk || p->k == s_oth_wk || d > 60.0f) continue;
+        if (now - s_match_t < 30000 && p->count >= 2 && !p->taken_t) { if (d < bd) { bd = d; pick = i; w = 1; } continue; }
+        if (!p->taken_t || p->resp <= 0) continue;
+        due = p->taken_t + p->resp * 1000.0f;
+        if ((float)now + 8000.0f + d * 150.0f >= due && (float)now < due + 15000.0f && d < bd) { bd = d; pick = i; w = 2; }
+    }
+    if (pick < 0) return 0;
+    going = pick; why = w;
+    wait_until = w == 1 ? now + 30000 : (DWORD)(s_wsp[pick].taken_t + s_wsp[pick].resp * 1000.0f) + 15000;
+    if (now - said > 5000) {
+        said = now;
+        bot_log("[BOT] weapons: %s: going for the %s at %.1f %.1f (%.0f away)\n",
+                why == 1 ? "match start" : "it comes back soon", wk_name(s_wsp[pick].k), s_wsp[pick].at.x, s_wsp[pick].at.y, bd);
+    }
+    *g = s_wsp[pick].at;
+    return 1;
+}
+
+static void skill_load(void)
+{
+    char path[MAX_PATH], line[200];
+    FILE *f;
+    float v;
+    mem_file(path, sizeof path, "_challenge");
+    mem_lock();
+    if ((f = fopen(path, "r")) != NULL) {
+        while (fgets(line, sizeof line, f)) if (sscanf(line, "skill %f", &v) == 1 && v >= 0.0f && v <= 1.0f) s_skill = v;
+        fclose(f);
+    }
+    mem_unlock();
+}
+static void chal_match_start(DWORD now)
+{
+    int i;
+    s_vh_open = 1; s_match_t = now;
+    s_vh_kills = s_vh_deaths = s_vb_kills = s_vb_deaths = s_vh_top = s_vh_mine = s_vh_n = s_vh_named = 0;
+    s_vh_humans = 0;
+    memset(s_up_t, 0, sizeof s_up_t);
+    botset_load();
+    skill_load();
+    for (i = 0; i < s_wsp_n; i++) s_wsp[i].taken_t = 0;
+    /* the power weapons it knows from matches before: remembered as seen, so it goes for them when it wants one */
+    for (i = 0; i < s_wsp_n && s_wseen_n < 12; i++) {
+        WSeen *ws;
+        if (s_wsp[i].count < 2) continue;
+        ws = &s_wseen[s_wseen_n++];
+        ws->k = s_wsp[i].k; ws->at = s_wsp[i].at; ws->t = now; ws->went = 0; ws->trip = 0;
+    }
+    bot_log("[BOT] challenge: match start, skill %.2f (reaction %.0f ms, turn x%.2f, strafe every x%.2f, grenades every x%.2f, "
+            "head aim +%.2f); %d weapon spots and %d bot names known\n", s_skill, sk_react(), sk_turn(), sk_strafe(), sk_grenade(),
+            sk_head(), s_wsp_n, s_botset_n);
+}
+/* the match is over: the record, the rivals, the skill */
+static void chal_match_end(DWORD now, const char *why)
+{
+    char path[MAX_PATH], line[256];
+    static char keep[80][200];
+    FILE *f;
+    int i, n = 0, hm = 0, hwins = 0, bwins = 0;
+    float delta = 0, mins = (now - s_match_t) / 60000.0f;
+    if (!s_vh_open) return;
+    s_vh_open = 0;
+    if (mins < 1.0f) return;   /* a scoreboard left over from the last map, not a match */
+    for (i = 0; i < WK_N; i++) {   /* this match's weapon record goes on to the next one on this map */
+        s_wrec_k[i] = s_wrec_k[i] * 0.9f + s_wk_kills[i];
+        s_wrec_d[i] = s_wrec_d[i] * 0.9f + s_wk_deaths[i];
+    }
+    s_mem_dirty = 1;
+    if (!s_vh_named) {
+        bot_log("[BOT] challenge: match over (%s, %.0f min): bots only (%d kills, %d deaths against bots); skill stays %.2f\n",
+                why, mins, s_vb_kills, s_vb_deaths, s_skill);
+        return;
+    }
+    /* humans out-scored this bot: harder; this bot out-scored them: a little easier (four bots: up to 4 steps a match) */
+    if (s_vh_top > s_vh_mine) delta = s_vh_top >= s_vh_mine + 5 ? 0.02f : 0.01f;
+    else if (s_vh_mine > s_vh_top) delta = -0.005f;
+    mem_file(path, sizeof path, "_challenge");
+    mem_lock();
+    if ((f = fopen(path, "r")) != NULL) {
+        float v;
+        while (fgets(line, sizeof line, f)) {
+            if (sscanf(line, "skill %f", &v) == 1 && v >= 0.0f && v <= 1.0f) s_skill = v;
+            else if (!strncmp(line, "match ", 6)) {
+                if (n == 80) { memmove(keep, keep + 1, sizeof keep[0] * 79); n--; }
+                snprintf(keep[n++], sizeof keep[0], "%s", line);
+            }
+        }
+        fclose(f);
+    }
+    s_skill = clampf(s_skill + delta, 0.2f, 1.0f);
+    if ((f = fopen(path, "w")) != NULL) {
+        fprintf(f, "# Halo 2 bots against humans (written by the bots). skill: 0.2 easy, 0.5 the start, 1.0 the hardest fair level\n");
+        fprintf(f, "skill %.3f\n", s_skill);
+        for (i = n >= 79 ? n - 79 : 0; i < n; i++) fputs(keep[i], f);
+        char me_nm[20];
+        snprintf(me_nm, sizeof me_nm, "%s", s_my_slot >= 0 ? dm_name(s_my_slot) : "?");
+        for (i = 0; me_nm[i]; i++) if (me_nm[i] == ' ') me_nm[i] = '_';
+        fprintf(f, "match %s %s %d %d %d %d %d %.1f\n", s_mem_map[0] ? s_mem_map : "?", me_nm,
+                s_vh_mine, s_vh_top, s_vh_n, s_vh_kills, s_vh_deaths, mins);
+        fclose(f);
+    }
+    /* each human's record against the bots, all matches */
+    mem_file(path, sizeof path, "_rivals");
+    {
+        static struct { char name[17]; int k, d, m; } r[128];
+        int rn = 0, j;
+        if ((f = fopen(path, "r")) != NULL) {
+            while (fgets(line, sizeof line, f) && rn < 128) {
+                int a, b, c, off = 0;
+                if (sscanf(line, "rival %d %d %d %n", &a, &b, &c, &off) == 3 && off) {
+                    char *e = line + off + strlen(line + off);
+                    while (e > line + off && (e[-1] == '\n' || e[-1] == '\r')) *--e = 0;
+                    snprintf(r[rn].name, 17, "%s", line + off); r[rn].k = a; r[rn].d = b; r[rn].m = c; rn++;
+                }
+            }
+            fclose(f);
+        }
+        for (i = 0; i < s_vh_n; i++) {
+            for (j = 0; j < rn && strcmp(r[j].name, s_vh[i].name); j++) {}
+            if (j == rn) { if (rn == 128) continue; snprintf(r[rn].name, 17, "%s", s_vh[i].name); r[rn].k = r[rn].d = r[rn].m = 0; rn++; }
+            r[j].k += s_vh[i].k; r[j].d += s_vh[i].d; r[j].m++;
+        }
+        if ((f = fopen(path, "w")) != NULL) {
+            fprintf(f, "# each human against the bots: rival <bot kills on them> <their kills on bots> <bot-matches> <name>\n");
+            for (j = 0; j < rn; j++) fprintf(f, "rival %d %d %d %s\n", r[j].k, r[j].d, r[j].m, r[j].name);
+            fclose(f);
+        }
+    }
+    mem_unlock();
+    /* the last matches against humans (all bots on this PC): who came out on top */
+    for (i = n > 19 ? n - 19 : 0; i < n; i++) {
+        int mine, top;
+        char m[64], b[32];
+        if (sscanf(keep[i], "match %63s %31s %d %d", m, b, &mine, &top) == 4) { hm++; if (top > mine) hwins++; else if (mine > top) bwins++; }
+    }
+    hm++; if (s_vh_top > s_vh_mine) hwins++; else if (s_vh_mine > s_vh_top) bwins++;
+    bot_log("[BOT] challenge: match over (%s, %.0f min): me %d, best human %d; against humans %d kills, %d deaths (bots: %d kills, %d deaths); "
+            "skill %+.2f -> %.2f. Last %d bot-results against humans: humans ahead %d, bot ahead %d\n", why, mins, s_vh_mine, s_vh_top,
+            s_vh_kills, s_vh_deaths, s_vb_kills, s_vb_deaths, delta, s_skill, hm, hwins, bwins);
+    for (i = 0; i < s_vh_n; i++) bot_log("[BOT] challenge: vs %s this match: I killed them %d times, they killed me %d times\n", s_vh[i].name, s_vh[i].k, s_vh[i].d);
+}
+/* it died (detected at the respawn): who killed it, from the scoreboard; 'when' is the last moment it was alive */
+static void chal_died(DWORD when, DWORD now)
+{
+    int i, j, best = -1;
+    long bd = 4000;
+    (void)now;
+    if (!s_mp) return;
+    for (i = 0; i < DM_P; i++) {
+        if (i == s_my_slot || s_score[i] < 0) continue;
+        for (j = 0; j < 2; j++) {
+            long dt = (long)(s_up_t[i][j] - when);
+            if (!s_up_t[i][j] || dt < -1500 || dt > 3000) continue;
+            if (labs(dt) < bd) { bd = labs(dt); best = i; }
+        }
+    }
+    if (best < 0) { bot_log("[BOT] challenge: died, nobody's score went up (a fall or my own grenade)\n"); return; }
+    if (dm_human(best)) {
+        DmKnow *k = &s_dk[best];
+        long ago = (long)(when - k->known_t);
+        int v = vh_index(best);
+        s_vh_deaths++;
+        if (v >= 0) s_vh[v].d++;
+        if (k->known_t && ago > -500 && ago < 4000) {
+            mem_spot(SPOT_HKILL, k->known);
+            bot_log("[BOT] challenge: killed by %s (human) from %.1f %.1f %.1f: remembering that spot\n", dm_name(best), k->known.x, k->known.y, k->known.z);
+        } else bot_log("[BOT] challenge: killed by %s (human), never saw where from\n", dm_name(best));
+    } else {
+        s_vb_deaths++;
+        bot_log("[BOT] challenge: killed by %s (bot)\n", dm_name(best));
+    }
+}
+
 /* the scoreboard, once a second: who leads by how much, and so which plan */
 static void dm_scores(uint32_t mine_idx, DWORD now)
 {
@@ -2971,6 +3369,7 @@ static void dm_scores(uint32_t mine_idx, DWORD now)
             v = sb >= 0x80000000u ? (int32_t)MEM32(sb + 0x20C + i * 0x1C) : -1;
         }
         if (v < 0 || v > 999) { static DWORD bad_t; if (now - bad_t > 60000) { bad_t = now; bot_log("[BOT] slayer: no score for slot %u (table %08X): playing it as a tight game\n", i, MEM32(0x52D898)); } v = 0; }
+        if (s_score[i] >= 0 && v > s_score[i]) { s_up_t[i][1] = s_up_t[i][0]; s_up_t[i][0] = now; }   /* a kill (who killed whom) */
         s_score[i] = v; sum += v; n++;
         if (v > topv) { second = topv; topv = v; top = (int)i; } else if (v > second) second = v;
     }
@@ -2983,17 +3382,51 @@ static void dm_scores(uint32_t mine_idx, DWORD now)
             if (s_cur_wk >= 0) s_wk_kills[s_cur_wk] += mv - mine_was;
             if (now - s_in_veh_t < 1500) { s_veh_kills += mv - mine_was; bot_log("[BOT] vehicles: a kill from a vehicle (%d kills, %d deaths in vehicles this match)\n", s_veh_kills, s_veh_deaths); }
             s_last_kill_t = now;
+            if (s_tgt_slot >= 0 && now - s_tgt_slot_t < 3000) {
+                if (dm_human(s_tgt_slot)) {
+                    int hv = vh_index(s_tgt_slot);
+                    s_vh_kills++;
+                    if (hv >= 0) s_vh[hv].k++;
+                    bot_log("[BOT] challenge: killed %s (human): %d kills, %d deaths against humans this match\n", dm_name(s_tgt_slot), s_vh_kills, s_vh_deaths);
+                } else s_vb_kills++;
+            }
             bot_log("[BOT] weapons: a kill with the %s (%d kills, %d deaths with it this match)\n", wk_name(s_cur_wk),
                     s_cur_wk >= 0 ? s_wk_kills[s_cur_wk] : 0, s_cur_wk >= 0 ? s_wk_deaths[s_cur_wk] : 0);
         }
         mine_was = mv;
     }
-    if (sum < s_score_sum) {   /* scores back down: a new match */
-        memset(s_dk, 0, sizeof s_dk); s_hide = -1; s_hot = -1; s_my_slot = -1;
+    /* scores back down: a new match. Not any drop: a suicide (-1) or a player leaving takes a little off the total
+     * (2026-12-09 auto173: "match over" after 3 and 1 minutes on champ) */
+    if (sum < s_score_sum && (sum <= 2 || sum * 3 < s_score_sum)) {
+        memset(s_dk, 0, sizeof s_dk); s_hide = -1; s_hot = -1;
+        chal_match_end(now, "a new match");
+        s_my_slot = -1;
         wk_reset(now);
+        chal_match_start(now);
         bot_log("[BOT] slayer: new match (scores back to 0, table %08X): what I knew of the others is forgotten\n", MEM32(0x52D898));
     }
     s_score_sum = sum;
+    if (!s_vh_open) chal_match_start(now);
+    if (s_my_slot >= 0) botset_add(dm_name(s_my_slot), 1);   /* its own name: a bot (for the other bots on this PC) */
+    {   /* the humans in this match and the best human score */
+        static char said[160];
+        char who[160];
+        int h = 0, o = 0;
+        who[0] = 0;
+        for (i = 0; i < hw; i++)
+            if (dm_human((int)i)) {
+                h++; vh_index((int)i);
+                if (s_score[i] > s_vh_top) s_vh_top = s_score[i];
+                if (o < 140) o += snprintf(who + o, sizeof who - o, "%s%s", o ? ", " : "", dm_name((int)i));
+            }
+        s_vh_humans = h;
+        if (h) s_vh_named = 1;
+        if (s_my_slot >= 0 && s_score[s_my_slot] >= 0) s_vh_mine = s_score[s_my_slot];
+        if (strcmp(who, said)) {
+            snprintf(said, sizeof said, "%s", who);
+            bot_log("[BOT] challenge: humans in this match: %s\n", h ? who : "none (bots only)");
+        }
+    }
     s_lead_by = topv - second;
     s_lead_slot = s_lead_by > 0 ? top : -1;
     if (s_lead_by >= (s_dm_strat == DM_TIGHT ? 5 : 3))
@@ -3212,10 +3645,18 @@ static int dm_mode(Enemy *target, Enemy *hidden, V3 me, V3 eye, float shield, DW
 }
 /* where to go with nobody known: the leader to a hiding spot; the hunters to the leader's last known place; the rest
  * to a fight seen or heard lately, else the map's hot spots (where enemies were seen most, learned over the matches) */
+/* a hot spot's pull: enemy sightings; with humans in the match, where humans were seen counts three times */
+static int hot_w(const Spot *sp)
+{
+    if (sp->kind == SPOT_ENEMY && sp->count >= 2) return sp->count;
+    if (sp->kind == SPOT_HSEEN && s_vh_humans && sp->count >= 2) return sp->count * 3;
+    return 0;
+}
 static int dm_goal(V3 me, DWORD now, V3 *g)
 {
     static DWORD said;
     int i, j;
+    if (dm_power_goal(me, now, g)) return 1;
     if (dm_weapon_goal(me, now, g)) return 1;
     if (s_dm_strat == DM_LEADER) {
         int hunted = now - s_hunted_t < 3000;
@@ -3312,11 +3753,11 @@ static int dm_goal(V3 me, DWORD now, V3 *g)
             Spot *sp = &s_spots[j];
             float d = dist2d(v3(sp->x, sp->y, 0), me);
             int done = 0, q;
-            if (sp->kind != SPOT_ENEMY || sp->count < 2 || d < 8.0f || fabsf(sp->z - me.z) > 8.0f) continue;
+            if (!hot_w(sp) || d < 8.0f || fabsf(sp->z - me.z) > 8.0f) continue;
             if (s_dm_strat == DM_TIGHT && d > 45.0f) continue;   /* tight: don't run across the map */
             for (q = 0; q < 8; q++) if (s_hot_done[q] == j + 1) done = 1;
             if (done || nav_find(v3(sp->x, sp->y, sp->z), 4.0f, 2.0f) < 0) continue;
-            tot += sp->count;
+            tot += hot_w(sp);
         }
         if (tot > 0) {
             pick = rand() % tot;
@@ -3324,11 +3765,11 @@ static int dm_goal(V3 me, DWORD now, V3 *g)
                 Spot *sp = &s_spots[j];
                 float d = dist2d(v3(sp->x, sp->y, 0), me);
                 int done = 0, q;
-                if (sp->kind != SPOT_ENEMY || sp->count < 2 || d < 8.0f || fabsf(sp->z - me.z) > 8.0f) continue;
+                if (!hot_w(sp) || d < 8.0f || fabsf(sp->z - me.z) > 8.0f) continue;
                 if (s_dm_strat == DM_TIGHT && d > 45.0f) continue;
                 for (q = 0; q < 8; q++) if (s_hot_done[q] == j + 1) done = 1;
                 if (done || nav_find(v3(sp->x, sp->y, sp->z), 4.0f, 2.0f) < 0) continue;
-                if ((pick -= sp->count) < 0) { s_hot = j; s_hot_t = now; break; }
+                if ((pick -= hot_w(sp)) < 0) { s_hot = j; s_hot_t = now; break; }
             }
             if (s_hot >= 0)
                 bot_log("[BOT] slayer: nobody seen or heard: checking a hot spot %.1f %.1f (enemies seen there %d times, %.0f away)\n",
@@ -3714,7 +4155,8 @@ static void mem_merge(const char *path)
     while (fgets(line, sizeof line, f)) {
         float x, y, z;
         int ea, eb, ef, pv, po, ps, pf, cnt, esc;
-        if (sscanf(line, "prog %f %f %f %d %d %d %d", &x, &y, &z, &pv, &po, &ps, &pf) == 7) {
+        if (chal_line(line, 1)) counts++;
+        else if (sscanf(line, "prog %f %f %f %d %d %d %d", &x, &y, &z, &pv, &po, &ps, &pf) == 7) {
             if (ppn < PROG_MAX) {
                 Prog *q = &pp[ppn++];
                 q->x = x; q->y = y; q->z = z; q->veh = (uint8_t)pv; q->ok = (uint16_t)po; q->skip = (uint16_t)ps; q->fail = (uint16_t)pf;
@@ -3758,7 +4200,7 @@ static void mem_merge(const char *path)
             float merge;
             for (sk = 0; sk < SPOT_KINDS && strcmp(kind, s_spot_names[sk]); sk++) {}
             if (sk >= SPOT_KINDS) continue;
-            merge = sk == SPOT_ENEMY ? 4.0f : sk == SPOT_VSTUCK ? 3.0f : sk == SPOT_COVER || sk == SPOT_TGOOD || sk == SPOT_TBAD ? 2.0f : 1.5f;
+            merge = sk == SPOT_ENEMY || sk == SPOT_HSEEN ? 4.0f : sk == SPOT_HKILL ? 3.0f : sk == SPOT_VSTUCK ? 3.0f : sk == SPOT_COVER || sk == SPOT_TGOOD || sk == SPOT_TBAD ? 2.0f : 1.5f;
             for (k = 0; k < s_spot_n && !found; k++)
                 if (s_spots[k].kind == sk && dist3d(v3(s_spots[k].x, s_spots[k].y, s_spots[k].z), v3(x, y, z)) < merge) {
                     found = 1;
@@ -4097,6 +4539,7 @@ static void bot_step(DWORD now)
             s_mem_dirty = 1;
         }
     }
+    if (s_mp) dm_scores(NONE_IDX, now);   /* also while dead: who killed it is read from the score times */
     if (!find_units(&mine, &leader, &mine_idx, &leader_idx, cam)) return;
     s_mine_obj = mine;
     if (s_mp && leader && (SET(S_FFA) != 0 || MEM16(leader + 0x138) != MEM16(mine + 0x138))) { leader = 0; leader_idx = NONE_IDX; }
@@ -4150,6 +4593,7 @@ static void bot_step(DWORD now)
                             s_wk_kills[s_cur_wk], s_wk_deaths[s_cur_wk]);
                 }
                 mem_spot(SPOT_DEATH, last_me);
+                if (s_mp) chal_died(last_ok, now);
             }
             s_trail_n = 0; s_crumb_n = 0; s_retreat = 0; s_hold_set = 0;
         }
@@ -4287,7 +4731,16 @@ static void bot_step(DWORD now)
     if ((target ? target->unit : NONE_IDX) != s_target_obj) {
         if (target) bot_log("[BOT] target %08X (%s) at %.1f, %+.1f up%s\n", target->unit, s_ek_names[enemy_kind(target->obj)], target->d, target->at.z - eye.z, target->los == 1 ? "" : " (not tested yet)");
         if (target && !in_vehicle) mem_spot(SPOT_ENEMY, target->at);   /* where enemies show up on this map */
+        if (target && s_mp) s_react_until = now + (DWORD)sk_react();     /* a new target: no shot before it reacts */
         s_target_obj = target ? target->unit : NONE_IDX;
+    }
+    if (target && target->slot >= 0) { s_tgt_slot = target->slot; s_tgt_slot_t = now; }
+    if (s_mp && s_vh_humans) {   /* where humans are seen (it sees them: fair) */
+        static DWORD hs_t;
+        if (now - hs_t > 4000) {
+            hs_t = now;
+            for (i = 0; i < n_en; i++) if (en[i].slot >= 0 && en[i].los == 1 && dm_human(en[i].slot)) mem_spot(SPOT_HSEEN, en[i].at);
+        }
     }
     if (target) s_visible_t = now;
     /* deathmatch: a hidden enemy it can't get at. 2026-12-07 Origin, Ivory Tower: the four bots paired up 3.3 apart on
@@ -5376,8 +5829,12 @@ static void bot_step(DWORD now)
         if (need == 2) { if (!s_dry_t) s_dry_t = now; } else s_dry_t = 0;
         if (s_mp && w) {   /* deathmatch: the kinds it carries, and time with the one in its hands */
             static DWORD wt;
+            static int pc = -1, po = -1;
             s_cur_wk = wkind(MEM32(w));
             s_oth_wk = other ? wkind(MEM32(other)) : -1;
+            if (s_cur_wk >= 0 && s_cur_wk != pc && s_cur_wk != po) wsp_taken(s_cur_wk, me, now);
+            if (s_oth_wk >= 0 && s_oth_wk != pc && s_oth_wk != po) wsp_taken(s_oth_wk, me, now);
+            pc = s_cur_wk; po = s_oth_wk;
             if (s_cur_wk >= 0) s_wk_ms[s_cur_wk] += wt && now - wt < 1000 ? (now - wt ? now - wt : 1) : 1;
             wt = now;
         }
@@ -5464,6 +5921,7 @@ static void bot_step(DWORD now)
                             bot_log("[BOT] weapons: saw a %s at %.1f %.1f %.1f\n", wk_name(k), at.x, at.y, at.z);
                         }
                         s_wseen[j].at = at; s_wseen[j].t = now;
+                        wsp_seen(k, at, now);
                         want = wk_pull(k, 1) - wk_pull(s_cur_wk, 0) + open * 0.8f + (other ? 0.0f : 0.35f) - 0.45f;
                         h = (idx * 2654435761u) ^ ((now / 60000u) * 40503u);
                         h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
@@ -5605,6 +6063,9 @@ static void bot_step(DWORD now)
             at.x += (tv.x - mv.x) * lt; at.y += (tv.y - mv.y) * lt; at.z += (tv.z - mv.z) * lt;
         }
         s_aim_pt = at; s_aim_pt_ok = 1;
+        if (!in_vehicle && target->slot >= 0 && target->d > 5.0f && sk_head() > 0 && s_cur_wk >= 0 &&
+            (s_wk[s_cur_wk].band == 2 || !strcmp(s_wk[s_cur_wk].key, "magnum")))
+            at.z += sk_head();   /* skill: a precision weapon aims toward the head (still on the body) */
         if (ws) {
             /* aim off the point by what its shots are learned to miss by at this distance */
             float ax = at.x - eye.x, ay = at.y - eye.y, az = at.z - eye.z, ad = sqrtf(ax * ax + ay * ay + az * az);
@@ -5779,7 +6240,11 @@ static void bot_step(DWORD now)
     if (!in_vehicle && target && !s_retreat) {
         int lane_moved = lane_now;
         if (!lane_moved && SET(S_STRAFE) != 0 && !moving) {
-            if (now - s_strafe_t > (DWORD)(SET(S_STRAFE_T) * 1000)) { s_strafe_t = now; s_strafe_dir = -s_strafe_dir; }
+            static float jit = 1.0f;   /* a high skill: side-steps at uneven times (harder to track) */
+            if (now - s_strafe_t > (DWORD)(SET(S_STRAFE_T) * sk_strafe() * jit * 1000)) {
+                s_strafe_t = now; s_strafe_dir = -s_strafe_dir;
+                jit = s_mp && s_skill > 0.6f ? 0.7f + 0.6f * (float)rand() / RAND_MAX : 1.0f;
+            }
             move.x = -sinf(yaw) * s_strafe_dir * 0.5f; move.y = cosf(yaw) * s_strafe_dir * 0.5f;
             moving = 2;                                     /* a side-step: not a walk that can get stuck */
         }
@@ -5794,7 +6259,7 @@ static void bot_step(DWORD now)
         Enemy *g = hidden && (!target || hidden->d < target->d + 3) ? hidden : target;
         int counts = (int8_t)MEM8(mine + 0x23E) + (int8_t)MEM8(mine + 0x23F);
         if (g && counts > 0 && g->d > SET(S_GMIN) && g->d < SET(S_GMAX) &&
-            now - s_grenade_t > (DWORD)(SET(S_GEVERY) * 1000) && (!leader || dist3d(lead, g->at) > 5.0f)) {
+            now - s_grenade_t > (DWORD)(SET(S_GEVERY) * sk_grenade() * 1000) && (!leader || dist3d(lead, g->at) > 5.0f)) {
             int nearby = 0;
             for (i = 0; i < n_en; i++) if (&en[i] != g && dist3d(en[i].at, g->at) < 3.0f) nearby++;
             /* behind cover or unseen: indoors it can bounce back, so only far off; any friendly near: none */
@@ -5826,7 +6291,7 @@ static void bot_step(DWORD now)
     perr = want_pitch - pitch;
     if (facing_set) {
         /* small errors still get past the stick's dead zone (about a quarter of the throw) */
-        float sx = -yerr / SET(S_TURNY), sy = perr / SET(S_TURNP);
+        float sx = -yerr / (SET(S_TURNY) * sk_turn()), sy = perr / (SET(S_TURNP) * sk_turn());
         if (fabsf(yerr) > 0.02f && fabsf(sx) < 0.3f) sx = sx < 0 ? -0.3f : 0.3f;
         if (fabsf(perr) > 0.03f && fabsf(sy) < 0.3f) sy = sy < 0 ? -0.3f : 0.3f;
         {
@@ -6080,6 +6545,7 @@ static void bot_step(DWORD now)
             /* the sword is a melee weapon: no trigger (melee below); "firing" it at range hit air, and 4 s of that
              * made it drop the target as "shots blocked" */
             if (sword) fire = 0;
+            if (s_mp && now < s_react_until) fire = 0;   /* reaction time (the skill level) */
             if (in_vehicle) {
                 uint32_t vo = object_ptr(vehicle), vt = vo ? MEM32(vo) : 0;
                 int role = vo ? seat_role(mine, vo, NULL, NULL) : -1;
@@ -6297,9 +6763,7 @@ static char s_botname[BOT_PROFILES][17];
 static int s_botname_n, s_bot_profiles_at_start = -1;
 static int bot_profiles_ensure(void)
 {
-    static const char *names[] = { "Spartan-042", "ODST Raven", "Sgt Hornet", "Plasma Kid", "Covie Hunter", "Warthog Joe",
-                                   "Noble Wolf", "Lance Cpl Rook", "Blue Leader", "Shock Trooper", "Spartan-219", "Red Spartan",
-                                   "Grunt Slayer", "Pelican Pilot", "Halo Jumper", "Sgt Banshee" };
+    const char *const *names = s_bot_builtin;
     char dir[MAX_PATH], pat[MAX_PATH], tmpl[MAX_PATH] = "", used[BOT_PROFILES][17];
     WIN32_FIND_DATAA fd;
     HANDLE fh;
@@ -6390,7 +6854,7 @@ static int bot_profiles_ensure(void)
             }
         }
         for (tries = 0; tries < 50 && !nm; tries++) {
-            const char *c = names[rand() % (int)(sizeof names / sizeof names[0])];
+            const char *c = names[rand() % BOT_BUILTIN_N];
             for (i = 0; i < have && i < BOT_PROFILES; i++) if (!strcmp(used[i], c)) break;
             if (i == have || i == BOT_PROFILES) nm = c;
         }

@@ -7,8 +7,8 @@ A static recompilation of the original Xbox Halo 2 into a native Windows x64 pro
 built on the xboxrecomp toolkit. The x86 game code is lifted to C, and a reimplemented
 Xbox kernel, NV2A GPU (Direct3D 11 backend), APU and USB stack run it on a PC.
 
-**Version 1.1.9** is out: get `Halo2-Recomp-Setup-1.1.9.exe` (an installer) or
-`Halo2-Recomp-v1.1.9-Windows-x64.zip` (unpack and play) from
+**Version 1.2.0** is out: get `Halo2-Recomp-Setup-1.2.0.exe` (an installer) or
+`Halo2-Recomp-v1.2.0-Windows-x64.zip` (unpack and play) from
 [Releases](https://github.com/dalves408/halo2-recomp/releases/latest), or install it with
 RecompLauncher or Decomp Buddy (badges above). The optional
 [hi-res texture pack v3](https://github.com/dalves408/halo2-recomp/releases/tag/textures-3) is a
@@ -133,7 +133,9 @@ The game writes one log per run, keeping the last three and stopping routine lin
 
 - a `[BUILD]` line (version, symbol id, Windows, CPU, GPU, memory);
 - `[VIDEO]` lines when it starts and when a setting changes;
-- a `[FREEZE]` report with every thread's call stack when no frame comes for 10 seconds;
+- a `[FREEZE]` report with every thread's call stack when no new game frame comes for 10
+  seconds (from 1.2.0 it also catches a hang that keeps showing the same picture, such as a
+  white screen), and a `moving again` line if the game recovers;
 - a `[CRASH]` report for a fatal error;
 - `[SHADER-KEY]` lines (from 1.0.6): the shaders your PC has built that the release's starter
   list does not have yet. They hold only the game's own shader settings, no names, paths
@@ -326,7 +328,7 @@ Two PCs can play the campaign together over System Link, each with its own Maste
 Bungie cut network co-op from Halo 2 before release. The game still has the mode it would
 have used, a lockstep mode in which both machines run the whole game from shared button
 presses, and this release switches it on. (It was in 1.1.3 to 1.1.7, out of 1.1.8 and
-1.1.9, and is back from the next release.)
+1.1.9, and is back from 1.2.0.)
 
 1. Both PCs: **System Link** in the main menu, on the same network (or Tailscale or XLink Kai).
 2. The host creates the game. In **GAME SETUP** they pick co-op (the lobby then says
@@ -341,6 +343,46 @@ Choose Profile screen before a co-op game. To turn co-op off: `data\settings.ini
 Each co-op session writes its own log, `data\logs\coop-<date>-<time>.log`, on both PCs.
 If co-op fails, open an issue with **Report a problem** in `config.exe` and attach the
 `coop-*.log` and the game log (`halo2-*.log`) from both PCs.
+
+## Bots in multiplayer
+
+From 1.2.0, computer players can fill a multiplayer game (Slayer and the other game types, on
+every map including the Map Pack), local or over System Link.
+
+- On the **Choose Profile** screen press **Y** to add a bot (up to three on one PC, beside
+  you) and **X** to remove one. They join the lobby like players and play the match.
+- Bots play fair: they know only what a player could, by sight, the motion tracker, sound,
+  their own memory of the map and the scoreboard. They do not see through walls.
+- They learn as they play and keep it in `data\bot_memory` (one file per map): routes and
+  where they get stuck, weapon and vehicle records, power weapon spots and respawn times,
+  where people fight and ambush. The install comes with a starter set learned over many
+  matches on 23 maps, which a map's file replaces once your bots have their own.
+- They get harder as you beat them: each bot has a skill level that rises while human players
+  out-score it (faster reactions and turns, more strafing and grenades, better aim with
+  precision weapons) and eases back when it is far ahead.
+- They drive, fly and man turrets, and choose weapons by how they have done with them.
+- Names come from `data\bot_names.txt` (one per line) or a built-in list.
+
+Bots are for multiplayer only; remove them before a campaign or co-op game.
+
+## Dedicated server
+
+`h2server.exe` (in the install folder, from 1.2.0) runs a System Link server with no player
+at the screen: it hosts a lobby, starts matches when players join, and moves through a
+playlist. Players join it from **System Link** like any game, including xemu, Xbox consoles
+(with the **Xbox and xemu** System Link setting) and XLink Kai.
+
+- Windows: the **Halo 2 Recomp Server** Start menu shortcut runs it as a tray icon;
+  `h2server.exe` in a terminal runs it there (Ctrl+C stops it). It keeps its own data in
+  `<install>\server`, never your game's saves or settings.
+- Linux: `Halo2-Server-x86_64.AppImage` from the release page (it needs the same disc files).
+- Settings are in `server\server.ini` (`data/server.ini` on Linux): `[server]` name,
+  `min_players`, `start_delay`, `countdown`, `shuffle`, `bots` (0-3 bots that fill the lobby
+  and leave to make room, up to `bot_limit`) and a `[playlist]` of
+  `<n>=<game type> | <map> [| score=N] [| time=M]` lines.
+- A web page (`[web]` `port`, default 8080, and a `password`, required) shows the lobby and
+  players, edits the playlist, kicks or bans players and restarts the server. A device signs in
+  once and stays signed in.
 
 ## System Link over the internet (XLink Kai)
 
@@ -452,8 +494,9 @@ videos from it, like the game disc itself:
 ## Status
 
 **The campaign is playable from start to finish:** a player completed the whole campaign, every
-level from beginning to end, on 1.1.9 (issue #21). One known hang: a white screen after a
-Gravemind cutscene, which a restart of the game clears.
+level from beginning to end, on 1.1.9 (issue #21). One reported hang, a white screen after a
+Gravemind cutscene, has not been seen again in testing on 1.2.0; if it happens to you, the
+log's `[FREEZE]` report now records it, so please attach the log to issue #21.
 
 Campaign boots and plays at 60 FPS, with smooth motion drawing the frames between the game's
 30 Hz updates (heavy open scenes can still drop below 60). Render scale (Native or 1x-5x),

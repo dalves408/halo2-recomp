@@ -8,7 +8,7 @@
  *   [BUILD]    one line at start: version, symbol-file id, Windows, CPU, GPU, memory.
  *   [VIDEO]    the video settings in effect: once when the game is up, when the F1 menu or F11 changes one,
  *              and in every freeze or crash report.
- *   [FREEZE]   no frame for 10 s while no menu is open: every thread's call stack as module+offset; again 20 s
+ *   [FREEZE]   no new game frame for 10 s while no menu is open: every thread's call stack as module+offset; again 20 s
  *              later; a line when frames move again. scripts/symbolize_log.py names the offsets with the
  *              release's kept .pdb (out\symbols\<version>); generated functions are named after their guest
  *              address (sub_XXXXXXXX), so a stack is the game's own call chain.
@@ -33,6 +33,7 @@
 #include "settings.h"
 
 extern volatile LONG g_gpu_present_count;      /* toolkit gpu_present.c */
+extern volatile LONG g_gpu_new_frame_count;    /* the same, new frames from the game only (no repeats) */
 extern int halo2_overlay_active(void);
 
 #define LOG_KEEP 3
@@ -527,7 +528,8 @@ static void dump_threads(void)
 
 static void freeze_report(unsigned secs, LONG frames)
 {
-    putf("[FREEZE] no new frame for %u s (frames so far %ld, %lu s since start)\n", secs, (long)frames,
+    putf("[FREEZE] no new game frame for %u s (game frames so far %ld, presents %ld, %lu s since start)\n", secs,
+         (long)frames, (long)g_gpu_present_count,
          (unsigned long)((GetTickCount64() - s_t0) / 1000));
     build_line();
     h2_diag_video("at the freeze");
@@ -536,16 +538,21 @@ static void freeze_report(unsigned secs, LONG frames)
     flush_log();
 }
 
+/* Counted on the game's own frames, not on presents: while the game thread is stuck the window loop keeps showing
+ * the last frame at 60 Hz, and counting those presents (until 1.2.0) the watch never saw a hang -- issue #21 / report
+ * 179959, the white fade after the Gravemind cutscene: 0 game frames, the game thread at 100%, and no [FREEZE]
+ * report. A long level load also stops the game's frames for a while: it gets a report too, and a "moving again"
+ * line when the loading screen goes on. */
 static DWORD WINAPI watch_thread(LPVOID p)
 {
-    LONG last = g_gpu_present_count;
+    LONG last = g_gpu_new_frame_count;
     unsigned still = 0, reports = 0, total = 0;
     int video_logged = 0;
     (void)p;
     for (;;) {
         LONG now;
         Sleep(1000);
-        now = g_gpu_present_count;
+        now = g_gpu_new_frame_count;
         if (now && !video_logged) { h2_diag_video("start"); video_logged = 1; }
         if (now != last || now == 0 || halo2_overlay_active()) {
             if (reports && now != last) putf("[FREEZE] frames are moving again after %u s\n", still);
