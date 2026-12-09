@@ -4,7 +4,7 @@
 # page (port 8080; its password is in data/server.ini [web]).
 services:
   halo2-server:
-    image: halo2-server:dev
+    image: ghcr.io/dalves408/halo2-server:latest
     container_name: halo2-server
     network_mode: host          # System Link finds games by LAN broadcast
     volumes:

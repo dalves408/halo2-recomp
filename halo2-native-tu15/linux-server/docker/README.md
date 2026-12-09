@@ -38,10 +38,11 @@ install's `game_files\maps` may be a link to another folder: copy the files, not
 ```sh
 docker run -d --name halo2-server --network host \
   -v /srv/halo2:/halo2 -e H2_SERVER_NAME="My Halo 2 Server" \
-  --restart on-failure halo2-server:dev
+  --restart on-failure ghcr.io/dalves408/halo2-server:latest
 ```
 
-Or with compose (`docker-compose.yml` here): `docker compose up -d`.
+The image is published as `ghcr.io/dalves408/halo2-server` (`latest`, or a version such as `1.2.0`).
+Or with compose (`docker-compose.yml` here, also on the release page): `docker compose up -d`.
 
 - **`--network host` is required.** System Link finds games by LAN broadcast, which does not
   cross Docker's default bridge network. With host networking, the server uses the host's ports:
@@ -78,7 +79,8 @@ Log times are in UTC unless a time zone is given: `-e TZ=Europe/Berlin`, or moun
 
 ## Unraid
 
-`unraid/halo2-server.xml` is a template. Until it is listed in Community Applications, install it by hand:
+`unraid/halo2-server.xml` is a template (also on the release page as `halo2-server-unraid.xml`). Until it is
+listed in Community Applications, install it by hand:
 
 1. Copy the template to `/boot/config/plugins/dockerMan/templates-user/my-halo2-server.xml`.
 2. Docker > Add Container > Template: **halo2-server**.

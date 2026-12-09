@@ -2,7 +2,7 @@
 <!-- Unraid template for the Halo 2 Recomp System Link dedicated server.
      Install by hand: copy this file to /boot/config/plugins/dockerMan/templates-user/my-halo2-server.xml,
      then Docker > Add Container > Template: halo2-server.
-     The image address below works once the image is published to GitHub's registry (not done yet). -->
+     Image: ghcr.io/dalves408/halo2-server (latest, or a version such as 1.2.0). -->
 <Container version="2">
   <Name>halo2-server</Name>
   <Repository>ghcr.io/dalves408/halo2-server:latest</Repository>
@@ -22,7 +22,7 @@ Network type must be Host or br0 (Custom): players find System Link games by LAN
 Console: click the container icon > Console, then run: h2server console</Overview>
   <Category>GameServers:</Category>
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>
-  <Icon>https://raw.githubusercontent.com/dalves408/halo2-recomp/main/linux-server/docker/unraid/halo2-server.png</Icon>
+  <Icon>https://raw.githubusercontent.com/dalves408/halo2-recomp/main/halo2-native-tu15/linux-server/h2server.png</Icon>
   <ExtraParams>--stop-timeout 15</ExtraParams>
   <PostArgs/>
   <Config Name="Install folder" Target="/halo2" Default="/mnt/user/appdata/halo2-server" Mode="rw" Description="Holds game_files/ (set up from your disc image on the first start, or copied here from a Halo 2 Recomp install) and data/ (settings, profiles, logs, Map Pack maps; made on the first start)." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/halo2-server</Config>
