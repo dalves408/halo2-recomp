@@ -376,6 +376,12 @@ playlist. Players join it from **System Link** like any game, including xemu, Xb
   `h2server.exe` in a terminal runs it there (Ctrl+C stops it). It keeps its own data in
   `<install>\server`, never your game's saves or settings.
 - Linux: `Halo2-Server-x86_64.AppImage` from the release page (it needs the same disc files).
+- Docker and Unraid: the image `ghcr.io/dalves408/halo2-server:latest`. Unraid: put
+  `halo2-server-unraid.xml` from the release page in
+  `/boot/config/plugins/dockerMan/templates-user/`, then **Docker > Add Container**, template
+  **halo2-server**, and pick your Halo 2 disc image (and the Map Pack's). Docker: the release's
+  `docker-compose.yml`. Both set the game up from your disc images on the first start. Details:
+  [linux-server/docker/README.md](halo2-native-tu15/linux-server/docker/README.md).
 - Settings are in `server\server.ini` (`data/server.ini` on Linux): `[server]` name,
   `min_players`, `start_delay`, `countdown`, `shuffle`, `bots` (0-3 bots that fill the lobby
   and leave to make room, up to `bot_limit`) and a `[playlist]` of
