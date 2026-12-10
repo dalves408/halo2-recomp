@@ -1659,6 +1659,12 @@ NTSTATUS __stdcall xbox_NtReadFile(
     ssize_t n = read(fd, Buffer, Length);
     if (n < 0) {
         XBOX_TRACE(XBOX_LOG_FILE, "NtReadFile(handle=%p) errno=%d", FileHandle, errno);
+        {   /* say so: a read that fails here leaves no other trace (the Android map-cache hunt, 2026-12-10) */
+            static int s_logged;
+            if (s_logged++ < 20)
+                fprintf(stderr, "  [FILE] read failed: errno %d (%s), %u bytes into host %p\n", errno, strerror(errno),
+                        (unsigned)Length, Buffer);
+        }
         IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
         IoStatusBlock->Information = 0;
         return STATUS_UNSUCCESSFUL;
@@ -1705,6 +1711,23 @@ NTSTATUS __stdcall xbox_NtWriteFile(
     ssize_t n = write(fd, Buffer, Length);
     if (n < 0) {
         XBOX_TRACE(XBOX_LOG_FILE, "NtWriteFile(handle=%p) errno=%d", FileHandle, errno);
+        {   /* say so: the title sees only STATUS_UNSUCCESSFUL (the Android map-cache hunt, 2026-12-10) */
+            static int s_logged;
+            if (s_logged++ < 20)
+            {
+                int e = errno;
+                struct stat sb;
+                char path[512] = "", link[64];
+                long long pos = (long long)lseek(fd, 0, SEEK_CUR);
+                ssize_t pl;
+                snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+                pl = readlink(link, path, sizeof path - 1);
+                if (pl > 0) path[pl] = 0;
+                fprintf(stderr, "  [FILE] write failed: errno %d (%s), %u bytes from host %p at %lld; file %s, pos %lld, size %lld\n",
+                        e, strerror(e), (unsigned)Length, Buffer, ByteOffset ? (long long)ByteOffset->QuadPart : -1LL,
+                        path, pos, fstat(fd, &sb) == 0 ? (long long)sb.st_size : -1LL);
+            }
+        }
         IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
         IoStatusBlock->Information = 0;
         return STATUS_UNSUCCESSFUL;

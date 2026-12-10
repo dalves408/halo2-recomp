@@ -1012,6 +1012,8 @@ translate:
 #include <errno.h>
 #include <fcntl.h>
 #include <dirent.h>
+#include <signal.h>
+#include <errno.h>
 #include <strings.h>
 
 static char s_game_dir[MAX_PATH];
@@ -1153,12 +1155,47 @@ static void xbox_ephemeral_maps_atexit(void)
         xbox_delete_dir_best_effort(s_ephemeral_map_dir);
 }
 
+/* Where the cache maps go: $TMPDIR when set, else /tmp. On Android /tmp is
+ * a small RAM disk that one start's ~800 MB of cache maps nearly fills. */
+static const char *xbox_ephemeral_map_root(void)
+{
+    const char *t = getenv("TMPDIR");
+    return (t && t[0]) ? t : "/tmp";
+}
+
+/* Folders left by runs that were killed: their atexit never ran. Without
+ * this a few killed runs fill the disk and every cache write then fails with
+ * ENOSPC, which the title sees only as a map that will not load. */
+static void xbox_cleanup_stale_ephemeral_maps(void)
+{
+    const char *root = xbox_ephemeral_map_root();
+    DIR *d = opendir(root);
+    struct dirent *e;
+    if (!d)
+        return;
+    while ((e = readdir(d)) != NULL) {
+        char full[MAX_PATH];
+        int pid;
+        if (strncmp(e->d_name, "xboxrecomp-cachemaps-", 21) != 0)
+            continue;
+        pid = atoi(e->d_name + 21);
+        if (pid <= 0 || pid == (int)getpid())
+            continue;
+        if (kill(pid, 0) == 0 || errno == EPERM)
+            continue;                       /* still running */
+        snprintf(full, sizeof full, "%s/%s", root, e->d_name);
+        xbox_delete_dir_best_effort(full);
+    }
+    closedir(d);
+}
+
 static int xbox_prepare_ephemeral_map_dir(void)
 {
     if (s_ephemeral_map_dir[0])
         return 1;
+    xbox_cleanup_stale_ephemeral_maps();
     snprintf(s_ephemeral_map_dir, sizeof(s_ephemeral_map_dir),
-             "/tmp/xboxrecomp-cachemaps-%d", (int)getpid());
+             "%s/xboxrecomp-cachemaps-%d", xbox_ephemeral_map_root(), (int)getpid());
     mkdir(s_ephemeral_map_dir, 0755);
     if (!s_ephemeral_map_atexit) {
         atexit(xbox_ephemeral_maps_atexit);
