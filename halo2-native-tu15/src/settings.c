@@ -391,6 +391,23 @@ static void boot_env(const Halo2Settings *s)
     /* XLink Kai (the toolkit's DDS client): looked for on this PC while the setting is on; F1 switches it live
      * (nvlink_kai_enable). The app name and version show in XLink Kai's Metrics. */
     env_if_unset("RECOMP_NET_KAI", s->xlinkkai ? "1" : "0");
+    /* System Link over a VPN without broadcast (2026-12-10): [network] peers= in settings.ini (and a server's
+     * [server] peers= in server.ini, same folder): addresses or names of other players' PCs, comma-separated, sent
+     * every frame directly (nvnet_link.c). Players who find this PC are answered without it. */
+    {
+        char ini[MAX_PATH], dir[MAX_PATH], a[1024] = "", b[1024] = "", both[2100], *sl;
+        halo2_settings_ini_path(ini, sizeof ini);
+        if (ini[0]) {
+            GetPrivateProfileStringA("network", "peers", "", a, sizeof a, ini);
+            snprintf(dir, sizeof dir, "%s", ini);
+            if ((sl = strrchr(dir, '\\')) != NULL) {
+                strcpy(sl + 1, "server.ini");
+                GetPrivateProfileStringA("server", "peers", "", b, sizeof b, dir);
+            }
+            snprintf(both, sizeof both, "%s%s%s", a, a[0] && b[0] ? "," : "", b);
+            if (both[0]) env_if_unset("RECOMP_NET_PEERS", both);
+        }
+    }
     env_if_unset("RECOMP_NET_KAI_APP", "Halo 2 Recomp;" H2N_VERSION);
     env_if_unset("RECOMP_GPU_FXAA", "0");       /* FXAA and MSAA: test switches only */
     env_if_unset("RECOMP_GPU_MSAA", "1");

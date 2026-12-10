@@ -390,6 +390,25 @@ playlist. Players join it from **System Link** like any game, including xemu, Xb
   players, edits the playlist, kicks or bans players and restarts the server. A device signs in
   once and stays signed in.
 
+## System Link over a VPN
+
+From 1.2.1, System Link works over these VPNs, so friends in different places can play as if on
+one network:
+
+- **ZeroTier, LogMeIn Hamachi, Radmin VPN, SoftEther VPN** (virtual networks with broadcast): join
+  the same network on every PC and choose **System Link**. The game finds games on every network
+  adapter.
+- **Tailscale and NetBird** (no broadcast): the game asks Tailscale or NetBird for the other PCs in
+  your network by itself, and answers any player who finds it (a dedicated server in Docker too).
+- **WireGuard and anything else**: add the other PCs' addresses to `data\settings.ini`,
+  `[network]` `peers=` (comma-separated). A server: `server\server.ini` `[server]` `peers=`, or
+  the Unraid template's **Peers** field.
+
+**Windows Firewall:** VPN adapters often count as public networks, and Windows' first firewall
+prompt only allows the game on private ones. In `config.exe`, **Network** tab, click **ALLOW IN
+FIREWALL** (or tick the same option at the end of Setup): Windows asks for admin once, and the game
+is then allowed on every network.
+
 ## System Link over the internet (XLink Kai)
 
 [XLink Kai](https://www.teamxlink.co.uk/) joins System Link players over the internet. The

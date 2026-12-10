@@ -123,6 +123,10 @@ Name: "hires"; Description: "Install the hi-res texture pack v{#TextureVersion} 
 #endif
 
 [Run]
+; System Link over a VPN (2026-12-10): VPN adapters (ZeroTier, Hamachi, Radmin VPN...) are often public networks, where
+; Windows' own firewall prompt blocks the game. The game's inbound rules become one that allows it on every network
+; (admin: Windows asks). config.exe's Network tab has the same button.
+Filename: "{cmd}"; Parameters: "/c netsh advfirewall firewall delete rule name=all dir=in program=""{app}\halo2_recomp.exe"" & netsh advfirewall firewall add rule name=""Halo 2 Recomp"" dir=in action=allow program=""{app}\halo2_recomp.exe"" enable=yes profile=any"; Description: "Allow System Link through Windows Firewall on every network (for VPNs such as ZeroTier, Hamachi, Radmin VPN; asks for admin)"; Verb: runas; Flags: postinstall shellexec runhidden waituntilterminated skipifsilent unchecked
 Filename: "{app}\halo2_recomp.exe"; Description: "Play Halo 2 now"; Flags: nowait postinstall skipifsilent unchecked; Check: GameFilesPresent(ExpandConstant('{app}'))
 
 [Code]

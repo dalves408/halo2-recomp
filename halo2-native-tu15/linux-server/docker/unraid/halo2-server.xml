@@ -36,4 +36,5 @@ Console: click the container icon > Console, then run: h2server console</Overvie
   <Config Name="PUID" Target="PUID" Default="99" Description="User the server runs as (99 = nobody)." Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
   <Config Name="PGID" Target="PGID" Default="100" Description="Group the server runs as (100 = users)." Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
   <Config Name="UMASK" Target="UMASK" Default="000" Description="Permission mask for the files the server writes." Type="Variable" Display="advanced" Required="false" Mask="false">000</Config>
+  <Config Name="Peers" Target="RECOMP_NET_PEERS" Default="" Description="Optional: addresses of players' PCs over a VPN without broadcast (Tailscale, NetBird, WireGuard), comma-separated. Players who find the server are answered without it; list a PC here only if it does not see the server." Type="Variable" Display="advanced" Required="false" Mask="false"/>
 </Container>

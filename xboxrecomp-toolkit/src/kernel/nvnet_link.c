@@ -17,6 +17,22 @@
  * destination too, so friends in one tailnet need no peer list. Without
  * Tailscale nothing is started and only the LAN is searched.
  * RECOMP_NET_TAILSCALE=0 turns it off. Addresses are never logged, only counts.
+ * NetBird the same way (`netbird status --json`, 2026-12-10), RECOMP_NET_NETBIRD=0
+ * turns it off.
+ *
+ * VPNs (2026-12-10). Two kinds:
+ *   - virtual Ethernet (ZeroTier, Hamachi, Radmin VPN, SoftEther): an adapter with a
+ *     subnet that carries broadcast; its directed broadcast is one more destination,
+ *     like any LAN;
+ *   - routed, WireGuard-based (Tailscale, NetBird, WireGuard itself): no broadcast.
+ *     Their adapters get no broadcast; the peers come from the tool (above), from
+ *     RECOMP_NET_PEERS, and from replying: a machine heard from an address that no
+ *     broadcast of ours reaches is sent every frame directly while it is active
+ *     (PEER_QUIET_MS), so a dedicated server in Docker (no VPN tool inside) answers a
+ *     Tailscale player who found it.
+ * One path per machine: a machine heard on two paths (the LAN and a VPN) is taken
+ * from the first only while it stays fresh (LAN_FRESH_MS), a broadcast path before a
+ * routed one, so no frame is delivered twice.
  *
  * Datagram: "XBL1" then the frame (14-byte Ethernet header first, no FCS).
  * RECOMP_NET_PORT sets the UDP port (default 30740). The model filters by
@@ -106,6 +122,28 @@ static char s_kai_arena[128];
 static CRITICAL_SECTION s_kai_lock;    /* s_kai_arena */
 /* Players heard on the LAN path lately (source MAC, tick). */
 static struct { uint8_t mac[6]; DWORD at; } s_lan_seen[32];
+/* The subnets our directed broadcasts reach (host byte order), from scan_dests: a machine heard from an address
+ * outside all of them came over a routed VPN and is answered directly (nvlink_send). */
+#define NET_MAX 24
+typedef struct { uint32_t net, mask; } LinkNet;
+static LinkNet s_lan_net[NET_MAX];
+static int s_nnet;
+static CRITICAL_SECTION s_net_lock;
+static volatile LONG s_net_ready;
+static int addr_on_lan(uint32_t addr_be)
+{
+    uint32_t ip = ntohl(addr_be);
+    int i, on = 0;
+    if (!s_net_ready) return 0;
+    EnterCriticalSection(&s_net_lock);
+    for (i = 0; i < s_nnet; i++)
+        if ((ip & s_lan_net[i].mask) == s_lan_net[i].net) { on = 1; break; }
+    LeaveCriticalSection(&s_net_lock);
+    return on;
+}
+/* VPN tools to ask for peers (s_ts_up bits) */
+#define VPN_TAILSCALE 1
+#define VPN_NETBIRD 2
 
 /* Tailscale peers (network byte order), written by ts_thread, read by scan_dests. */
 static CRITICAL_SECTION s_ts_lock;
@@ -116,7 +154,7 @@ static int s_ts_n;
  * which already walks the adapters every 10 s for the LAN broadcast). */
 static volatile LONG s_ts_up;
 static HANDLE s_ts_wake;
-static int s_ts_allowed;
+static int s_ts_allowed, s_nb_allowed;
 
 /* Runs `"<exe>" status --json` with no window; returns its stdout (malloc'd) or NULL. */
 #if !defined(_WIN32)
@@ -295,64 +333,121 @@ static int ts_parse(const char *json, uint32_t *ip, int max)
     return n;
 }
 
+/* The peers' IPv4 addresses from `netbird status --json`: "peers": { ..., "details": [ { "netbirdIp": "100.x.y.z", ... } ] }.
+ * Every listed peer, connected or idle: NetBird connects an idle peer when traffic goes to it. */
+static int nb_parse(const char *json, uint32_t *ip, int max)
+{
+    const char *end = json + strlen(json), *p = json_field(json, end, "peers"), *pe, *d, *de;
+    int n = 0;
+    if (!p || *p != '{') return 0;
+    pe = json_skip(p);
+    d = json_field(p, pe, "details");
+    if (!d || *d != '[') return 0;
+    de = json_skip(d);
+    d++;
+    while (d < de && n < max) {
+        const char *obj, *obj_end, *v;
+        while (d < de && *d != '{') d++;
+        if (d >= de) break;
+        obj = d;
+        obj_end = json_skip(obj);
+        v = json_field(obj, obj_end, "netbirdIp");
+        if (!v) v = json_field(obj, obj_end, "ip");
+        if (v && *v == '"') {
+            char addr[64];
+            size_t k = 0;
+            struct in_addr a;
+            v++;
+            while (v < obj_end && *v != '"' && *v != '/' && k < sizeof addr - 1) addr[k++] = *v++;
+            addr[k] = 0;
+            if (inet_pton(AF_INET, addr, &a) == 1) ip[n++] = a.s_addr;
+        }
+        d = obj_end;
+    }
+    return n;
+}
+
+/* A VPN tool's command-line program: its usual install folder, then PATH */
+static int vpn_find_exe(const char *folder, const char *name, char *exe, size_t n)
+{
+#if !defined(_WIN32)
+    (void)folder;
+    return ts_find(name, exe, n);
+#else
+    char pf[MAX_PATH], file[64];
+    DWORD got = GetEnvironmentVariableA("ProgramFiles", pf, sizeof pf);
+    snprintf(file, sizeof file, "%s.exe", name);
+    if (got && got < sizeof pf - 64) {
+        snprintf(exe, n, "%s\\%s\\%s", pf, folder, file);
+        if (GetFileAttributesA(exe) != INVALID_FILE_ATTRIBUTES) return 1;
+    }
+    return SearchPathA(NULL, file, NULL, (DWORD)n, exe, NULL) != 0;
+#endif
+}
+
 static DWORD WINAPI ts_thread(LPVOID unused)
 {
-    int last = -1;
+    int last_ts = -1, last_nb = -1, ts_missing = 0, nb_missing = 0;
     (void)unused;
     for (;;) {
-        char exe[MAX_PATH], pf[MAX_PATH];
+        char exe[MAX_PATH];
         uint32_t ip[TS_MAX_PEERS];
-        int n = 0, found = 0;
-        if (!s_ts_up) {                         /* Tailscale disconnected: forget its peers and wait */
+        int n = 0, k, up = (int)s_ts_up;
+        if (!(up & VPN_TAILSCALE) && last_ts > 0) fprintf(stderr, "  [NVNET] Tailscale: disconnected\n");
+        if (!(up & VPN_TAILSCALE)) last_ts = -1;
+        if (!(up & VPN_NETBIRD) && last_nb > 0) fprintf(stderr, "  [NVNET] NetBird: disconnected\n");
+        if (!(up & VPN_NETBIRD)) last_nb = -1;
+        if (!up) {                              /* no VPN connected: forget their peers and wait */
             EnterCriticalSection(&s_ts_lock);
             s_ts_n = 0;
             LeaveCriticalSection(&s_ts_lock);
-            if (last != 0 && last != -1)
-                fprintf(stderr, "  [NVNET] Tailscale: disconnected\n");
-            last = -1;
             WaitForSingleObject(s_ts_wake, INFINITE);
             continue;
         }
-#if !defined(_WIN32)
-        (void)pf;
-        found = ts_find("tailscale", exe, sizeof exe);
-#else
-        DWORD got = GetEnvironmentVariableA("ProgramFiles", pf, sizeof pf);
-        if (got && got < sizeof pf - 32) {
-            snprintf(exe, sizeof exe, "%s\\Tailscale\\tailscale.exe", pf);
-            found = GetFileAttributesA(exe) != INVALID_FILE_ATTRIBUTES;
+        if ((up & VPN_TAILSCALE) && !ts_missing) {
+            if (vpn_find_exe("Tailscale", "tailscale", exe, sizeof exe)) {
+                char *json = ts_run(exe);
+                k = 0;
+                if (json) { k = ts_parse(json, ip + n, TS_MAX_PEERS - n); free(json); }
+                n += k;
+                if (k != last_ts) fprintf(stderr, "  [NVNET] Tailscale: %d online peer(s)\n", k);
+                last_ts = k;
+            } else {                            /* adapter without the command-line tool: players reach us, we answer */
+                fprintf(stderr, "  [NVNET] Tailscale: adapter is up but its command-line tool was not found: players who "
+                                "find this PC are answered; to find theirs, add them to [network] peers=\n");
+                ts_missing = 1;
+            }
         }
-        if (!found)
-            found = SearchPathA(NULL, "tailscale.exe", NULL, sizeof exe, exe, NULL) != 0;
-#endif
-        if (found) {
-            char *json = ts_run(exe);
-            if (json) { n = ts_parse(json, ip, TS_MAX_PEERS); free(json); }
+        if ((up & VPN_NETBIRD) && !nb_missing) {
+            if (vpn_find_exe("NetBird", "netbird", exe, sizeof exe)) {
+                char *json = ts_run(exe);
+                k = 0;
+                if (json) { k = nb_parse(json, ip + n, TS_MAX_PEERS - n); free(json); }
+                n += k;
+                if (k != last_nb) fprintf(stderr, "  [NVNET] NetBird: %d peer(s)\n", k);
+                last_nb = k;
+            } else {
+                fprintf(stderr, "  [NVNET] NetBird: adapter is up but netbird was not found: players who find this PC "
+                                "are answered; to find theirs, add them to [network] peers=\n");
+                nb_missing = 1;
+            }
         }
         EnterCriticalSection(&s_ts_lock);
         memcpy(s_ts_ip, ip, sizeof ip[0] * (size_t)n);
         s_ts_n = n;
         LeaveCriticalSection(&s_ts_lock);
-        if (n != last) {
-            if (found)
-                fprintf(stderr, "  [NVNET] Tailscale: %d online peer(s)\n", n);
-            last = n;
-        }
-        if (!found) {                           /* adapter without the command-line tool: LAN only */
-            fprintf(stderr, "  [NVNET] Tailscale: adapter is up but tailscale.exe was not found, "
-                            "LAN only (add the other players to [network] peers=)\n");
-            return 0;
-        }
         WaitForSingleObject(s_ts_wake, 15000);
     }
 }
 
-/* Tailscale's adapter (named "Tailscale", or holding a single 100.64.0.0/10
- * address) is connected: start or wake the peer lookup. */
+/* A routed VPN's adapter is connected (bits VPN_TAILSCALE / VPN_NETBIRD): start or wake the peer lookup. */
 static void ts_seen(int up)
 {
-    LONG was = InterlockedExchange(&s_ts_up, up);
-    if (!up || !s_ts_allowed)
+    LONG was;
+    if (!s_nb_allowed) up &= ~VPN_NETBIRD;
+    if (!s_ts_allowed) up &= ~VPN_TAILSCALE;
+    was = InterlockedExchange(&s_ts_up, up);
+    if (!up && !s_ts_wake)
         return;
     if (!s_ts_wake) {
         HANDLE t;
@@ -360,7 +455,7 @@ static void ts_seen(int up)
         if (!s_ts_wake) return;
         t = CreateThread(NULL, 0, ts_thread, NULL, 0, NULL);
         if (t) CloseHandle(t);
-    } else if (!was)
+    } else if (was != up)
         SetEvent(s_ts_wake);
 }
 
@@ -385,7 +480,8 @@ static void add_dest(uint32_t addr_be, unsigned short port)
 static void scan_dests(void)
 {
     const char *peers = getenv("RECOMP_NET_PEERS");
-    int ts_up = 0;
+    int ts_up = 0, nnet = 0;
+    LinkNet nets[NET_MAX];
 #if !defined(_WIN32)
     struct ifaddrs *ifs = NULL, *a;
 
@@ -402,10 +498,18 @@ static void scan_dests(void)
             while (prefix < 32 && (mask & (0x80000000u >> prefix))) prefix++;
             ip = ntohl(sa->sin_addr.s_addr);
             if (strstr(a->ifa_name, "tailscale") || (prefix == 32 && (ip & 0xFFC00000u) == 0x64400000u))
-                ts_up = 1;                      /* tailscale0, or 100.64.0.0/10 alone: Tailscale's */
-            if (prefix == 0 || prefix >= 31)
+                ts_up |= VPN_TAILSCALE;         /* tailscale0, or 100.64.0.0/10 alone: Tailscale's */
+            if (strstr(a->ifa_name, "netbird") || (a->ifa_name[0] == 'w' && a->ifa_name[1] == 't' &&
+                                                   a->ifa_name[2] >= '0' && a->ifa_name[2] <= '9'))
+                ts_up |= VPN_NETBIRD;           /* NetBird's wt0 */
+            /* no broadcast on a point-to-point or WireGuard-type link (Tailscale, NetBird, wg*): its peers come
+             * from the tools, the peers setting and replies */
+            if (prefix == 0 || prefix >= 31 || !(a->ifa_flags & IFF_BROADCAST) || (a->ifa_flags & IFF_POINTOPOINT) ||
+                strstr(a->ifa_name, "tailscale") || strstr(a->ifa_name, "netbird") || !strncmp(a->ifa_name, "wg", 2) ||
+                (a->ifa_name[0] == 'w' && a->ifa_name[1] == 't' && a->ifa_name[2] >= '0' && a->ifa_name[2] <= '9'))
                 continue;
             add_dest(htonl(ip | ~mask), s_port);
+            if (nnet < NET_MAX) { nets[nnet].net = ip & mask; nets[nnet].mask = mask; nnet++; }
         }
         freeifaddrs(ifs);
     }
@@ -427,26 +531,42 @@ static void scan_dests(void)
     }
     for (a = aa; a; a = a->Next) {
         IP_ADAPTER_UNICAST_ADDRESS *u;
+        int is_ts, is_nb, no_bcast;
         if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK)
             continue;
-        if ((a->FriendlyName && wcsstr(a->FriendlyName, L"Tailscale")) ||
-            (a->Description && wcsstr(a->Description, L"Tailscale")))
-            ts_up = 1;
+        is_ts = (a->FriendlyName && wcsstr(a->FriendlyName, L"Tailscale")) ||
+                (a->Description && wcsstr(a->Description, L"Tailscale"));
+        is_nb = (a->FriendlyName && (wcsstr(a->FriendlyName, L"NetBird") || !wcscmp(a->FriendlyName, L"wt0"))) ||
+                (a->Description && wcsstr(a->Description, L"NetBird"));
+        if (is_ts) ts_up |= VPN_TAILSCALE;
+        if (is_nb) ts_up |= VPN_NETBIRD;
+        /* WireGuard-type tunnels carry no broadcast (Tailscale, NetBird, WireGuard, Wintun, PPP/VPN dial-ups): their
+         * peers come from the tools, the peers setting and replies. Virtual Ethernet (ZeroTier, Hamachi, Radmin VPN,
+         * SoftEther) keeps its broadcast. */
+        no_bcast = is_ts || is_nb || a->IfType == IF_TYPE_PPP ||
+                   (a->Description && (wcsstr(a->Description, L"WireGuard") || wcsstr(a->Description, L"Wintun")));
         for (u = a->FirstUnicastAddress; u; u = u->Next) {
             const struct sockaddr_in *sa = (const struct sockaddr_in *)u->Address.lpSockaddr;
             uint32_t ip, mask;
             if (sa->sin_family == AF_INET && u->OnLinkPrefixLength == 32 &&
                 (ntohl(sa->sin_addr.s_addr) & 0xFFC00000u) == 0x64400000u)
-                ts_up = 1;                      /* 100.64.0.0/10, one address: Tailscale's */
-            if (sa->sin_family != AF_INET || u->OnLinkPrefixLength == 0 || u->OnLinkPrefixLength >= 31)
+                ts_up |= VPN_TAILSCALE;         /* 100.64.0.0/10, one address: Tailscale's */
+            if (sa->sin_family != AF_INET || u->OnLinkPrefixLength == 0 || u->OnLinkPrefixLength >= 31 || no_bcast)
                 continue;
             ip = ntohl(sa->sin_addr.s_addr);
             mask = 0xFFFFFFFFu << (32 - u->OnLinkPrefixLength);
             add_dest(htonl(ip | ~mask), s_port);
+            if (nnet < NET_MAX) { nets[nnet].net = ip & mask; nets[nnet].mask = mask; nnet++; }
         }
     }
     free(aa);
 #endif
+    if (s_net_ready) {
+        EnterCriticalSection(&s_net_lock);
+        memcpy(s_lan_net, nets, sizeof nets[0] * (size_t)nnet);
+        s_nnet = nnet;
+        LeaveCriticalSection(&s_net_lock);
+    }
     ts_seen(ts_up);
     if (s_ndest == 0)
         add_dest(htonl(INADDR_BROADCAST), s_port);
@@ -653,7 +773,11 @@ static void kai_text(const char *buf, int n)
 /* ---- the machines heard (for the log and a server's console): first frame, and quiet for PEER_QUIET_MS ---- */
 #define PEER_MAX 32
 #define PEER_QUIET_MS 30000
-typedef struct { uint8_t mac[6]; uint32_t ip; unsigned short port; char via; DWORD first, last; unsigned long long rx, rx_bytes; int quiet; } LinkPeer;
+/* ip/port: the path taken from this machine (the first heard; a broadcast-reachable one wins over a routed one, and
+ * another takes over after LAN_FRESH_MS of silence on it); lan: that address is on a subnet our broadcast reaches;
+ * path_at: the last frame on that path */
+typedef struct { uint8_t mac[6]; uint32_t ip; unsigned short port; char via; DWORD first, last; unsigned long long rx, rx_bytes; int quiet;
+                 int lan; DWORD path_at; } LinkPeer;
 static LinkPeer s_peer[PEER_MAX];
 static CRITICAL_SECTION s_peer_lock;
 static volatile LONG s_peer_ready;
@@ -672,12 +796,27 @@ static void peer_line(const LinkPeer *p, const char *what, DWORD now)
     else fprintf(stderr, "\n");
     (void)now;
 }
-static void peer_heard(const uint8_t *mac, const struct sockaddr_in *from, char via, int bytes)
+/* 0: the same machine's frame on a second path (the LAN and a VPN, two VPNs): dropped, so nothing arrives twice */
+static int peer_heard(const uint8_t *mac, const struct sockaddr_in *from, char via, int bytes)
 {
     DWORD now = GetTickCount();
-    int i, free_i = -1, old = 0;
-    if (!s_peer_ready) return;
+    int i, free_i = -1, old = 0, lan = from ? addr_on_lan(from->sin_addr.s_addr) : 1;
+    if (!s_peer_ready) return 1;
     EnterCriticalSection(&s_peer_lock);
+    for (i = 0; i < PEER_MAX; i++)
+        if (s_peer[i].first && !memcmp(s_peer[i].mac, mac, 6)) break;
+    if (i < PEER_MAX && via == 'l' && s_peer[i].via == 'l' && from &&
+        (s_peer[i].ip != from->sin_addr.s_addr || s_peer[i].port != from->sin_port)) {
+        if (now - s_peer[i].path_at < LAN_FRESH_MS && !(lan && !s_peer[i].lan)) {
+            LeaveCriticalSection(&s_peer_lock);
+            return 0;                           /* the path in use is fresh and no worse: drop this copy */
+        }
+        s_peer[i].ip = from->sin_addr.s_addr;   /* the old path went silent, or this one is the LAN: take it */
+        s_peer[i].port = from->sin_port;
+        s_peer[i].lan = lan;
+        if (!s_peer[i].quiet) peer_line(&s_peer[i], "now on", now);
+    }
+    if (i < PEER_MAX) s_peer[i].path_at = now;
     for (i = 0; i < PEER_MAX; i++) {
         if (s_peer[i].first && !memcmp(s_peer[i].mac, mac, 6)) break;
         if (!s_peer[i].first && free_i < 0) free_i = i;
@@ -692,6 +831,8 @@ static void peer_heard(const uint8_t *mac, const struct sockaddr_in *from, char 
         s_peer[i].port = from ? from->sin_port : 0;
         s_peer[i].via = via;
         s_peer[i].last = now;
+        s_peer[i].lan = lan;
+        s_peer[i].path_at = now;
         peer_line(&s_peer[i], "heard", now);
     } else if (s_peer[i].quiet) {
         s_peer[i].quiet = 0;
@@ -699,12 +840,40 @@ static void peer_heard(const uint8_t *mac, const struct sockaddr_in *from, char 
         s_peer[i].rx = 0; s_peer[i].rx_bytes = 0;
         if (from) { s_peer[i].ip = from->sin_addr.s_addr; s_peer[i].port = from->sin_port; }
         s_peer[i].via = via;
+        s_peer[i].lan = lan;
+        s_peer[i].path_at = now;
         peer_line(&s_peer[i], "back", now);
     }
     s_peer[i].last = now;
     s_peer[i].rx++;
     s_peer[i].rx_bytes += (unsigned)bytes;
     LeaveCriticalSection(&s_peer_lock);
+    return 1;
+}
+
+/* Machines heard over a routed VPN lately (no broadcast of ours reaches them): sent every frame directly, unless a
+ * destination already covers them (a VPN tool's peer list, the peers setting). */
+static int peer_direct(struct sockaddr_in *out, int max)
+{
+    DWORD now = GetTickCount();
+    int i, j, n = 0;
+    if (!s_peer_ready) return 0;
+    EnterCriticalSection(&s_peer_lock);
+    for (i = 0; i < PEER_MAX && n < max; i++) {
+        const LinkPeer *p = &s_peer[i];
+        if (!p->first || p->quiet || p->via != 'l' || p->lan || !p->ip || now - p->last > PEER_QUIET_MS)
+            continue;
+        for (j = 0; j < s_ndest; j++)
+            if (s_dest[j].sin_addr.s_addr == p->ip && s_dest[j].sin_port == p->port) break;
+        if (j < s_ndest) continue;
+        memset(&out[n], 0, sizeof out[n]);
+        out[n].sin_family = AF_INET;
+        out[n].sin_addr.s_addr = p->ip;
+        out[n].sin_port = p->port;
+        n++;
+    }
+    LeaveCriticalSection(&s_peer_lock);
+    return n;
 }
 static void peer_tick(void)
 {
@@ -774,6 +943,7 @@ int nvlink_open(const uint8_t mac[6])
     WSADATA wd;
 #endif
     if (!s_peer_ready) { InitializeCriticalSection(&s_peer_lock); InterlockedExchange(&s_peer_ready, 1); }
+    if (!s_net_ready) { InitializeCriticalSection(&s_net_lock); InterlockedExchange(&s_net_ready, 1); }
     struct sockaddr_in me;
     BOOL on = TRUE;
     const char *p = getenv("RECOMP_NET_PORT");
@@ -823,9 +993,10 @@ int nvlink_open(const uint8_t mac[6])
     }
     static int ts_init;
     if (!ts_init) {
-        const char *ts = getenv("RECOMP_NET_TAILSCALE");
+        const char *ts = getenv("RECOMP_NET_TAILSCALE"), *nb = getenv("RECOMP_NET_NETBIRD");
         InitializeCriticalSection(&s_ts_lock);
         s_ts_allowed = !ts || strcmp(ts, "0") != 0;
+        s_nb_allowed = !nb || strcmp(nb, "0") != 0;
         ts_init = 1;
     }
     scan_dests();
@@ -859,7 +1030,11 @@ int nvlink_open(const uint8_t mac[6])
     }
     fprintf(stderr, "\n");
     if (s_ts_allowed)
-        fprintf(stderr, "  [NVNET] Tailscale: %s\n", s_ts_up ? "connected, looking for peers" : "not connected, LAN only");
+        fprintf(stderr, "  [NVNET] Tailscale: %s\n", (s_ts_up & VPN_TAILSCALE) ? "connected, looking for peers" : "not connected");
+    if (s_nb_allowed && (s_ts_up & VPN_NETBIRD))
+        fprintf(stderr, "  [NVNET] NetBird: connected, looking for peers\n");
+    fprintf(stderr, "  [NVNET] players heard over a VPN without broadcast are answered directly%s\n",
+            getenv("RECOMP_NET_PEERS") && *getenv("RECOMP_NET_PEERS") ? "; peers setting in use" : "");
     kai_open();
     return 0;
 }
@@ -877,6 +1052,12 @@ void nvlink_send(const uint8_t *frame, int len)
     memcpy(buf + 4, frame, (size_t)len);
     for (i = 0; i < s_ndest; i++)
         sendto(s_sock, buf, 4 + len, 0, (const struct sockaddr *)&s_dest[i], sizeof s_dest[i]);
+    {   /* players who found us over a routed VPN: answered directly */
+        struct sockaddr_in direct[PEER_MAX];
+        int nd = peer_direct(direct, PEER_MAX);
+        for (i = 0; i < nd; i++)
+            sendto(s_sock, buf, 4 + len, 0, (const struct sockaddr *)&direct[i], sizeof direct[i]);
+    }
     if (s_xemu.sin_port)
         sendto(s_sock, buf + 4, len, 0, (const struct sockaddr *)&s_xemu, sizeof s_xemu);
     if (s_kai != INVALID_SOCKET && s_kai_want && s_kai_state == NVLINK_KAI_CONNECTED) {
@@ -953,8 +1134,9 @@ int nvlink_recv(uint8_t *frame, int max, int timeout_ms)
     s_last_xemu = off == 0;
     if (memcmp(buf + off + 6, s_mac, 6) == 0)   /* our own, looped back */
         return 0;
+    if (!peer_heard((const uint8_t *)buf + off + 6, &from, off == 0 ? 'x' : 'l', n))
+        return 0;                               /* this machine's frame again, on a second path */
     lan_seen((const uint8_t *)buf + off + 6);
-    peer_heard((const uint8_t *)buf + off + 6, &from, off == 0 ? 'x' : 'l', n);
     if (n > max) n = max;
     memcpy(frame, buf + off, (size_t)n);
     return n;

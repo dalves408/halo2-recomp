@@ -311,6 +311,13 @@ int main(int argc, char **argv)
     set_default("RECOMP_HEAP_RECLAIM", "1");
     set_default("RECOMP_CONTIG_AVOID_IMAGE", "1");
     set_default("RECOMP_NET", "1");
+    {   /* data/server.ini [server] peers=: players' addresses over a VPN without broadcast (nvnet_link.c); the
+         * environment's RECOMP_NET_PEERS (the Unraid template's "Peers") comes first */
+        char ini[4096], peers[1024] = "";
+        snprintf(ini, sizeof ini, "%s\\data\\server.ini", root);
+        GetPrivateProfileStringA("server", "peers", "", peers, sizeof peers, ini);
+        if (peers[0]) set_default("RECOMP_NET_PEERS", peers);
+    }
     set_default("RECOMP_LAUNCH_DIR", h2_data_name());
     setenv("RECOMP_XBLC_MIC", "0", 1);
     unsetenv("RECOMP_FB_WINDOW");

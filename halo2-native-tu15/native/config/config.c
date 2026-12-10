@@ -53,6 +53,8 @@ static int s_help_row = -1;           /* the row the help box explains: the last
 static int s_sel_row = -1, s_sel_col = -1, s_listen;
 static int s_hover_row = -1, s_hover_col = -1, s_hover_btn = -1, s_hover_tab = -1;
 static char s_status[320];
+static char s_fw_note[160];      /* the Network tab's firewall panel (fw_allow) */
+static int s_fw_failed;
 static UiHit s_hits[160];
 static int s_nhits;
 static RECT s_tab_r[PAGE_COUNT], s_btn_r[B_COUNT], s_upd_r, s_report_r, s_dl_r;
@@ -402,6 +404,14 @@ static void draw(HDC dc, int w, int h)
         }
         SetRect(&help, px(48), h - px(84) - px(190), px(584), h - px(84));   /* level with the art panel's foot */
         SetRectEmpty(&s_dl_r);
+        if (s_page == PAGE_NETWORK) {
+            RECT jp;                       /* System Link over a VPN: the firewall's public-network block lifted */
+            SetRect(&jp, px(48), px(160) + s_nids * px(50) + px(14), px(584), help.top - px(14));
+            ui_job_panel(dc, &f, &jp, "System Link over a VPN",
+                         "ZeroTier, Hamachi, Radmin VPN and other VPN networks often count as public networks, where "
+                         "Windows Firewall blocks the game. This allows the game on every network (asks for admin).",
+                         "ALLOW IN FIREWALL", 1, s_hover_dl, &s_dl_r, -1, s_fw_note[0] ? s_fw_note : NULL, s_fw_failed);
+        }
         if (s_page == PAGE_GRAPHICS && !hires_installed()) {
             RECT jp;                       /* no pack: download and install it from here */
             char line[200];
@@ -542,6 +552,41 @@ static void reg_str(HKEY root, const char *key, const char *name, char *out, DWO
         if (RegQueryValueExA(k, name, NULL, NULL, (BYTE *)out, &n)) out[0] = 0;
         RegCloseKey(k);
     }
+}
+
+/* ---- System Link through Windows Firewall on every network (2026-12-10) ---------------------------------------------
+ * Windows' first firewall prompt allows the game on private networks only and adds BLOCK rules for public ones, which
+ * win over any allow rule; VPN adapters (ZeroTier, Hamachi, Radmin VPN...) are often public. So: the game's inbound
+ * rules are replaced by one that allows it on every network. netsh through an elevated cmd (Windows asks for admin). */
+static void fw_allow(HWND h)
+{
+    char root[MAX_PATH], exe[MAX_PATH], params[2048];
+    SHELLEXECUTEINFOA se;
+    DWORD code = 1;
+    install_root(root, sizeof root);
+    snprintf(exe, sizeof exe, "%s\\halo2_recomp.exe", root);
+    snprintf(params, sizeof params,
+             "/c netsh advfirewall firewall delete rule name=all dir=in program=\"%s\" >nul & "
+             "netsh advfirewall firewall add rule name=\"Halo 2 Recomp\" dir=in action=allow program=\"%s\" "
+             "enable=yes profile=any >nul", exe, exe);
+    memset(&se, 0, sizeof se);
+    se.cbSize = sizeof se;
+    se.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+    se.hwnd = h;
+    se.lpVerb = "runas";
+    se.lpFile = "cmd.exe";
+    se.lpParameters = params;
+    se.nShow = SW_HIDE;
+    if (!ShellExecuteExA(&se) || !se.hProcess) {
+        snprintf(s_fw_note, sizeof s_fw_note, "Not changed (admin was not allowed).");
+        s_fw_failed = 1;
+        return;
+    }
+    WaitForSingleObject(se.hProcess, 30000);
+    GetExitCodeProcess(se.hProcess, &code);
+    CloseHandle(se.hProcess);
+    s_fw_failed = code != 0;
+    snprintf(s_fw_note, sizeof s_fw_note, code == 0 ? "Allowed on every network." : "Windows Firewall did not take the rule.");
 }
 
 static void do_report(HWND h)
@@ -780,7 +825,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         }
         p.x = x; p.y = y;
         if (m == WM_LBUTTONDOWN && PtInRect(&s_dl_r, p)) {
-            tex_job_toggle(h);
+            if (s_page == PAGE_NETWORK) { fw_allow(h); refresh(h); }
+            else tex_job_toggle(h);
             return 0;
         }
         if (m == WM_LBUTTONDOWN && PtInRect(&s_report_r, p)) {
