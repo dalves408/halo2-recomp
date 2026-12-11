@@ -8405,7 +8405,24 @@ static ID3D11RasterizerState *batch_rs(const Nv2aXBatch *b)
         const char *e = getenv("RECOMP_GPU_SHADOW_CULL");
         shadow_cull = !(e && e[0] == '0');
     }
-    if (!(b->cull || (shadow_cull && s_prep_vsh && rs->color_mask == 0 && rs->depth_write)) ||
+    /* Every vertex-program draw culls as the title asks (GitHub issue #26, 2026-12-10). Drawn with both faces, the
+     * back of Cairo Station's window-wall panels painted the window grey and wrote depth there, so the sky Halo 2
+     * draws last, behind everything, never showed (xemu, RenderDoc: the NV2A drops those triangles as back faces).
+     * data\cull_off (checked once a second): both faces again, for A/B tests. */
+    static int vsh_cull = 1;
+    static DWORD vsh_cull_tick;
+    {
+        DWORD now = GetTickCount();
+        if (now - vsh_cull_tick > 1000u) {
+            int on = GetFileAttributesA("data\\cull_off") == INVALID_FILE_ATTRIBUTES;
+            if (on != vsh_cull)
+                fprintf(stderr, "[CULL] vertex-program face culling %s\n", on ? "on" : "off (data\\cull_off)");
+            vsh_cull = on;
+            vsh_cull_tick = now;
+        }
+    }
+    if (!(b->cull || (vsh_cull && s_prep_vsh) ||
+          (shadow_cull && s_prep_vsh && rs->color_mask == 0 && rs->depth_write)) ||
         !rs->cull_enable)
         return bias ? s_rs_bias : s_rs;
     if (rs->cull_face == 0x408u)
