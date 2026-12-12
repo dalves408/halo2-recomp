@@ -658,6 +658,7 @@ static void set_host(const char *host)
 /* ---- the lobby: work for the game thread ---- */
 static volatile LONG s_want_setup, s_want_start;   /* set by the menu thread, done by h2_server_frame */
 static volatile LONG s_setup_done, s_start_done;
+static volatile LONG s_start_t;   /* GetTickCount when the countdown was asked for (0: none) */
 static volatile LONG s_in_lobby;
 static volatile LONG s_spectator;   /* this match: the server's own player never spawns */
 /* the web page's commands (h2_server_web.inc), done by the menu thread */
@@ -844,7 +845,11 @@ void h2_server_frame(void)
     if (s_on != 1) return;   /* h2_server_init (co-op setup) set it up */
     if (s_trace_player) trace_player();
     if (s_want_setup && !s_setup_done && s_in_lobby) { do_setup(); InterlockedExchange(&s_setup_done, 1); }
-    if (s_want_start && !s_start_done && s_in_lobby) { do_start(); InterlockedExchange(&s_start_done, 1); }
+    if (s_want_start && !s_start_done && s_in_lobby) {
+        do_start();
+        InterlockedExchange(&s_start_t, (LONG)(GetTickCount() | 1));
+        InterlockedExchange(&s_start_done, 1);
+    }
     {   /* 10 s into a match: how many vehicles the map placed (object table 0x4ECBD0, type byte +3, 1 = vehicle) */
         static DWORD in_match_t;
         static int counted;
@@ -993,7 +998,7 @@ static DWORD WINAPI srv_thread(void *arg)
                     matches++;
                 }
                 ever_lobby = 1;
-                InterlockedExchange(&s_setup_done, 0); InterlockedExchange(&s_start_done, 0);
+                InterlockedExchange(&s_setup_done, 0); InterlockedExchange(&s_start_done, 0); InterlockedExchange(&s_start_t, 0);
                 InterlockedExchange(&s_want_start, 0); InterlockedExchange(&s_want_setup, 1);
                 enough_since = 0;
             }
@@ -1176,6 +1181,17 @@ static DWORD WINAPI srv_thread(void *arg)
                 }
                 break;
             }
+        }
+        /* a countdown that never became a match (2026-12-11, Tower: the game cancelled it because a player lacked
+         * Tombstone, or it refused to start): the lobby screen never changed, so nothing cleared the start and the
+         * server sat in its lobby for good. Still in the lobby 20 s after the countdown should have ended: count the
+         * players again and start again (the map check skips a map someone lacks). */
+        if (cur == 14 && !s_join && ever_lobby && s_start_done && s_start_t &&
+            now - (DWORD)s_start_t > (DWORD)(s_countdown + 20) * 1000u) {
+            srv_log("start: still in the lobby %d s after the countdown: trying again\n", s_countdown + 20);
+            InterlockedExchange(&s_start_t, 0);
+            InterlockedExchange(&s_start_done, 0); InterlockedExchange(&s_want_start, 0);
+            enough_since = 0; last_players = 0xFFFFFFFFu;
         }
         if (cur == 14 && s_setup_done && !s_want_start) {
             uint32_t pl = lobby_players(), mine = local_players(), others = pl > mine ? pl - mine : 0;   /* bots don't count */
