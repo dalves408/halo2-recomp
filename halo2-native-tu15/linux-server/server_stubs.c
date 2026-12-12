@@ -28,6 +28,7 @@ void halo2_overlay_notice(const char *text, int ms) { (void)ms; if (text) fprint
 
 /* the D3D11 back end */
 void halo2_gpu_set_blur_near(float units) { (void)units; }
+void halo2_gpu_set_blur_zoomed(int zoomed) { (void)zoomed; }
 
 /* h2_mouse.c */
 void h2_mouse_live_menu(int live) { (void)live; }
