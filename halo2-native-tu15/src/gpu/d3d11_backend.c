@@ -2026,6 +2026,11 @@ static int tex_verify_bytes(uint32_t va, const void *snapshot, size_t bytes, con
 static int query_suspend_clear(void);
 static void query_resume_clear(int counting);
 static void bind_targets(Surf *s, Depth *d);
+/* the depth buffer last bound with the 640x480 screen this frame: the game binds the screen without one for its
+ * glow pass and 2D (GitHub issue #28, hpvictus 2026-12-11), and the blur reads the world's depth from it */
+static Surf *s_blur_depth_surf;
+static Depth *s_blur_depth;
+static uint32_t s_blur_depth_gen;
 static void surf_resolve(Surf *s);
 static void gpu_work_begin(void);
 static void gpu_work_checkpoint(void);
@@ -4702,6 +4707,11 @@ static void bind_targets(Surf *s, Depth *d)
     ID3D11DeviceContext_RSSetViewports(s_ctx, 1, &vp);
     s_cur = s;
     s_cur_depth = d;
+    if (d && s->w == 640 && s->h == 480) {
+        s_blur_depth_surf = s;
+        s_blur_depth = d;
+        s_blur_depth_gen = (uint32_t)s_gen;
+    }
 }
 
 static LONG scale_edge(uint32_t value, uint32_t logical, uint32_t physical)
@@ -5541,6 +5551,8 @@ static unsigned s_tex_lod_extra;
 enum { WIDE_NONE, WIDE_MARKER, WIDE_SCOPE, WIDE_KEEP };
 static unsigned s_tex_wide_kind;     /* of the texture get_texture() last returned */
 static unsigned s_draw_wide_kind;    /* of the draw being prepared: the largest of its stages */
+static int s_draw_rtt;               /* the draw samples a render target (a picture drawn this frame) */
+static int s_tex_was_rtt;            /* get_texture: the texture was a render target */
 
 static uint8_t wide_kind_of(uint64_t h)
 {
@@ -6762,6 +6774,7 @@ static ID3D11ShaderResourceView *get_texture(const Nv2aTexture *t, int cube, uns
     s_tex_fail = NULL;
     s_tex_lod_extra = 0;
     s_tex_wide_kind = 0;
+    s_tex_was_rtt = 0;
     s_tex_last = NULL;
     s_tex_depth_view = 0;
     *mip_levels = 1;
@@ -6978,6 +6991,7 @@ static ID3D11ShaderResourceView *get_texture(const Nv2aTexture *t, int cube, uns
         return NULL;
     }
     if (alias_result > 0) {
+        s_tex_was_rtt = 1;
         if (s_tex_mips && (t->levels > 1 || mip_filter_requested(t->filter)))
             mip_fallback("render-target alias is level 0 only", t, stage);
         return alias;
@@ -8491,6 +8505,7 @@ static int xdraw_prepare(const Nv2aSurface *s, const Nv2aXBatch *b)
 static int xdraw_prepare_impl(const Nv2aSurface *s, const Nv2aXBatch *b)
 {
     s_draw_wide_kind = WIDE_NONE;
+    s_draw_rtt = 0;
     const Nv2aRenderState *rs;
     const Nv2aCombiner *rc;
     Nv2aCombiner simple;
@@ -8669,6 +8684,8 @@ static int xdraw_prepare_impl(const Nv2aSurface *s, const Nv2aXBatch *b)
         srv[st] = get_texture(&b->tex[st], cube, st, &tw, &th, &mip_levels);
         if (srv[st] && s_tex_wide_kind > s_draw_wide_kind)
             s_draw_wide_kind = s_tex_wide_kind;
+        if (srv[st] && s_tex_was_rtt)
+            s_draw_rtt = 1;
         /* Alpha kill (SET_TEXTURE_CONTROL0 bit 2) tests for alpha exactly 0,
          * which a hi-res replacement does not keep: the stage samples the
          * game's own texture instead (Halo 2's water masks). */
@@ -9164,6 +9181,8 @@ void halo2_gpu_set_motion_blur(int on) { InterlockedExchange(&s_motion_blur, on 
 /* nearer than this many world units stays sharp (h2_interp.c blur_near_update: the vehicle in third person) */
 static volatile float s_blur_near = 0.25f;
 void halo2_gpu_set_blur_near(float units) { s_blur_near = units > 0.25f && units < 64.0f ? units : 0.25f; }
+static volatile LONG s_blur_zoomed;   /* a scope is zoomed in: no blur (h2_interp.c, GitHub issue #28) */
+void halo2_gpu_set_blur_zoomed(int zoomed) { InterlockedExchange(&s_blur_zoomed, zoomed != 0); }
 extern unsigned halo2_play_updates(void);   /* h2_mouse.c: control updates so far */
 
 /* In play for the HUD, decided once a frame: the control update ran within the last 300 ms of frame time, where
@@ -9467,6 +9486,13 @@ static float hud_anchor_pick(const Nv2aXVsBatch *b, const Vsh *v)
         side = 1.0f;
     if (s_hud_prev_side > 0.0f && lo >= s_hud_prev_lo - 8.0f && lo <= s_hud_prev_hi + 24.0f)
         side = s_hud_prev_side;         /* the same run as the draw before */
+    {   /* centred on the aim point (the crosshair, a vehicle's or turret's reticle): stays, never part of a run.
+         * 2026-12-11, hpvictus, Warthog turret on Coagulation: at one heading of every turn a piece drawn just before
+         * the reticle (within 24 of it) took it out toward the left edge for 2-3 frames; xemu's stays put */
+        float d = (lo + hi) * 0.5f - s_view_mid;
+        if (hi - lo > 20.0f && lo < s_view_mid && hi > s_view_mid && d <= 3.0f && d >= -3.0f)   /* not a letter (issue #16) */
+            side = 1.0f, s_hud_rule = 20;
+    }
     {
         float top = 0.0f, bot = 0.0f;
         int rows = hud_axis_range(b, v, 1, &top, &bot);
@@ -9658,8 +9684,15 @@ static void blur_apply(void)
     D3D11_VIEWPORT vpt;
     float a[3][3], det;
     int counting;
+    Depth *bd;
     if (!s_cam.ok || !s_cam_prev.ok || s_cam.gen != s_gen || s_blur_gen == s_gen || !s_cur || !s_cur->tex ||
-        !s_cur->rtv || s_cur->msaa_count > 1 || !s_cur_depth || !blur_resources())
+        !s_cur->rtv || s_cur->msaa_count > 1 || !blur_resources())
+        return;
+    /* GitHub issue #28: the glow pass and the 2D after it are drawn with no depth buffer bound; the blur then
+     * waited for the radar (bound with depth again), after the vehicle reticle, and smeared it */
+    bd = s_cur_depth ? s_cur_depth :
+         (s_blur_depth_surf == s_cur && s_blur_depth_gen == (uint32_t)s_gen ? s_blur_depth : NULL);
+    if (!bd)
         return;
     s_blur_gen = s_gen;
     /* the inverse of the camera's x, y and w rows */
@@ -9721,7 +9754,7 @@ static void blur_apply(void)
             return;
         s_blur_w = td.Width; s_blur_h = td.Height; s_blur_fmt = td.Format;
     }
-    srv[1] = depth_view(s_cur_depth);
+    srv[1] = depth_view(bd);
     if (!srv[1])
         return;
     ID3D11DeviceContext_CopyResource(s_ctx, (ID3D11Resource *)s_blur_copy, (ID3D11Resource *)s_cur->tex);
@@ -9767,6 +9800,10 @@ static void motion_blur_hook(const Nv2aXVsBatch *b, const Vsh *v)
     const Nv2aRenderState *rs = b->xb.state;
     if (!s_motion_blur || !rs)
         return;
+    if (s_blur_zoomed) {   /* zoomed: no blur, and none in the first frame after (the cameras' fields of view differ) */
+        s_cam.ok = s_cam_prev.ok = 0;
+        return;
+    }
     blur_note_camera(b, v);
     /* the first-person weapon: blur first, so all of it draws sharp afterwards. Its see-through parts (the
      * Needler's crystals, the Energy Sword's blade) write no depth, so a blur after them smeared them with
@@ -9786,6 +9823,16 @@ static void motion_blur_hook(const Nv2aXVsBatch *b, const Vsh *v)
     }
     if ((v->hud_pass || v->hud_kx) && s_cur && s_cur->w == 640 && s_cur->h == 480 && s_blur_gen != s_gen &&
         (!rs->depth_test_enable || (rs->depth_func == 0x207 && !rs->depth_write)) && hud_draw_narrow(b, v))
+        blur_apply();
+    /* GitHub issue #28: the Battle Rifle's and Beam Rifle's scope overlays and the reticle in human vehicles and
+     * turrets were smeared. They are 2D but not drawn by a pass-through program, so the rule above waited past
+     * them (the BR's zoomed frame ends with its scope, no HUD draw after it). Now the blur also comes before the
+     * first textured draw on the screen with depth testing off once the world's camera is known: in the frames
+     * captured (Ghost on Delta Halo, BR zoom on Coagulation, co-op on Metropolis, 2026-12-11) that is the game's
+     * glow composite, and every overlay, reticle and HUD piece comes after it. */
+    else if (s_cur && s_cur->w == 640 && s_cur->h == 480 && s_blur_gen != s_gen && s_cam.gen == s_gen &&
+             (!rs->depth_test_enable || (rs->depth_func == 0x207 && !rs->depth_write)) &&
+             b->xb.tex_valid[0] && b->xb.tex[0].offset != s_cur->va)
         blur_apply();
 }
 
@@ -10324,6 +10371,14 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
                       ? 1.0f : 0.0f;
         wideinfo[2] = s_ui_squeeze < 0.999f && s_cur && s_cur->w == 640 && s_cur->h == 480
                       ? (float)s_draw_wide_kind : 0.0f;
+        /* The sun's glow (2026-12-11, hpvictus, Coagulation): Halo stamps the sun into the screen's alpha (a draw writing
+         * alpha only, its texture stage off), copies that corner of the screen into a 64x64 picture and draws it back as
+         * growing quads, all with depth testing off. As HUD pieces they went toward the screen's edge with the sun in a
+         * side third: the glow sat on the cliff beside the sun. Kept over their 3D point like the lens flares. The radar's
+         * picture (also a render target) is pasted with a test that always passes, so it keeps its edge. */
+        if (wideinfo[1] > 0.5f && wideinfo[2] < 0.5f && b->xb.state && !b->xb.state->depth_test_enable && hud_in_play() &&
+            (s_draw_rtt || (b->xb.state->color_mask & 0x01FFFFFFu) == 0x01000000u))
+            wideinfo[2] = (float)WIDE_MARKER;
         if (s_hud_moved && s_hud_gen == s_gen && wideinfo[1] < 0.5f && s_cur && s_cur->w == 640 && s_cur->h == 480
                 && b->xb.state && b->xb.state->depth_test_enable && b->xb.state->depth_write)
             s_hud_new_scene = 1;

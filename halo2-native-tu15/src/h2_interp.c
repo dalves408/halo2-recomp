@@ -1756,6 +1756,7 @@ static int camera_at_a_body(const float *pos)
  * own third-person camera keeps the body plus 2 units. At the eyes the first-person default (a quarter
  * unit) stays, and so do cameras far from every body (cutscenes). */
 extern void halo2_gpu_set_blur_near(float units);
+extern void halo2_gpu_set_blur_zoomed(int zoomed);
 static int blur_near_update(const float *pos)   /* returns 1 when the camera follows a vehicle the player rides */
 {
     int seated;
@@ -2260,6 +2261,13 @@ void h2_interp_view_render(uint32_t camera, uint32_t camera2, uint32_t bounds)
     view_adjust(camera, camera2);   /* field of view (settings) */
     if (camera >= 0x10000u && camera < GUEST_HIGH_END) {
         seated = blur_near_update(guest_floats(camera));
+        {   /* GitHub issue #28: no motion blur while a scope is zoomed in. The game's own vertical field of view is
+             * 0.7592 at the eyes and about half that or less zoomed (Battle Rifle, Beam Rifle, Sniper, Carbine); the
+             * blur of a zoomed view drew a hard stripe down the middle of the scope (auto179, Coagulation) */
+            const float *cc = guest_floats(camera);
+            float gv = s_view_have ? s_view_orig[10] : cc[10];
+            halo2_gpu_set_blur_zoomed(gv > 0.05f && gv < 0.70f && camera_at_a_body(cc));
+        }
         /* debug (2026-12-09, Quarantine Zone moving platform: a one-frame jump back at the start of each turn, Smooth
          * Motion only): the game's camera of the main view and what each rule decided, for the capture timeline */
         if (s_vr_frame != s_frame) {
