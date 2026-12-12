@@ -1126,10 +1126,10 @@ patch(p52, 'loc_001755B0: ;\n    PUSH32(esp, ebx);\n',
       "/* co-op: the answer comes from this PC's own cameras, and impacts make their sounds and effects (sub_0018B1D0)")
 p52 = find('void sub_00179CD0(void)\n')
 patch(p52, 'loc_00179D4E: ;\n    _fa = (uint32_t)(MEM32(eax + 0xFC)) & 0xFFFFFFFFu; _fb = (uint32_t)(0xFFFFFFFFu) & 0xFFFFFFFFu;\n',
-      'loc_00179D4E: ;\n    /* co-op: a finished effect waited here for its particle systems (+0xFC), which each PC makes from its own camera,\n     * so it lingered on one PC only and the next effects took other slots (processed, and pushing, in another order).\n     * Inside a lockstep tick it goes now; sub_0017A2F0 ends its particle systems with it. */\n    if (h2_coop_fx_nolinger()) goto loc_00179D57;\n    _fa = (uint32_t)(MEM32(eax + 0xFC)) & 0xFFFFFFFFu; _fb = (uint32_t)(0xFFFFFFFFu) & 0xFFFFFFFFu;\n',
+      'loc_00179D4E: ;\n    /* co-op: a finished effect waited here for its particle systems (+0xFC), which each PC makes from its own camera,\n     * so it lingered on one PC only and the next effects took other slots (processed, and pushing, in another order).\n     * Inside a lockstep tick it stays a fixed time on both PCs, then goes; sub_0017A2F0 ends its particle systems with it. */\n    { int _l = h2_coop_fx_linger(ebx); if (_l == 1) goto loc_00179D57; if (_l == 2) goto loc_00179D60; }\n    _fa = (uint32_t)(MEM32(eax + 0xFC)) & 0xFFFFFFFFu; _fb = (uint32_t)(0xFFFFFFFFu) & 0xFFFFFFFFu;\n',
       '/* co-op: a finished effect waited here for its particle systems (+0xFC), which each PC makes from its own camera,')
 patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'int h2_coop_cam_near(void);\n', 'int h2_coop_cam_near(void);')
-patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'int h2_coop_fx_nolinger(void);\n', 'int h2_coop_fx_nolinger(void);')
+patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'int h2_coop_fx_linger(uint32_t handle);\n', 'int h2_coop_fx_linger(uint32_t handle);')
 # recomp_0037.c
 p52 = find('void sub_0017C5C0(void)\n')
 patch(p52, 'loc_0017C5FC: ;\n    edx = SX16(LO16(ecx));\n',
@@ -1187,3 +1187,16 @@ patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'void h2_imp_trace(i
 patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'void h2_impfx_trace(uint32_t imp, uint32_t ret, float x5);\n', 'void h2_impfx_trace(uint32_t imp, uint32_t ret, float x5);')
 patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'int h2_coop_frame_sounds_skip(void);\n', 'int h2_coop_frame_sounds_skip(void);')
 patch(p52, "#include <math.h>\n", "#include <math.h>\n\n" + 'int h2_coop_cam_dist2(uint32_t pt, float *out);\n', 'int h2_coop_cam_dist2(uint32_t pt, float *out);')
+
+# 53. A loop guard on an object's widget walk (sub_000D7230: antennas, cloth and the like, linked through widget +8).
+#     2026-12-11: Chief's game on champ froze in co-op with this walk going round a widget list that pointed back on
+#     itself; the host then dropped him (reason 16). After 256 widgets h2_widget_guard logs the object and the chain
+#     and the walk stops, so a bad list costs a log line instead of the game.
+p53 = find('void sub_000D7230(void)\n')
+patch(p53, 'loc_000D7230: ;\n    ecx = MEM32(0x4ECBD0);\n',
+      'loc_000D7230: ;\n    uint32_t _h2wobj = eax, _h2wn = 0;   /* widget loop guard: the object, widgets walked */\n    ecx = MEM32(0x4ECBD0);\n',
+      'uint32_t _h2wobj = eax, _h2wn = 0;')
+patch(p53, 'loc_000D72D8: ;\n    eax = MEM32(edi + 8);\n',
+      'loc_000D72D8: ;\n    eax = MEM32(edi + 8);\n    if (eax != 0xFFFFFFFFu && h2_widget_guard(_h2wobj, eax, ++_h2wn)) goto loc_000D72E0;   /* a list that loops */\n',
+      'h2_widget_guard(_h2wobj, eax, ++_h2wn)')
+patch(p53, "#include <math.h>\n", "#include <math.h>\n\n" + 'int h2_widget_guard(uint32_t object, uint32_t next, uint32_t walked);\n', 'int h2_widget_guard(uint32_t object, uint32_t next, uint32_t walked);')

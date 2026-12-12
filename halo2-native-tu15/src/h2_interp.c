@@ -2219,7 +2219,10 @@ int h2_split_skip_window(uint32_t window)
     idx = (window - 0x48BA28u) / 0x118u;
     cnt = MEM16(g + 8);
     if (cnt > 4) cnt = 4;
-    return idx >= 1 && idx < cnt && MEM32(window) == 0;
+    /* every bot window, both of the loop's paths: with word 0 set (2026-12-11, co-op with a local bot on hpvictus)
+     * the loop drew the window through sub_0002C770, the bot's HUD (sub_00141115) full screen over player 1's: the
+     * top-right panel and the ammo counter jumped to the split-screen layout on and off */
+    return idx >= 1 && idx < cnt;
 }
 
 /* The view's frustum bounds (sub_0002B9F0's sixth argument, read by sub_0002FB50: x lo, x hi, y lo, y hi; -1..1 when

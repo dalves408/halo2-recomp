@@ -5549,6 +5549,9 @@ static uint8_t wide_kind_of(uint64_t h)
         0x4f6074e9526f36cbull, 0x06521ef4196f5787ull, 0xb676b38e651cf235ull, 0x904dc9b01e1db72dull,
         0xff71ab3bcfab0445ull, 0x8a90a0d26dc857a4ull, 0x3c99ab5ff5ebadabull, 0xd0236cd560725870ull,
         0xa6dacbb81dc29071ull,
+        /* ui\hud\bitmaps\hud_multiplayer (32x16 DXT1): the arrow over a teammate in multiplayer and System Link
+         * co-op (2026-12-11, the user: "player marker not lining up"; it went to the right edge with the HUD) */
+        0x748d9665d034440dull,
         /* lens flares: tags under effects\bitmaps\lens_flares\ and the Warthog's headlight_flares (38, from the
          * texture extraction's manifest.csv) */
         0x03ac3c319c934dc1ull, 0x074344faf8fa6735ull, 0x090e516bfb5daa12ull, 0x16e9962e5c003548ull,

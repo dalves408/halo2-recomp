@@ -448,10 +448,21 @@ uint32_t h2_coop_lobby_text_status(uint32_t status)
 
 /* sub_00194ABC's co-op start check (exactly 2 players, all on this machine): with the switch on, 2 players
  * on any machines pass; 1 = allowed, 0 = the game's own rule, -1 = refused (bots, player builds). Called every frame in a co-op lobby; logs only changes. */
+/* the last co-op lobby's players: all on this PC (a human and local bots) means no PC will join, so the lockstep
+ * host does not wait for one (hpvictus 2026-12-11: two 90 s waits before Cairo Station started) */
+static uint32_t s_lobby_total, s_lobby_local;
+static int no_remote_pc(const char *what)
+{
+    static int said;
+    if (!s_lobby_total || s_lobby_local < s_lobby_total) return 0;
+    if (said < 2) { said++; coop_log("[COOP] lockstep host: all %u players are on this PC, %s without waiting for a joining PC\n", s_lobby_total, what); }
+    return 1;
+}
 int h2_coop_allow_players(uint32_t total, uint32_t local)
 {
     static int last = -1;
     int ok;
+    s_lobby_total = total; s_lobby_local = local;
     {   /* -1 = refused: in player builds bots play multiplayer only (user, 2026-12-09: "coop bots is for our own
          * testing not release yet"). The game then shows its own "requires 2 players" status; the notice says why */
         extern int h2_bot_local_bots(void);
@@ -1709,15 +1720,64 @@ int h2_coop_fx_seen(void)
     else if (!(s_fx_seen_n % 200000)) coop_log("[COOP] effects: %u visibility tests answered as seen\n", s_fx_seen_n);
     return 1;
 }
-/* Patch 47: a finished effect no longer waits for its (per-PC) particle systems inside a lockstep tick. 2026-12-05
- * auto84: effects ended on different ticks (call 15), the slots differed, and at update 1432 the same three pushes
- * (sub_00148E20) went to objects 730/734 in another order. */
+/* Patch 47: a finished effect waited for its (per-PC) particle systems before it ended, so effects ended on different
+ * ticks, the slots differed, and at update 1432 (auto84, 2026-12-05) the same three pushes (sub_00148E20) went to
+ * objects 730/734 in another order. The first fix ended it at once, which cut its particles off: muzzle flashes,
+ * tracers and impact sparks barely showed in co-op (the user, 2026-12-11; 1.2.0 had no co-op). Now a finished effect
+ * stays FX_LINGER_TICKS of game time on both PCs, whatever this PC's particles do, then ends in step (its particle
+ * systems end with it in sub_0017A2F0). Answers: 0 not in the lockstep (retail test), 1 end it now, 2 keep it. */
+#define FX_LINGER_TICKS 90u   /* 3 s at 30 ticks a second: about as long as retail's particles last */
+static uint32_t s_fxl_handle[65536], s_fxl_since[65536], s_fxl_time;
+static int s_fxl_init;
+static void fx_linger_clear(void) { memset(s_fxl_handle, 0xFF, sizeof s_fxl_handle); s_fxl_init = 1; }
 static uint32_t s_fx_nolinger_n;
-int h2_coop_fx_nolinger(void)
+int h2_coop_fx_linger(uint32_t handle)
 {
+    uint32_t world, now, slot = handle & 0xFFFFu;
     if (!s_init || !s_on || !s_in_tick || !lockstep_world()) return 0;
-    if (!s_fx_nolinger_n++) coop_log("[COOP] effects: a finished effect ends without waiting for its particles (first at update %d)\n", s_cur ? (int)s_cur->tick : -1);
+    world = MEM32(0x4DC04C);
+    now = world ? MEM32(world + 0x28) : 0;
+    if (!s_fxl_init || now < s_fxl_time) fx_linger_clear();   /* a checkpoint load put game time back */
+    s_fxl_time = now;
+    if (s_fxl_handle[slot] != handle) {
+        s_fxl_handle[slot] = handle;
+        s_fxl_since[slot] = now;
+    }
+    if (now - s_fxl_since[slot] < FX_LINGER_TICKS) return 2;
+    s_fxl_handle[slot] = 0xFFFFFFFFu;
+    if (!s_fx_nolinger_n++) coop_log("[COOP] effects: a finished effect ends %u ticks after it finished, on both PCs (first at update %d)\n", FX_LINGER_TICKS, s_cur ? (int)s_cur->tick : -1);
     else if (!(s_fx_nolinger_n % 5000)) coop_log("[COOP] effects: %u finished effects ended in step\n", s_fx_nolinger_n);
+    return 1;
+}
+/* Patch 53 (every build, not only co-op): the walk over an object's widgets (sub_000D7230: antennas, cloth and the
+ * like; widget array 0x4ECBF0, 12 bytes each: +2 type, +4 owner, +8 next) stops after 256. 2026-12-11: Chief's game on
+ * champ froze in co-op going round a widget list that pointed back on itself, and the host dropped him (reason 16).
+ * Logs the object and the first widgets of the chain (a few objects), then the walk ends for this frame. */
+int h2_widget_guard(uint32_t object, uint32_t next, uint32_t walked)
+{
+    static unsigned said, total;
+    uint32_t arr, data, objs, body, h, i;
+    char chain[400];
+    int n = 0;
+    if (walked <= 256) return 0;
+    total++;
+    if (said >= 8) { if (!(total % 1000)) game_log_line("[WIDGET] %u looping widget walks stopped so far\n", total); return 1; }
+    said++;
+    objs = MEM32(0x4ECBD0);
+    body = objs ? MEM32(MEM32(objs + 0x44) + (object & 0xFFFFu) * 12u + 8u) : 0;
+    arr = MEM32(0x4ECBF0);
+    data = arr ? MEM32(arr + 0x44) : 0;
+    chain[0] = 0;
+    h = body ? MEM32(body + 0xDC) : 0xFFFFFFFFu;
+    for (i = 0; i < 12 && h != 0xFFFFFFFFu && data && n < (int)sizeof chain - 40; i++) {
+        uint32_t w = data + (h & 0xFFFFu) * 12u;
+        n += snprintf(chain + n, sizeof chain - n, " %08X(t%d)", h, (int)(int16_t)MEM16(w + 2));
+        h = MEM32(w + 8);
+    }
+    game_log_line("[WIDGET] object %08X (body word0 %08X, first widget +0xDC %08X): widget list still going after %u, walk stopped (next %08X); chain:%s%s\n",
+                  object, body ? MEM32(body) : 0, body ? MEM32(body + 0xDC) : 0, walked - 1, next, chain, h != 0xFFFFFFFFu ? " ..." : "");
+    if (s_init && s_on) coop_log("[COOP] widget list of object %08X loops (walk stopped, see [WIDGET] in the game log); in tick %d, update %d\n",
+                                 object, s_in_tick, s_cur ? (int)s_cur->tick : -1);
     return 1;
 }
 /* Patch 48: "is this point near one of this PC's cameras" (sub_001755B0) is "near" inside a lockstep tick. 2026-12-05
@@ -3114,6 +3174,7 @@ int h2_coop_hold_early(void)
     if (s_init && s_on && world && MEM32(world + 8) == 3) return client_action_hold(world);
     if (s_init && s_on && world && MEM32(world + 8) == 2) rs_host_frame();
     if (!s_init || !s_on || !world || MEM32(world + 8) != 2 || state == 2) return 0;
+    if (no_remote_pc("ticks run")) { state = 2; return 0; }
     if (s_remote_active) {
         coop_log("[COOP] lockstep host: ticks released after %lu ms, next update tick %d\n",
                 (unsigned long)(state ? GetTickCount() - since : 0), (int)MEM32(world + 0x28));
@@ -3130,6 +3191,7 @@ int h2_coop_hold_ticks(uint32_t world, uint32_t ready_view)
     static int state;   /* 0 not seen, 1 holding, 2 released */
     static DWORD since;
     if (!s_init || !s_on || !world || MEM32(world + 8) != 2 || state == 2) return 0;
+    if (no_remote_pc("ticks start")) { state = 2; return 0; }
     /* release once a remote view is ready (sub_0006ABB0 found one): holding longer stops the per-tick view work */
     if (ready_view) {
         if (state == 1) coop_log("[COOP] lockstep host: remote view ready after %lu ms, ticks start at %d\n",
@@ -3979,6 +4041,7 @@ static void rs_client_after_revert(void)
                  s_rs_count, (unsigned long)(GetTickCount() - s_rs_since), s_rs_replaced, s_rs_kept);
         coop_notice("Co-op: back in sync with the host (from the last checkpoint)");
         s_ring_dumped = 0; s_note_desync = 0;
+        s_fxl_init = 0;   /* effect linger times start again from the loaded checkpoint */
         s_rs_adopt_seed = 1;   /* the random seed is not in the checkpoint: take the host's at the next update */
         {   /* only there: 2026-12-05 auto23 the flag stayed set and took the seed at a real desync 2,400 ticks later */
             uint32_t w = MEM32(0x4DC04C);
