@@ -1909,6 +1909,42 @@ blend:
     return alpha < 0.0f ? 0.0f : alpha;
 }
 
+/* The place of a player's eyes, evened out: 1 and the place to show in out, or 0 to leave it.
+ * GitHub issue #39: looking down and turning, the picture jumped sideways on every other frame (1, 19, 3, 25 pixels).
+ * The view turns on every frame, but the eyes sit out in front of the body when it bends, and that offset swings
+ * round with the body's pose, which the game makes with its updates: at 60 fps the eyes stood still on one frame
+ * and took a double step on the next. The offset from the body as it is drawn this frame is blended here, on its
+ * own; the body's own movement stays as it is. RECOMP_HALO2_INTERP_EYEPLACE=0 turns it off (test). */
+static unsigned s_dbg_eye_places;
+static int eye_place(const float *raw, const Obj *o, double now, float *out)
+{
+    static CamTrack track;
+    static uint32_t body;
+    static int on = -1;
+    const float *q;
+    float rel[3], a, d = 0;
+    int k, c;
+    if (on < 0) on = !(getenv("RECOMP_HALO2_INTERP_EYEPLACE") && getenv("RECOMP_HALO2_INTERP_EYEPLACE")[0] == '0');
+    if (!on || !o) return 0;
+    if (body != o->handle) { body = o->handle; memset(&track, 0, sizeof track); }
+    q = guest_floats(o->data + OBJECT_POSITION);
+    for (k = 0; k < 3; k++) rel[k] = raw[k] - q[k];
+    if (dist2(raw, q) > 2.25f) { track.valid = 0; return 0; }   /* seated: a place in the vehicle, not in the world */
+    a = track_part(&track, rel, 3, now);
+    if (a < 0.0f) return 0;
+    for (k = 0; k < 3; k++) {
+        track.shown[k] = track.prev[k] + (track.cur[k] - track.prev[k]) * a;
+        out[k] = q[k] + track.shown[k];
+        d += (out[k] - raw[k]) * (out[k] - raw[k]);
+    }
+    track.shown_frame = s_frame;
+    if (d > 0.2f * 0.2f) return 0;              /* no turn moves the eyes that far in an update */
+    if (s_cluster_rule && (c = point_cluster(raw)) != -2 && point_cluster(out) != c) return 0;
+    if (++s_dbg_eye_places % 1800u == 1u)
+        fprintf(stderr, "[INTERP] place of the eyes evened out: %u frames\n", s_dbg_eye_places);
+    return 1;
+}
+
 /* Blend the camera (CAM_FLOATS floats) at guest address va where it steps. */
 static void blend_camera_at(uint32_t va)
 {
@@ -1997,7 +2033,8 @@ static void blend_camera_at(uint32_t va)
             static float eye_prev[CAM_FLOATS - 3], eye_cur[CAM_FLOATS - 3], eye_next[CAM_FLOATS - 3], eye_raw[CAM_FLOATS - 3];
             static int eye_have, eye_pending;
             static uint32_t eye_va, eye_upd, eye_body_frame;
-            float *r = raw + 3, a = -1.0f;
+            float *r = raw + 3, a = -1.0f, place[3];
+            int placed;
             const Obj *o = NULL;
             uint32_t hdr = MEM32(PLAYERS_ARRAY_PTR);
             if (hdr >= 0x80000000u && hdr < GUEST_HIGH_END && MEM32(hdr + 0x2C) == DATA_ARRAY_SIG &&
@@ -2006,6 +2043,7 @@ static void blend_camera_at(uint32_t va)
                 if (unit != 0xFFFFFFFFu && idx < MAX_OBJECTS && s_obj[idx].handle == unit && s_obj[idx].cur && s_obj[idx].prev)
                     o = &s_obj[idx];
             }
+            placed = eye_place(raw, o, now, place);
             if (!eye_have || eye_va != va) {
                 memcpy(eye_prev, r, sizeof eye_prev);
                 memcpy(eye_cur, r, sizeof eye_cur);
@@ -2043,11 +2081,21 @@ static void blend_camera_at(uint32_t va)
                 memcpy(eye_prev, r, sizeof eye_prev);
                 memcpy(eye_cur, r, sizeof eye_cur);
                 eye_pending = 0;
+                if (placed) {
+                    memcpy(s_cam_shown, raw, sizeof raw);
+                    memcpy(s_cam_shown, place, sizeof place);
+                    memcpy(s_cam_raw, raw, sizeof raw);
+                    memcpy(guest_floats(va), s_cam_shown, sizeof s_cam_shown);
+                    s_cam_va = va;
+                    s_cam_moved = 1;
+                }
                 return;
             }
             if (a > 1.0f)
                 a = 1.0f;
             memcpy(s_cam_shown, raw, sizeof raw);
+            if (placed)
+                memcpy(s_cam_shown, place, sizeof place);
             for (k = 3; k < CAM_FLOATS; k++)
                 s_cam_shown[k] = eye_prev[k - 3] + (eye_cur[k - 3] - eye_prev[k - 3]) * a;
             normalize3(s_cam_shown + 3);
