@@ -58,7 +58,8 @@ static int sg_copy(HANDLE h, const sg_char *from, const sg_char *to, long long s
     unsigned char *b = malloc(1 << 20);
     long long at = 0;
     int ok = 0;
-    src = in != INVALID_HANDLE_VALUE ? in : h;          /* opened for itself alone: read through its own handle */
+    src = in != INVALID_HANDLE_VALUE ? in : h;          /* opened for itself alone: read through its own handle (this
+                                                         * fails for an unbuffered one: kernel_file.c opens saves shared) */
     if (src == h) SetFilePointerEx(h, zero, &pos, FILE_CURRENT);
     out = CreateFileW(to, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (b && out != INVALID_HANDLE_VALUE) {
@@ -71,10 +72,14 @@ static int sg_copy(HANDLE h, const sg_char *from, const sg_char *to, long long s
         }
         ok = ok && FlushFileBuffers(out);
     }
-    if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
-    if (in != INVALID_HANDLE_VALUE) CloseHandle(in);
-    if (src == h) SetFilePointerEx(h, pos, NULL, FILE_BEGIN);
-    free(b);
+    {
+        DWORD e = GetLastError();
+        if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
+        if (in != INVALID_HANDLE_VALUE) CloseHandle(in);
+        if (src == h) SetFilePointerEx(h, pos, NULL, FILE_BEGIN);
+        free(b);
+        if (!ok) SetLastError(e);
+    }
     return ok;
 }
 #else
@@ -166,11 +171,11 @@ static int sg_find(HANDLE h)
     return -1;
 }
 
-void save_guard_recover(const sg_char *path)
+int save_guard_recover(const sg_char *path)
 {
     sg_char bak[SG_PATH], tmp[SG_PATH];
     int i;
-    if (!sg_on() || !sg_is_save(path) || !sg_name(bak, path, 0) || !sg_name(tmp, path, 1)) return;
+    if (!sg_on() || !sg_is_save(path) || !sg_name(bak, path, 0) || !sg_name(tmp, path, 1)) return 0;
     LOCK();
     for (i = 0; i < SG_MAX; i++)
         if (s_sg[i].state > 1 && sg_same(s_sg[i].path, path)) break;     /* being written now: the copy is in use */
@@ -184,6 +189,7 @@ void save_guard_recover(const sg_char *path)
         if (sg_exists(tmp)) sg_remove(tmp);
     }
     UNLOCK();
+    return 1;
 }
 
 void save_guard_open(HANDLE h, const sg_char *path, int writable)
@@ -222,10 +228,15 @@ void save_guard_change(HANDLE h)
             if (sg_copy(h, s_sg[i].path, tmp, sg_size(h)) && sg_move(tmp, bak)) s_sg[i].state = 2;
             else {
                 static int said;
+#ifdef _WIN32
+                unsigned e = GetLastError();
+#else
+                unsigned e = (unsigned)errno;
+#endif
                 sg_remove(tmp);
                 if (!said++) {
-                    fprintf(stderr, "  [SAVE] no copy of the old save could be made (is the disk full?): " SG_FMT "\n",
-                            s_sg[i].path);
+                    fprintf(stderr, "  [SAVE] no copy of the old save could be made (error %u; is the disk full?): " SG_FMT "\n",
+                            e, s_sg[i].path);
                     fflush(stderr);
                 }
             }

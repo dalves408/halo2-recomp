@@ -16,7 +16,7 @@ typedef WCHAR sg_char;
 #else
 typedef char sg_char;
 #endif
-void save_guard_recover(const sg_char *path);                   /* before a file is opened */
+int  save_guard_recover(const sg_char *path);                   /* before a file is opened; 1: a save, so let others read it */
 void save_guard_open(HANDLE h, const sg_char *path, int writable);  /* opened: writable ones under UDATA are watched */
 void save_guard_change(HANDLE h);                               /* before a write or a change of size */
 void save_guard_failed(HANDLE h);                               /* a write failed */

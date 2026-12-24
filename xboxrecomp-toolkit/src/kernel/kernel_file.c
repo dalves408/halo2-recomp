@@ -425,7 +425,8 @@ NTSTATUS __stdcall xbox_NtCreateFile(
             flags_and_attrs |= FILE_ATTRIBUTE_READONLY;
         DWORD access = xbox_access_to_win32(DesiredAccess);
         DWORD share = xbox_share_to_win32(ShareAccess);
-        save_guard_recover(win_path);
+        if (save_guard_recover(win_path))
+            share |= FILE_SHARE_READ;               /* its copy is read while the title has it open */
         WIN32_FILE_ATTRIBUTE_DATA fad;
         if (xbox_cache_share_read && xbox_PathInCacheFolder(win_path))
             share |= FILE_SHARE_READ;               /* see xbox_cache_share_read */
