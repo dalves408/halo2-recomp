@@ -86,11 +86,23 @@ static struct {
 
 /* Without push descriptors (Mali-G57 MC2 driver 08001000, the onn G99 tablet, 2026-12-11): each draw takes a
  * set from its batch slot's pools, written and bound like a push; a slot's pools are reset when the slot is
- * begun again (its batch is done then). VKR_NO_PUSH_DESC=1 forces it (testing). */
+ * begun again (its batch is done then). VKR_NO_PUSH_DESC=1 forces it, =0 forces push descriptors. Also the default
+ * on Qualcomm's newer drivers: see push_desc_unsafe. */
 #define DPOOL_MAX 64
 static VkDescriptorPool s_dpool[RING][DPOOL_MAX];
 static int s_dpool_n[RING], s_dpool_cur[RING];
 static int s_no_push = -1;
+
+/* 1 on Qualcomm's own drivers of Vulkan 1.3 and later. Theirs of an Adreno 740 (512.676.53, 2023-12) writes into
+ * memory it has freed in vkCmdPushDescriptorSetKHR, at the first full-screen draw of every start (issue #59, caught
+ * by GWP-ASan; with pools it plays). Which other versions have the fault is not known, so all of that generation are
+ * off; the Vulkan 1.1 ones (Adreno 619 and 710 phones) push without trouble. Mesa's Turnip has the same vendor id,
+ * but numbers its versions its own way: 512 is Qualcomm's. */
+static int push_desc_unsafe(void)
+{
+    return vkr.props.vendorID == 0x5143 && VK_VERSION_MAJOR(vkr.props.driverVersion) == 512 &&
+           vkr.props.apiVersion >= VK_API_VERSION_1_3;
+}
 
 static VkDescriptorPool dpool_new(void)
 {
@@ -3513,8 +3525,14 @@ int vkr_init(void)
             vkr.has_custom_border = cbc.customBorderColors && cbc.customBorderColorWithoutFormat;
         }
         VKR_LOG("custom border colours: %s\n", vkr.has_custom_border ? "yes" : has_cbc ? "no (not format-free, or off)" : "no extension");
-        s_no_push = !has_push || (getenv("VKR_NO_PUSH_DESC") && getenv("VKR_NO_PUSH_DESC")[0] == '1');
-        if (s_no_push) VKR_LOG("no push descriptors%s: descriptor sets from pools\n", has_push ? " (VKR_NO_PUSH_DESC=1)" : "");
+        {
+            const char *e = getenv("VKR_NO_PUSH_DESC");
+            int forced = e && (e[0] == '0' || e[0] == '1');
+            s_no_push = !has_push || (forced ? e[0] == '1' : push_desc_unsafe());
+            if (s_no_push)
+                VKR_LOG("no push descriptors (%s): descriptor sets from pools\n",
+                        !has_push ? "not offered" : forced ? "VKR_NO_PUSH_DESC=1" : "this driver's crash");
+        }
         s_rp = !has_dyn || (getenv("VKR_RENDERPASS") && getenv("VKR_RENDERPASS")[0] == '1');
         if (!s_no_push) exts[next++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
         if (s_want_window) exts[next++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
