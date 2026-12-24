@@ -806,6 +806,29 @@ JNIEXPORT void JNICALL Java_org_halo2recomp_game_MainActivity_nativeQuitGame(JNI
 }
 
 /* one setting's value (ShaderShare.java), -1 for a name not kept */
+/* a server's maps this game lacks (h2_maps.h) */
+#include "../src/h2_maps.h"
+JNIEXPORT jstring JNICALL Java_org_halo2recomp_game_MainActivity_nativeMapsAsk(JNIEnv *env, jclass cls)
+{
+    char t[120], m[800], out[940];
+    int k = h2_maps_ask(t, sizeof t, m, sizeof m);
+    (void)cls;
+    if (!k) return NULL;
+    snprintf(out, sizeof out, "%d\n%s\n%s", k, t, m);
+    return (*env)->NewStringUTF(env, out);
+}
+JNIEXPORT void JNICALL Java_org_halo2recomp_game_MainActivity_nativeMapsAnswer(JNIEnv *env, jclass cls, jint kind, jboolean yes)
+{
+    (void)env; (void)cls;
+    h2_maps_answer(kind, yes);
+}
+JNIEXPORT jstring JNICALL Java_org_halo2recomp_game_MainActivity_nativeMapsNote(JNIEnv *env, jclass cls)
+{
+    static int seq;
+    char line[260];
+    (void)cls;
+    return h2_maps_note(&seq, line, sizeof line) ? (*env)->NewStringUTF(env, line) : NULL;
+}
 /* which languages have a voice pack (h2_voices.h): bit <language index> */
 JNIEXPORT jint JNICALL Java_org_halo2recomp_game_MainActivity_nativeVoicePacks(JNIEnv *env, jclass cls)
 {

@@ -130,6 +130,7 @@ td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
       <label title="Play the entries in a random order. Every entry is played once before a new order is drawn, and nothing comes twice in a row. Takes effect from the next match."><input id="sShuffle" type="checkbox"> Shuffle</label>
       <span class="muted">Empty score or time: the game type's own. Saved to server.ini; the running match keeps its settings.</span>
     </div>
+    <div id="community" class="muted" style="margin-top:6px;display:none"></div>
     <div id="packNote" class="muted" style="margin-top:6px;display:none">Maps marked Map Pack need the Halo 2 Multiplayer Map Pack. A player without it doesn't hold the server up: the game won't start those maps with them in the lobby, so the playlist skips them while they stay. Players see this playlist without the password on this page's sign-in screen.</div>
   </section>
 
@@ -713,6 +714,12 @@ function renderRest() {
   const fresh = JSON.stringify([S.playlist, S.entry, S.after]);
   if (!plDirty && fresh !== renderState.last && $("modal").style.display !== "block") {
     renderState.last = fresh; pl = S.playlist.map(parseLine); renderPlaylist();
+  }
+  {                                                       // community maps players without them can download from here
+    const c = S.community || [], el = $("community");
+    el.style.display = c.length ? "" : "none";
+    el.textContent = "Community maps, offered to players who don't have them: " + c.map(m => m.title + " by " + m.author + " (" + m.mb + " MB, " +
+      (m.sent === 1 ? "1 download" : m.sent + " downloads") + ")").join("; ");
   }
   $("packNote").style.display = (S.playlist || []).some(l => (S.pack_maps || []).some(x => x.toLowerCase() === String(parseLine(l).map).toLowerCase())) ? "" : "none";
 }

@@ -888,7 +888,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_CREATE: {
         char root[MAX_PATH];
         load_all(0);
-        set_page(PAGE_DISPLAY);
+        set_page(s_page);               /* DISPLAY, or the page asked for (-extras) */
         install_root(root, sizeof root);
         upd_start(root);                  /* quiet; at most once every 2 hours */
         extras_init(h, root);
@@ -1151,7 +1151,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     RECT r;
     HDC dc;
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
-    (void)prev; (void)cmd;
+    (void)prev;
+    if (cmd && strstr(cmd, "-extras")) s_page = PAGE_EXTRAS;      /* from the game: a server's map this install lacks */
     if (id_cli_wanted())
         return id_cli();                  /* the old Insignia Setup command line: --eeprom --bios --mcpx ... */
     SetProcessDPIAware();

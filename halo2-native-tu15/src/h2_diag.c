@@ -1005,4 +1005,10 @@ void h2_diag_frame(void)
     next = now + 1000;
     game_state();
     game_maps();
+#ifndef H2_DOWNLOADER
+    {
+        extern void h2_maps_frame(void);
+        h2_maps_frame();                /* the maps a server plays and this game lacks (h2_maps.c) */
+    }
+#endif
 }

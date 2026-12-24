@@ -102,6 +102,7 @@ set(H2_GAME_SOURCES
     ${H2_ROOT}/src/h2_interp.c
     ${H2_ROOT}/src/h2_account.c
     ${H2_ROOT}/src/h2_content.c
+    ${H2_ROOT}/src/h2_maps.c
     ${H2_ROOT}/src/h2_release.c
     ${H2_ROOT}/src/h2_buttons.c
     ${H2_ROOT}/src/h2_button_layout.c

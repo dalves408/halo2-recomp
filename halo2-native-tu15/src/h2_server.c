@@ -43,6 +43,7 @@
 #define SRV_DIR_TXT "server\\"
 #endif
 #include "gen/recomp_types.h"
+#include "h2_maps.h"
 /* built in by cmake/embed_file.cmake: the web page (src/webui/index.html) and the profile template
  * (linux-server/docker/profile-template/profile), written back when the server folder lost them (srv_restore_files) */
 #include "h2_embed_webui.h"

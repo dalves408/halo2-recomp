@@ -539,9 +539,70 @@ static void stats_frame(void);   /* h2_server_stats.inc */
 static void stats_start(void);
 static void stats_live(const char *id, const char *name, Sb *b);
 static void api_stats(Sb *b, int days);
+/* the playlist's maps for the players who lack them (h2_maps.c): "leaf\0name\0" each, once a map */
+static void maps_frame(void)
+{
+    static DWORD last;
+    char out[2400], nm[64], leaf[64], want[64][64], got[600], one[70];
+    int fresh;
+    uint32_t ui = MEM32(0x4ECC1C), t, n, e, k;
+    static DWORD back;                      /* the lobby went to another map for a moment: when it comes back */
+    static int again;                       /* the lobby's own map was downloaded: to do that */
+    int i, w = 0, o = 0;
+    DWORD now = GetTickCount();
+    if (back && (LONG)(now - back) >= 0) {
+        back = 0;
+        if (s_cur_screen == 14) { InterlockedExchange(&s_setup_done, 0); InterlockedExchange(&s_want_setup, 1); }
+    }
+    /* a game looks for the lobby's map only when the lobby's map changes: to another one and back */
+    if (again && !back && s_cur_screen == 14 && s_setup_done && !s_want_start && !s_start_done) {
+        char other[64];
+        uint32_t a1 = 0xFFFFFFFFu;
+        int id = find_map(_stricmp(s_cur_map, "Lockout") ? "lockout" : "midship", other, sizeof other);
+        again = 0;
+        if (id >= 0) {
+            guest_call(sub_00194EE5, 0, (uint32_t)id, &a1, 1, 0x00195073u);
+            s_setup_t = now;
+            back = (now + 2500) | 1u;
+        }
+    }
+    if (now - last < 5000) return;
+    last = now;
+    if (!ui || !(t = MEM32(ui + 0x17C))) return;
+    n = MEM32(t + 0x10); e = MEM32(t + 0x14);
+    if (n > 200 || !e) return;
+    fresh = h2_maps_installed(got, sizeof got);
+    EnterCriticalSection(&s_list_cs);
+    for (i = 0; i < s_list_n && w < 64; i++) snprintf(want[w++], sizeof want[0], "%.63s", s_list[i].map);
+    LeaveCriticalSection(&s_list_cs);
+    for (k = 0; k < n; k++) {
+        uint32_t m = e + k * 0xC64;
+        if ((int)MEM32(m) < 0) continue;
+        wide_to_ascii(m + 8, 32, nm, sizeof nm);
+        path_leaf(m + 0xB4C, leaf, sizeof leaf);
+        snprintf(one, sizeof one, " %s ", leaf);
+        if (fresh && strstr(got, one)) {        /* downloaded: no longer missing (someone still without it is found again) */
+            int a, b;
+            EnterCriticalSection(&s_mod_cs);
+            for (a = 0; a < s_miss_n; a++)
+                for (b = 0; b < s_miss[a].n; b++)
+                    if (!_stricmp(s_miss[a].map[b], nm)) { memmove(s_miss[a].map[b], s_miss[a].map[b + 1], (size_t)(--s_miss[a].n - b) * sizeof s_miss[a].map[0]); b--; }
+            LeaveCriticalSection(&s_mod_cs);
+            srv_log("maps: a player downloaded %s: back in the rotation\n", nm);
+            if (!_stricmp(nm, s_cur_map)) again = 1;
+        }
+        for (i = 0; i < w && _stricmp(want[i], nm) && _stricmp(want[i], leaf); i++) {}
+        if (i == w || o + strlen(leaf) + strlen(nm) + 2 > sizeof out) continue;
+        o += snprintf(out + o, sizeof out - (size_t)o, "%s", leaf) + 1;
+        o += snprintf(out + o, sizeof out - (size_t)o, "%s", nm) + 1;
+    }
+    h2_maps_playlist(out, o);
+}
+
 static void web_frame(void)
 {
     stats_frame();
+    maps_frame();
     LONG k = s_job;
     if (k) {
         s_job_out.n = 0;
@@ -960,6 +1021,16 @@ static void api_state(Sb *b)
             for (k = 0; m && k < m->n; k++) { if (k) sb_s(b, ","); sb_j(b, m->map[k]); }
         }
         sb_s(b, "]}");
+    }
+    sb_s(b, "],\"community\":[");           /* community maps offered to players (h2_maps.c) */
+    for (i = 0; i < h2_maps_offered(); i++) {
+        char ti[64], au[64], mp[160];
+        unsigned mb = 0, sent = 0;
+        h2_maps_describe(i, ti, sizeof ti, au, sizeof au, mp, sizeof mp, &mb, &sent);
+        sb_s(b, i ? ",{\"title\":" : "{\"title\":"); sb_j(b, ti);
+        sb_s(b, ",\"author\":"); sb_j(b, au);
+        sb_s(b, ",\"maps\":"); sb_j(b, mp);
+        sb_f(b, ",\"mb\":%u,\"sent\":%u}", mb, sent);
     }
     sb_s(b, "],\"pack_maps\":[");
     for (i = 0; i < (int)(sizeof s_pack_maps / sizeof s_pack_maps[0]); i++) { if (i) sb_s(b, ","); sb_j(b, s_pack_maps[i]); }

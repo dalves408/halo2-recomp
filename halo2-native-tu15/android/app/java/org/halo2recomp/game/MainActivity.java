@@ -40,6 +40,10 @@ public class MainActivity extends SDLActivity {
     static native void nativeSettingSet(String name, int value);
     static native int nativeSettingValue(String name);
     static native int nativeVoicePacks();
+    /* h2_maps.c, a server's maps this game lacks: "kind\ntitle\nquestion" or null; the answer; a line to show or null */
+    static native String nativeMapsAsk();
+    static native void nativeMapsAnswer(int kind, boolean yes);
+    static native String nativeMapsNote();
     static native int nativeFrameCount();
     static native int nativeShaderBuild();
     static native void nativeShaderSkip();
@@ -272,6 +276,7 @@ public class MainActivity extends SDLActivity {
         mFps.postDelayed(new Runnable() {
             @Override public void run() {
                 int on, frames;
+                mapsTick();
                 try { on = nativeSettingValue("show_fps"); frames = nativeFrameCount(); }
                 catch (Throwable t) { on = 0; frames = 0; }
                 long now = android.os.SystemClock.uptimeMillis();
@@ -362,6 +367,41 @@ public class MainActivity extends SDLActivity {
 
     /* The menu closed with a new language: "RESTART GAME" (the PC's F1 menu asks the same, overlay.c open_restart).
      * YES ends the game as Quit game does and RestartActivity (its own process) opens the app again. */
+    private android.app.AlertDialog mMapsAsking;
+    private android.widget.Toast mMapsToast;
+
+    /* twice a second: a community map to download or the maps of a disc this game lacks, and a download's progress */
+    private void mapsTick() {
+        String line, ask;
+        try {
+            line = nativeMapsNote();
+            ask = mMenu != null && mMenu.isShowing() ? null : nativeMapsAsk();
+            if (mMapsAsking != null) {
+                if (ask == null) mMapsAsking.dismiss();         /* the lobby is over: the question goes with it */
+                ask = null;
+            }
+        } catch (Throwable t) { return; }
+        if (line != null) {
+            if (mMapsToast != null) mMapsToast.cancel();
+            mMapsToast = android.widget.Toast.makeText(this, line, android.widget.Toast.LENGTH_SHORT);
+            mMapsToast.show();
+        }
+        if (ask == null) return;
+        String[] s = ask.split("\n", 3);
+        if (s.length < 3) return;
+        final int kind = Integer.parseInt(s[0]);
+        final boolean[] yes = { false };
+        android.app.AlertDialog.Builder b = dialog(this).setTitle(s[1]).setMessage(s[2]);
+        if (kind == 1) b.setPositiveButton(tr("DOWNLOAD"), (x, w) -> yes[0] = true).setNegativeButton(tr("NOT NOW"), null);
+        else b.setPositiveButton(android.R.string.ok, null);
+        android.app.AlertDialog d = b.create();
+        mMapsAsking = d;
+        d.setOnDismissListener(x -> { mMapsAsking = null; nativeMapsAnswer(kind, yes[0]); });
+        d.show();
+        if (d.getButton(android.app.AlertDialog.BUTTON_POSITIVE) != null)
+            d.getButton(android.app.AlertDialog.BUTTON_POSITIVE).requestFocus();
+    }
+
     private void askRestart() {
         int lang;
         try { lang = nativeSettingValue("language"); } catch (Throwable t) { return; }

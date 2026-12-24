@@ -40,6 +40,8 @@
 #include <stddef.h>
 #include <sys/stat.h>
 #include "../src/h2_voices.h"
+#include "../src/h2_maps.h"
+#include <sys/wait.h>
 
 /* android/app_menu.c */
 int app_menu_setting_count(void);
@@ -676,16 +678,24 @@ static int s_hit_slot_x[KB_SLOTS][2];
 static int s_hit_yes[2][4];     /* the prompt's NO and YES */
 static int s_scroll;            /* the first row shown */
 static int s_quit_only;         /* the ESC prompt: only "Quit Halo 2?", no settings behind it */
+/* s_quit 5: a server's maps this game lacks (h2_maps.c), alone over the game like the ESC prompt */
+static int s_maps_kind;
+static char s_maps_title[120], s_maps_msg[800];
 static volatile int s_quitting; /* yes was said: saving the campaign, then the game ends */
 
 /* the Yes/No box (the quit prompt, the firewall question) at bx, by */
 static void draw_prompt_box(int bx, int by, int bw, int bh)
 {
-    int fw = s_quit == 3, rs = s_quit == 4, big = fw || rs, i;
-    const char *q = fw ? T("Allow System Link through the firewall?") : rs ? T("RESTART GAME") : T("Quit Halo 2?");
+    int fw = s_quit == 3, rs = s_quit == 4, mp = s_quit == 5, big = fw || rs, i;
+    const char *q = mp ? s_maps_title : fw ? T("Allow System Link through the firewall?") : rs ? T("RESTART GAME") : T("Quit Halo 2?");
     chamfer(bx, by, bx + bw, by + bh, U(18), C_PANEL, C_LIT_EDGE, U(2) > 0 ? U(2) : 1);
-    text(bx + (bw - text_w(q, (float)U(26))) / 2, by + U(22), q, (float)U(26), C_WHITE);
-    if (fw) {
+    {
+        float px = (float)U(26), tw = text_w(q, px), room = bw - 2 * U(20);
+        if (tw > room) { px *= room / tw; tw = text_w(q, px); }
+        text(bx + (bw - tw) / 2, by + U(22), q, px, C_WHITE);
+    }
+    if (mp) text_wrap(bx + U(30), by + U(66), bw - U(60), s_maps_msg, (float)U(18), C_TEXT, U(24), 6);
+    else if (fw) {
         char m[240];
         snprintf(m, sizeof m, T("This PC's firewall (%s) blocks the answers of other machines, so their System Link "
                  "games and servers do not show here. Yes opens UDP port 30740 for the game."), h2_fw_tool());
@@ -701,8 +711,9 @@ static void draw_prompt_box(int bx, int by, int bw, int bh)
         text(bx + (bw - text_w(m, (float)U(16))) / 2, by + U(58), m, (float)U(16), C_DIM);
     }
     for (i = 0; i < 2; i++) {
-        const char *s = i ? (fw ? T("YES, ALLOW") : T("YES")) : T("NO");
-        int w = U(big ? 180 : 140), x0 = bx + bw / 2 + (i ? U(20) : -U(20) - w);
+        const char *s = mp ? (!i ? T("NOT NOW") : s_maps_kind == H2_MAPS_ASK_DISC ? T("ADD FROM DISC") : T("DOWNLOAD"))
+                      : i ? (fw ? T("YES, ALLOW") : T("YES")) : T("NO");
+        int w = U(mp ? 220 : big ? 180 : 140), x0 = bx + bw / 2 + (i ? U(20) : -U(20) - w);
         int y0 = by + bh - U(78), on = s_quit_yes == i;
         chamfer(x0, y0, x0 + w, y0 + U(44), U(8), on ? C_LIT : C_HELP_BG, on ? C_LIT_EDGE : C_EDGE,
                 U(1.5f) > 0 ? U(1.5f) : 1);
@@ -1080,6 +1091,15 @@ static int hint_overlay(uint32_t sw, uint32_t sh, VkrOverlay *o)
     float k = sh / 800.0f;
     uint32_t w, h;
     int dirty = 0;
+    static int note_seq, note_on;       /* a map download's line (h2_maps.c) takes the hint's place */
+    char line[240];
+    if (h2_maps_note(&note_seq, line, sizeof line)) {
+        snprintf(s_hint_line[0], sizeof s_hint_line[0], "%s", line);
+        s_hint_line[1][0] = 0;
+        s_hint_from = s_hint_seen = now;
+        s_hint_until = now + 6000;
+        note_on = dirty = 1;
+    }
     if (!s_hint_from) {         /* the first frame: 10 s in (past the start screens), for 12 s */
         if (getenv("H2_TEST_TOUCH") && getenv("H2_TEST_TOUCH")[0] == '1') s_has_touch = 1;
         if (app_menu_value("settings_hint") != 0 && !g_h2_vista_removed) { s_hint_from = UINT64_MAX; return 0; }
@@ -1093,6 +1113,7 @@ static int hint_overlay(uint32_t sw, uint32_t sh, VkrOverlay *o)
     if (now < s_hint_from || now >= s_hint_until) {
         if (now >= s_hint_until && s_hint_until) {
             s_hint_until = 0;
+            if (note_on) { note_on = 0; return 0; }
             if (!g_h2_vista_removed) app_menu_set_value("settings_hint", 1);
             fprintf(stderr, "[MENU] settings hint shown\n");
         }
@@ -1147,6 +1168,23 @@ static int hint_overlay(uint32_t sw, uint32_t sh, VkrOverlay *o)
 
 /* ---- input, on the main thread ---- */
 static void close_menu(void);
+
+/* the maps question answered (s_quit 5) */
+static void maps_answer(int yes)
+{
+    int kind = s_maps_kind;
+    h2_maps_answer(kind, yes);
+    fprintf(stderr, "[MENU] this server's maps: %s\n", yes ? "yes" : "not now");
+    close_menu();
+    if (yes && kind == H2_MAPS_ASK_DISC && getenv("APPIMAGE")) {    /* Halo 2 Settings, EXTRAS: beside the game */
+        pid_t c = fork();
+        if (c == 0) {
+            if (fork() == 0) { setsid(); execl(getenv("APPIMAGE"), getenv("APPIMAGE"), "--settings", (char *)NULL); }
+            _exit(0);
+        }
+        if (c > 0) waitpid(c, NULL, 0);
+    }
+}
 
 /* the player closes the menu (Close, B/Esc, F1, a tap outside): with a new language, ask to restart first */
 static void close_menu_player(void)
@@ -1436,6 +1474,7 @@ static void quit_game(void)
 static void press(void)
 {
     if (s_quit == 3) { fw_answer(s_quit_yes); return; }
+    if (s_quit == 5) { maps_answer(s_quit_yes); return; }
     if (s_quit == 4) {
         if (s_quit_yes) {
             s_restart_wanted = 1;
@@ -1468,6 +1507,7 @@ static void back(void)
 {
     if (s_listen) { s_listen = 0; s_dirty = 1; }
     else if (s_quit == 3) fw_answer(0);
+    else if (s_quit == 5) maps_answer(0);
     else if (s_quit == 4) close_menu();
     else if (s_quit && s_quit_only) close_menu();
     else if (s_quit) { s_quit = 0; s_dirty = 1; }
@@ -1700,7 +1740,7 @@ int linux_menu_event(const SDL_Event *e)
         took = 1;
     } else if (e->type == SDL_EVENT_KEY_DOWN && e->key.key == SDLK_F1 && !e->key.repeat && !s_listen) {
         s_keyboard_style = 1;
-        if (s_open) { if (s_quit == 4) close_menu(); else close_menu_player(); }
+        if (s_open) { if (s_quit == 5) maps_answer(0); else if (s_quit == 4) close_menu(); else close_menu_player(); }
         else if (!s_quitting) open_menu_player();
         took = 1;
     } else if (e->type == SDL_EVENT_KEY_DOWN && e->key.key == SDLK_ESCAPE && !s_open) {
@@ -1837,6 +1877,22 @@ int vkr_desktop_overlay(uint32_t sw, uint32_t sh, VkrOverlay *o, int max)
             app_menu_hold(running);
         }
     }
+    if (s_open && s_quit == 5) {            /* the lobby is over: the question goes with it */
+        char t1[120], m1[800];
+        if (!h2_maps_ask(t1, sizeof t1, m1, sizeof m1)) close_menu();
+    }
+    if (!s_open && !s_releasing && !s_bld_showing && !s_quitting) {      /* a server's maps this game lacks */
+        static uint64_t at;
+        if (SDL_GetTicks() - at > 1000) {
+            at = SDL_GetTicks();
+            if ((s_maps_kind = h2_maps_ask(s_maps_title, sizeof s_maps_title, s_maps_msg, sizeof s_maps_msg)) != 0) {
+                open_menu();
+                s_quit = 5;
+                s_quit_yes = 1;
+                s_quit_only = 1;
+            }
+        }
+    }
     if (s_open && s_hold_dir && SDL_GetTicks() >= s_hold_next) {
         move(s_hold_dir);
         s_hold_next = SDL_GetTicks() + 110;
@@ -1849,8 +1905,8 @@ int vkr_desktop_overlay(uint32_t sw, uint32_t sh, VkrOverlay *o, int max)
         if (pw < 300 || ph < 200) { pw = sw; ph = sh; }
         u = ph / 600.0f;
         if (s_quit_only) {      /* the ESC prompt: only its box, over the game */
-            pw = (uint32_t)lroundf(440 * u);
-            ph = (uint32_t)lroundf(170 * u);
+            pw = (uint32_t)lroundf((s_quit == 5 ? 640 : 440) * u);
+            ph = (uint32_t)lroundf((s_quit == 5 ? 300 : 170) * u);
         }
         if (pw != s_w || ph != s_h || !s_px) {
             free(s_px);

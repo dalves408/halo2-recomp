@@ -157,6 +157,10 @@ static int srv_known(const struct sockaddr_in *from)
             return 1;
     return 0;
 }
+/* Maps (2026-12-23): "XBLM" datagrams between a server and the games it plays with, all of them h2_maps.c's: this layer
+ * only checks where they come from. Taken from a server that pinged us, or (a server) from a machine we play with. */
+#define MAP_MAGIC "XBLM"
+static void (*volatile s_map_cb)(const uint8_t *msg, int n, const NvlinkAddr *from, int from_server);
 #define SEEN_MAX 8
 
 static SOCKET s_sock = INVALID_SOCKET;
@@ -1236,6 +1240,52 @@ int nvlink_say(const char *text)
     return n;
 }
 
+void nvlink_set_map_handler(void (*cb)(const uint8_t *msg, int n, const NvlinkAddr *from, int from_server)) { s_map_cb = cb; }
+/* the machines played with in the last 10 s, as nvlink_say sends to */
+int nvlink_players(NvlinkAddr *out, int max)
+{
+    DWORD now = GetTickCount();
+    int i, n = 0;
+    if (s_sock == INVALID_SOCKET || !s_peer_ready) return 0;
+    EnterCriticalSection(&s_peer_lock);
+    for (i = 0; i < PEER_MAX && n < max; i++) {
+        LinkPeer *p = &s_peer[i];
+        if (!p->first || p->quiet || p->via != 'l' || !p->ip || now - p->last > 10000) continue;
+        out[n].ip = p->ip; out[n].port = p->port; n++;
+    }
+    LeaveCriticalSection(&s_peer_lock);
+    return n;
+}
+void nvlink_own_mac(uint8_t mac[6]) { memcpy(mac, s_mac, 6); }
+int nvlink_map_send(const NvlinkAddr *to, const void *msg, int n)
+{
+    struct sockaddr_in a;
+    char b[1400];
+    if (s_sock == INVALID_SOCKET || n <= 0 || n > (int)sizeof b - 4) return 0;
+    memcpy(b, MAP_MAGIC, 4);
+    memcpy(b + 4, msg, (size_t)n);
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET; a.sin_addr.s_addr = to->ip; a.sin_port = to->port;
+    return sendto(s_sock, b, n + 4, 0, (const struct sockaddr *)&a, sizeof a) == n + 4;
+}
+static void map_heard(const char *buf, int n, const struct sockaddr_in *from)
+{
+    void (*cb)(const uint8_t *, int, const NvlinkAddr *, int) = s_map_cb;
+    NvlinkAddr a;
+    int srv, i, ok;
+    if (!cb || n <= 4) return;
+    a.ip = from->sin_addr.s_addr; a.port = from->sin_port;
+    ok = srv = srv_known(from);
+    if (!ok && s_peer_ready) {
+        DWORD now = GetTickCount();
+        EnterCriticalSection(&s_peer_lock);
+        for (i = 0; i < PEER_MAX && !ok; i++)
+            ok = s_peer[i].first && s_peer[i].ip == a.ip && s_peer[i].port == a.port && now - s_peer[i].last < 30000;
+        LeaveCriticalSection(&s_peer_lock);
+    }
+    if (ok) cb((const uint8_t *)buf + 4, n - 4, &a, srv);
+}
+
 static void say_heard(const char *buf, int n, const struct sockaddr_in *from)
 {
     static uint32_t last_seq;
@@ -2024,6 +2074,7 @@ int nvlink_recv(uint8_t *frame, int max, int timeout_ms)
         }
         if (n == 4 + 6 + 8 && !memcmp(buf, PONG_MAGIC, 4)) { pong_heard(buf); return 0; }
         if (n > 14 && !memcmp(buf, SAY_MAGIC, 4)) { say_heard(buf, n, &from); return 0; }
+        if (n > 4 && !memcmp(buf, MAP_MAGIC, 4)) { map_heard(buf, n, &from); return 0; }
         if (n >= 4 && !memcmp(buf, CON_MAGIC, 4) && from.sin_addr.s_addr == htonl(INADDR_LOOPBACK)) {
             if (n == 4) {                       /* the helper's "I'm here" */
                 if (!s_con_helper_at) fprintf(stderr, "  [NVNET] consoles on the LAN: on, through h2_console_link\n");
@@ -2078,6 +2129,10 @@ void nvlink_send(const uint8_t *frame, int len) { (void)frame; (void)len; }
 int  nvlink_sent_recent(unsigned ms) { (void)ms; return 0; }
 void nvlink_set_say_handler(void (*cb)(const char *text)) { (void)cb; }
 int  nvlink_say(const char *text) { (void)text; return 0; }
+void nvlink_set_map_handler(void (*cb)(const uint8_t *msg, int n, const NvlinkAddr *from, int from_server)) { (void)cb; }
+int  nvlink_players(NvlinkAddr *out, int max) { (void)out; (void)max; return 0; }
+void nvlink_own_mac(uint8_t mac[6]) { (void)mac; }
+int  nvlink_map_send(const NvlinkAddr *to, const void *msg, int n) { (void)to; (void)msg; (void)n; return 0; }
 int  nvlink_recv(uint8_t *frame, int max, int timeout_ms) { (void)frame; (void)max; (void)timeout_ms; return 0; }
 int  nvlink_last_from_xemu(void) { return 0; }
 void nvlink_send_xemu(const uint8_t *frame, int len) { (void)frame; (void)len; }

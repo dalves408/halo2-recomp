@@ -69,6 +69,7 @@ set(H2_SERVER_SOURCES
     ${H2_ROOT}/src/h2_interp.c
     ${H2_ROOT}/src/h2_account.c
     ${H2_ROOT}/src/h2_content.c
+    ${H2_ROOT}/src/h2_maps.c
     ${H2_ROOT}/src/h2_release.c
     ${CMAKE_CURRENT_SOURCE_DIR}/compat/win_shim.c
     ${CMAKE_CURRENT_SOURCE_DIR}/server_stubs.c

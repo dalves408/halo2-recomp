@@ -32,6 +32,13 @@ int  nvlink_kai_playing(unsigned ms);
 int  nvlink_sent_recent(unsigned ms);
 int  nvlink_say(const char *text);   /* a server's message to every machine it plays with: how many it went to */
 void nvlink_set_say_handler(void (*cb)(const char *text));   /* a game: show a server's message (any thread) */   /* the game sent a System Link frame within ms (a lobby, browser or game) */
+/* Maps between a server and its players (h2_maps.c): datagrams of up to 1300 bytes to one machine. The handler (network
+ * thread) gets those of a server that pings us (from_server) or, on a server, of a machine it plays with. */
+typedef struct { uint32_t ip; uint16_t port; } NvlinkAddr;     /* network byte order */
+void nvlink_set_map_handler(void (*cb)(const uint8_t *msg, int n, const NvlinkAddr *from, int from_server));
+int  nvlink_players(NvlinkAddr *out, int max);
+int  nvlink_map_send(const NvlinkAddr *to, const void *msg, int n);
+void nvlink_own_mac(uint8_t mac[6]);     /* this machine's Ethernet address in the game */
 /* At exit: tell XLink Kai we left. */
 /* The machines heard so far, for a console: one line each (address, frames, last heard); returns how many. */
 int  nvlink_peers(char *out, int n);

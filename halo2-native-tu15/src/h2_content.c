@@ -17,6 +17,7 @@
 #include "settings.h"
 #include "h2_layout.h"
 #include "vista_maps.h"
+#include "h2_maps.h"
 
 int xbox_ConsoleHdKey(uint8_t out[16]);
 
@@ -94,6 +95,7 @@ void halo2_content_sign(void)
     WIN32_FIND_DATAA fd;
     HANDLE h;
     int fixed = 0, bad = 0, n = 0;
+    h2_maps_start();                    /* a server's community maps first: they are packages too */
     memset(hdkey, 0, sizeof hdkey);
     xbox_ConsoleHdKey(hdkey);
     halo2_install_root(root, sizeof root);

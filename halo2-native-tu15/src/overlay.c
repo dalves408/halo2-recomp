@@ -953,10 +953,20 @@ static void layout_overlay(HWND owner)
 
 static void open_restart(void);
 
+/* A server's maps this game lacks (h2_maps.c), asked in the quit prompt's box: NOT NOW is "no" however it closes. */
+static int s_maps_kind;
+static char s_maps_title[120], s_maps_msg[800];
+#ifndef H2_DOWNLOADER
+#include "h2_maps.h"
+#endif
+
 static void close_overlay(void)
 {
     if (s_mode == MODE_NONE)
         return;
+#ifndef H2_DOWNLOADER
+    if (s_mode == MODE_QUIT && s_maps_kind) { h2_maps_answer(s_maps_kind, 0); s_maps_kind = 0; }
+#endif
     if (s_mode == MODE_SET && s_lang_running >= 0 && s_edit.language != s_lang_running
         && s_edit.language != s_lang_asked) {
         open_restart();                  /* a new language: ask to restart before the menu goes */
@@ -1145,6 +1155,7 @@ static void open_quit(void)
     if (s_mode == MODE_NONE)
         pause_on();
     s_quit_yes = 0;
+    s_maps_kind = 0;
     s_restart_prompt = 0;
     InterlockedExchange(&s_listen, 0);
     InterlockedExchange(&s_mode, MODE_QUIT);
@@ -1152,6 +1163,34 @@ static void open_quit(void)
     layout_overlay(s_game);
     fprintf(stderr, "[OVERLAY] quit prompt\n");
 }
+
+#ifndef H2_DOWNLOADER
+/* once a second: a server's maps to ask about, and a download's line at the top */
+static void maps_tick(void)
+{
+    static DWORD at;
+    static int seq;
+    char line[260];
+    DWORD now = GetTickCount();
+    if (h2_maps_note(&seq, line, sizeof line)) halo2_overlay_notice(line, 6000);
+    if (s_mode == MODE_QUIT && s_maps_kind) {       /* the lobby is over: the box goes with it */
+        char t1[120], m1[800];
+        if (!h2_maps_ask(t1, sizeof t1, m1, sizeof m1)) { s_maps_kind = 0; close_overlay(); }
+        return;
+    }
+    if (s_mode != MODE_NONE || !s_game || now - at < 1000) return;
+    at = now;
+    if (!(s_maps_kind = h2_maps_ask(s_maps_title, sizeof s_maps_title, s_maps_msg, sizeof s_maps_msg))) return;
+    pause_on();
+    s_quit_yes = 1;
+    s_restart_prompt = 0;
+    InterlockedExchange(&s_listen, 0);
+    InterlockedExchange(&s_mode, MODE_QUIT);
+    pointer_to_menu();
+    layout_overlay(s_game);
+    fprintf(stderr, "[OVERLAY] this server's maps: asking\n");
+}
+#endif
 
 /* RESTART GAME: asked when the F1 menu closes after a language change (close_overlay). YES is the default here. */
 static void open_restart(void)
@@ -1170,6 +1209,30 @@ static void open_restart(void)
  * ended; without a frame (H2_NO_FRAME) a new copy is started now. */
 static void prompt_yes(void)
 {
+#ifndef H2_DOWNLOADER
+    if (s_maps_kind) {
+        int kind = s_maps_kind;
+        s_maps_kind = 0;
+        h2_maps_answer(kind, 1);
+        close_overlay();
+        if (kind == H2_MAPS_ASK_DISC) {     /* Config.exe on its EXTRAS page, over the game */
+            char root[MAX_PATH], exe[MAX_PATH], arg[MAX_PATH + 24];
+            STARTUPINFOA si;
+            PROCESS_INFORMATION pi;
+            halo2_install_root(root, sizeof root);
+            snprintf(exe, sizeof exe, "%s\\config.exe", root);
+            snprintf(arg, sizeof arg, "\"%s\" -extras", exe);
+            memset(&si, 0, sizeof si);
+            si.cb = sizeof si;
+            if (CreateProcessA(exe, arg, NULL, NULL, FALSE, CREATE_BREAKAWAY_FROM_JOB, NULL, root, &si, &pi)) {
+                AllowSetForegroundWindow(pi.dwProcessId);
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            } else halo2_overlay_notice(T("Open Config.exe in the game's folder, EXTRAS page, to add your disc."), 8000);
+        }
+        return;
+    }
+#endif
     if (s_restart_prompt) {
         const char *fv = getenv("H2_FRAME_HWND");
         HWND frame = fv && *fv ? (HWND)(ULONG_PTR)_strtoui64(fv, NULL, 10) : NULL;
@@ -1615,18 +1678,24 @@ static void draw_quit(HDC hdc, int w, int h, RECT *box)
     RECT band, msg, b;
     float sc = (float)w / 960.0f;
     int bw, bh, i;
-    static const char *const BTN[2] = { "NO", "YES" };
+    const char *BTN[2] = { "NO", "YES" };
+    int bbw = 130;
 
+    if (s_maps_kind) { BTN[0] = "NOT NOW"; BTN[1] = s_maps_kind == 2 ? "ADD FROM DISC" : "DOWNLOAD"; bbw = 190; }
     if ((float)h / 640.0f < sc) sc = (float)h / 640.0f;
     ui_fonts_make(&f, sc);
-    bw = ui_px(&f, 440);
-    bh = ui_px(&f, 210);
+    bw = ui_px(&f, s_maps_kind ? 620 : 440);
+    bh = ui_px(&f, s_maps_kind ? 300 : 210);
     SetRect(box, (w - bw) / 2, (h - bh) / 2, (w - bw) / 2 + bw, (h - bh) / 2 + bh);
     ui_chamfer(hdc, box, ui_px(&f, 22), RGB(6, 24, 54), RGB(70, 140, 214));
     SetRect(&band, box->left + ui_px(&f, 10), box->top + ui_px(&f, 10),
             box->right - ui_px(&f, 10), box->top + ui_px(&f, 62));
-    ui_header(hdc, &f, &band, s_restart_prompt ? "RESTART GAME" : "QUIT GAME", NULL, 0, 0, 0, 0, NULL);
-    if (s_restart_prompt) {
+    ui_header(hdc, &f, &band, s_maps_kind ? s_maps_title : s_restart_prompt ? "RESTART GAME" : "QUIT GAME", NULL, 0, 0, 0, 0, NULL);
+    if (s_maps_kind) {
+        SetRect(&msg, box->left + ui_px(&f, 28), band.bottom + ui_px(&f, 12), box->right - ui_px(&f, 28),
+                box->bottom - ui_px(&f, 74));
+        ui_text(hdc, f.body, RGB(242, 246, 251), &msg, s_maps_msg, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+    } else if (s_restart_prompt) {
         SetRect(&msg, box->left + ui_px(&f, 20), band.bottom + ui_px(&f, 4), box->right - ui_px(&f, 20),
                 band.bottom + ui_px(&f, 72));
         ui_text(hdc, f.body, RGB(242, 246, 251), &msg, "Restart Halo 2 now to use the new language?",
@@ -1637,8 +1706,8 @@ static void draw_quit(HDC hdc, int w, int h, RECT *box)
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
     for (i = 0; i < 2; i++) {
-        int cx = (box->left + box->right) / 2 + (i ? ui_px(&f, 12) : -ui_px(&f, 12) - ui_px(&f, 130));
-        SetRect(&b, cx, box->bottom - ui_px(&f, 66), cx + ui_px(&f, 130), box->bottom - ui_px(&f, 26));
+        int cx = (box->left + box->right) / 2 + (i ? ui_px(&f, 12) : -ui_px(&f, 12) - ui_px(&f, bbw));
+        SetRect(&b, cx, box->bottom - ui_px(&f, 66), cx + ui_px(&f, bbw), box->bottom - ui_px(&f, 26));
         s_quit_r[i] = b;
         ui_button(hdc, &f, &b, BTN[i], i == s_quit_yes, 0);
     }
@@ -2240,6 +2309,7 @@ static LRESULT CALLBACK overlay_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 #ifndef H2_DOWNLOADER
         video_sound_tick();
         tex_job_watch();
+        maps_tick();
 #endif
         fps_tick();
         note_tick();

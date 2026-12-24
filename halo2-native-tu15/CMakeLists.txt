@@ -99,6 +99,7 @@ set(GAME_SOURCES
     src/h2_bot_p3.c
     src/h2_bot_p4.c
     src/h2_content.c
+    src/h2_maps.c
     src/h2_server.c
     src/gpu/d3d11_backend.c
     src/gpu/rc_hlsl.c
