@@ -3,7 +3,7 @@
 #define H2_SETTINGS_TABLE_H
 
 enum { SU_TAB_DISPLAY, SU_TAB_GRAPHICS, SU_TAB_GAMEPLAY, SU_TAB_NETWORK, SU_TAB_AUDIO, SU_TAB_CONTROLS, SU_TAB_COUNT };
-enum { SU_SCALE, SU_FULLSCREEN, SU_VSYNC, SU_FRAME_RATE, SU_WIDESCREEN, SU_AA, SU_ANISOTROPY, SU_HIRES, SU_SMOOTH, SU_MOTION_BLUR, SU_DRAW_DISTANCE, SU_FOV, SU_CROSSHAIR, SU_BUTTON_PROMPTS, SU_LANGUAGE, SU_XLINKKAI, SU_PUBLIC_SERVER, SU_SYSLINK, SU_SPEAKERS, SU_REVERB, SU_VOL_MASTER, SU_VOL_MUSIC, SU_VOL_DIALOGUE, SU_VOL_EFFECTS, SU_VOL_AMBIENT, SU_MOUSE_AIM, SU_MOUSE_SENS, SU_MOUSE_INVERT, SU_CROUCH_TOGGLE, SU_ZOOM_HOLD, SU_VIBRATION, SU_COUNT };
+enum { SU_SCALE, SU_FULLSCREEN, SU_VSYNC, SU_FRAME_RATE, SU_WIDESCREEN, SU_AA, SU_ANISOTROPY, SU_HIRES, SU_SMOOTH, SU_MOTION_BLUR, SU_DRAW_DISTANCE, SU_FOV, SU_CROSSHAIR, SU_BUTTON_PROMPTS, SU_LANGUAGE, SU_XLINKKAI, SU_PUBLIC_SERVER, SU_SYSLINK, SU_SPEAKERS, SU_REVERB, SU_VOL_MASTER, SU_VOL_MUSIC, SU_VOL_DIALOGUE, SU_VOL_EFFECTS, SU_VOL_AMBIENT, SU_MOUSE_AIM, SU_MOUSE_SENS, SU_MOUSE_INVERT, SU_CROUCH_TOGGLE, SU_ZOOM_HOLD, SU_VIBRATION, SU_GYRO_AIM, SU_GYRO_SENS, SU_GYRO_INVERT_X, SU_GYRO_INVERT_Y, SU_COUNT };
 
 #endif
 
@@ -70,6 +70,14 @@ static const char *const su_txt_zoom_hold[] = { "Toggle", "Hold" };
 static const int su_val_zoom_hold[] = { 0, 1 };
 static const char *const su_txt_vibration[] = { "Off", "On" };
 static const int su_val_vibration[] = { 0, 1 };
+static const char *const su_txt_gyro_aim[] = { "Off", "Always", "While zoomed" };
+static const int su_val_gyro_aim[] = { 0, 1, 2 };
+static const char *const su_txt_gyro_sens[] = { "25%", "50%", "75%", "100%", "125%", "150%", "200%", "250%", "300%", "400%", "500%" };
+static const int su_val_gyro_sens[] = { 25, 50, 75, 100, 125, 150, 200, 250, 300, 400, 500 };
+static const char *const su_txt_gyro_invert_x[] = { "Off", "On" };
+static const int su_val_gyro_invert_x[] = { 0, 1 };
+static const char *const su_txt_gyro_invert_y[] = { "Off", "On" };
+static const int su_val_gyro_invert_y[] = { 0, 1 };
 const char *const su_tab_name[SU_TAB_COUNT] = { "DISPLAY", "GRAPHICS", "GAMEPLAY", "NETWORK", "AUDIO", "CONTROLS" };
 const SuRow su_rows[SU_COUNT] = {
     { SU_TAB_DISPLAY, "Render scale", "display", "resolution_scale", 6, su_txt_scale, su_val_scale, 0, 0, 0,
@@ -134,5 +142,13 @@ const SuRow su_rows[SU_COUNT] = {
       "Toggle zooms in a step at each press of the zoom key, as Halo 2 does. Hold zooms in while the key is down and back out when you let go." },
     { SU_TAB_CONTROLS, "Controller vibration", "input", "vibration", 2, su_txt_vibration, su_val_vibration, 1, 0, 1,
       "Lets the controllers rumble. Off keeps every controller still, also one left plugged in while you play with the mouse." },
+    { SU_TAB_CONTROLS, "Gyro aim", "input", "gyro_aim", 3, su_txt_gyro_aim, su_val_gyro_aim, 0, 0, 1,
+      "Tilt the controller or the handheld to aim. It needs a gyro: PlayStation 4 and 5 controllers, Switch controllers and many handhelds have one, Xbox controllers do not. Off in Xbox Live and XLink Kai games." },
+    { SU_TAB_CONTROLS, "Gyro sensitivity", "input", "gyro_sens", 11, su_txt_gyro_sens, su_val_gyro_sens, 3, 0, 0,
+      "How far the view turns for each movement of the controller or handheld." },
+    { SU_TAB_CONTROLS, "Invert gyro left and right", "input", "gyro_invert_x", 2, su_txt_gyro_invert_x, su_val_gyro_invert_x, 0, 0, 1,
+      "Turning the controller or handheld to the left looks right." },
+    { SU_TAB_CONTROLS, "Invert gyro up and down", "input", "gyro_invert_y", 2, su_txt_gyro_invert_y, su_val_gyro_invert_y, 0, 0, 1,
+      "Tilting the controller or handheld up looks down." },
 };
 #endif

@@ -40,6 +40,7 @@ public class MainActivity extends SDLActivity {
     static native void nativeSettingSet(String name, int value);
     static native int nativeSettingValue(String name);
     static native int nativeVoicePacks();
+    static native void nativeGyro(int kind, float x, float y, float z, float dt);
     /* h2_maps.c, a server's maps this game lacks: "kind\ntitle\nquestion" or null; the answer; a line to show or null */
     static native String nativeMapsAsk();
     static native void nativeMapsAnswer(int kind, boolean yes);
@@ -99,7 +100,14 @@ public class MainActivity extends SDLActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT));
         fpsStart();
         buildStart();
+        mGyro = new GyroSource(this);
     }
+
+    /* gyro aiming with the device's own sensor (GyroSource, issue #56) */
+    private GyroSource mGyro;
+    boolean hasGyro() { return mGyro != null && mGyro.present(); }
+    @Override protected void onResume() { super.onResume(); if (mGyro != null) mGyro.front(true); }
+    @Override protected void onPause() { if (mGyro != null) mGyro.front(false); super.onPause(); }
 
     /* PREPARING SHADERS (the PC's and Linux's first-start panel): while the starter list's shaders are built the
      * game waits behind this (app_menu.c nativeShaderBuild holds it); PLAY NOW, or B / Back / Start on a pad, lets

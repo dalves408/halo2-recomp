@@ -468,12 +468,37 @@ static void action_label(HDC dc, const UiFonts *f, const RECT *r, const KbAction
     ui_text(dc, f->fine, C_ORANGE, &t, a->dual, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
 
+/* a section of the settings rows from..to, from y down; returns the y after it */
+static int option_rows(HDC dc, const UiFonts *f, const UiControls *c, const char *title, int from, int to, int x0, int x1,
+                       int y, int rh, UiHit *hits, int max, int *nh)
+{
+    RECT hr;
+    int i;
+    SetRect(&hr, x0, y, x1, y + rh);
+    ui_section(dc, f, &hr, title);
+    y += rh;
+    for (i = from; i < to; i++) {
+        RECT row, l, r;
+        int id = kb_action_count + i;
+        SetRect(&row, x0, y, x1, y + rh - ui_px(f, 3));
+        ui_setting_row(dc, f, &row, c->opt_label[i] ? c->opt_label[i] : "", c->opt_val[i] ? c->opt_val[i] : "",
+                       c->sel_row == id, c->hover_row == id, c->opt_flags[i], &l, &r);
+        if (hits && *nh + 1 < max) {
+            hits[*nh].row = id; hits[*nh].col = UI_HIT_PREV; hits[*nh].r = l; ++*nh;
+            hits[*nh].row = id; hits[*nh].col = UI_HIT_NEXT; hits[*nh].r = r; ++*nh;
+        }
+        y += rh;
+    }
+    return y;
+}
+
 int ui_controls(HDC dc, const UiFonts *f, const RECT *area, const UiControls *c, UiHit *hits, int max)
 {
-    /* Left column: Movement, Look, Combat. Right column: Actions, Menus, Mouse. */
+    /* Left column: Movement, Look, Combat, Controller. Right column: Actions, Menus, Mouse. */
     int split = 17, nh = 0, col, gap = ui_px(f, 28);
     int cw = (area->right - area->left - gap) / 2;
-    int rows_l = split + 3, rows_r = (kb_action_count - split) + UI_MOUSE_ROWS + 3 + (c->button ? 1 : 0);
+    int rows_l = split + 4 + UI_MOUSE_ROWS - UI_MOUSE_SECTION;
+    int rows_r = (kb_action_count - split) + UI_MOUSE_SECTION + 3 + (c->button ? 1 : 0);
     int units = rows_l > rows_r ? rows_l : rows_r;
     int rh = (area->bottom - area->top) / units;
     if (rh > ui_px(f, 30)) rh = ui_px(f, 30);
@@ -511,24 +536,10 @@ int ui_controls(HDC dc, const UiFonts *f, const RECT *area, const UiControls *c,
             }
             y += rh;
         }
-        if (col == 1) {
-            RECT hr;
-            SetRect(&hr, x0, y, x1, y + rh);
-            ui_section(dc, f, &hr, "Mouse");
-            y += rh;
-            for (i = 0; i < UI_MOUSE_ROWS; i++) {
-                RECT row, l, r;
-                int id = kb_action_count + i;
-                SetRect(&row, x0, y, x1, y + rh - ui_px(f, 3));
-                ui_setting_row(dc, f, &row, c->opt_label[i] ? c->opt_label[i] : "",
-                               c->opt_val[i] ? c->opt_val[i] : "", c->sel_row == id,
-                               c->hover_row == id, c->opt_flags[i], &l, &r);
-                if (hits && nh + 1 < max) {
-                    hits[nh].row = id; hits[nh].col = UI_HIT_PREV; hits[nh].r = l; nh++;
-                    hits[nh].row = id; hits[nh].col = UI_HIT_NEXT; hits[nh].r = r; nh++;
-                }
-                y += rh;
-            }
+        if (col == 0)
+            option_rows(dc, f, c, "Controller", UI_MOUSE_SECTION, UI_MOUSE_ROWS, x0, x1, y, rh, hits, max, &nh);
+        else {
+            y = option_rows(dc, f, c, "Mouse", 0, UI_MOUSE_SECTION, x0, x1, y, rh, hits, max, &nh);
             if (c->button) {
                 RECT b;
                 int id = kb_action_count + UI_MOUSE_ROWS;

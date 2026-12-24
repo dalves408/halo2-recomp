@@ -103,6 +103,19 @@
      "help": "Toggle zooms in a step at each press of the zoom key, as Halo 2 does. Hold zooms in while the key is down and back out when you let go."},
     {"id": "vibration", "c": "VIBRATION", "tab": "CONTROLS", "label": "Controller vibration", "ini": "input/vibration",
      "choices": "toggle", "default": 1,
-     "help": "Lets the controllers rumble. Off keeps every controller still, also one left plugged in while you play with the mouse."}
+     "help": "Lets the controllers rumble. Off keeps every controller still, also one left plugged in while you play with the mouse."},
+    {"id": "gyro-aim", "c": "GYRO_AIM", "tab": "CONTROLS", "label": "Gyro aim", "ini": "input/gyro_aim",
+     "choices": [["Off", 0], ["Always", 1], ["While zoomed", 2]], "default": 0,
+     "help": "Tilt the controller or the handheld to aim. It needs a gyro: PlayStation 4 and 5 controllers, Switch controllers and many handhelds have one, Xbox controllers do not. Off in Xbox Live and XLink Kai games."},
+    {"id": "gyro-sens", "c": "GYRO_SENS", "tab": "CONTROLS", "label": "Gyro sensitivity", "ini": "input/gyro_sens",
+     "choices": [["25%", 25], ["50%", 50], ["75%", 75], ["100%", 100], ["125%", 125], ["150%", 150], ["200%", 200],
+                 ["250%", 250], ["300%", 300], ["400%", 400], ["500%", 500]], "default": 100, "wrap": false,
+     "help": "How far the view turns for each movement of the controller or handheld."},
+    {"id": "gyro-invert-x", "c": "GYRO_INVERT_X", "tab": "CONTROLS", "label": "Invert gyro left and right", "ini": "input/gyro_invert_x",
+     "choices": "toggle", "default": 0,
+     "help": "Turning the controller or handheld to the left looks right."},
+    {"id": "gyro-invert-y", "c": "GYRO_INVERT_Y", "tab": "CONTROLS", "label": "Invert gyro up and down", "ini": "input/gyro_invert_y",
+     "choices": "toggle", "default": 0,
+     "help": "Tilting the controller or handheld up looks down."}
   ]
 }

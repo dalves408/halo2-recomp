@@ -125,6 +125,7 @@ set(H2_GAME_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/texture_job_linux.c
     ${CMAKE_CURRENT_SOURCE_DIR}/update_linux.c
     ${CMAKE_CURRENT_SOURCE_DIR}/linux_mouse.c
+    ${H2_ROOT}/src/h2_gyro.c
     ${H2_ROOT}/src/keybinds.c
     ${H2_ROOT}/src/h2_keys.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game_stubs.c

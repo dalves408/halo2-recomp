@@ -52,6 +52,10 @@ static volatile LONG s_play_updates, s_play_tick, s_play_flip;
 __attribute__((weak)) uint32_t halo2_gpu_flip_count(void) { return 0; }
 /* the Android touch controls' look finger (android/app_touch.c): degrees to turn; none in other builds */
 __attribute__((weak)) int app_touch_take_look(float *dx, float *dy) { *dx = *dy = 0; return 0; }
+/* gyro aiming (src/h2_gyro.c, issue #56) */
+__attribute__((weak)) int h2_gyro_take(int use, int zoomed, float *dx, float *dy) { (void)use; (void)zoomed; *dx = *dy = 0; return 0; }
+__attribute__((weak)) int h2_mouse_live_rules(void);
+__attribute__((weak)) int halo2_overlay_active(void);
 static float stub_getf(uint32_t va) { uint32_t u = MEM32(va); float f; memcpy(&f, &u, 4); return f; }
 static void stub_putf(uint32_t va, float f) { uint32_t u; memcpy(&u, &f, 4); MEM32(va) = u; }
 /* through a scope the turn is divided by how much narrower the view is, as h2_mouse.c zoom_scale (issue #23) */
@@ -68,7 +72,8 @@ static float touch_zoom_scale(void)
 }
 void sub_0018A300_enter(void)
 {
-    float dx, dy, k;
+    float dx, dy, gx, gy, k;
+    int touch, gyro, zoomed;
     if (MEM32(g_esp) != 0x00189BF3u)
         return;
     InterlockedExchange(&s_play_tick, (LONG)GetTickCount());
@@ -76,8 +81,20 @@ void sub_0018A300_enter(void)
     InterlockedIncrement(&s_play_updates);
     /* the first local player turned by a touch drag, as PC mouse aim (h2_mouse.c): added to the look-stick turn's
      * yaw and pitch deltas (radians on the stack; Halo's yaw grows to the left, its pitch upwards) */
-    if (g_eax != 0 || !app_touch_take_look(&dx, &dy))
+    if (g_eax != 0)
         return;
+    touch = app_touch_take_look(&dx, &dy);
+    {   /* and by the tilt of the pad or the handheld; not behind a menu or the pause, nor in Xbox Live */
+        uint32_t look = MEM32(0x4F9B54u), gt = MEM32(0x51DF54u);
+        int paused = gt >= 0x10000u && gt < 0x84000000u && MEM8(gt + 1) != 0;
+        zoomed = look >= 0x10000u && (int16_t)MEM16(look + 0x14u + 0x2Eu) != -1;
+        gyro = h2_gyro_take(!paused && !(h2_mouse_live_rules && h2_mouse_live_rules()) &&
+                            !(halo2_overlay_active && halo2_overlay_active()), zoomed, &gx, &gy);
+    }
+    if (!touch && !gyro)
+        return;
+    if (!touch) dx = dy = 0;
+    if (gyro) { dx += gx; dy += gy; }
     k = 3.14159265f / 180.0f * touch_zoom_scale();
     stub_putf(g_esp + 4, stub_getf(g_esp + 4) - dx * k);
     stub_putf(g_esp + 8, stub_getf(g_esp + 8) + dy * k);

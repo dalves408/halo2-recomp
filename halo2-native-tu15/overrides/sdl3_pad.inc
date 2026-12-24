@@ -26,6 +26,52 @@ static SDL_JoystickID sp_ids[XBOX_MAX_CONTROLLERS];
 static DWORD          sp_packet[XBOX_MAX_CONTROLLERS];
 static Uint64         sp_last_scan;
 
+/* Gyro aiming (src/h2_gyro.c, issue #56): player 1's pad, when it has a gyro. Its readings come as SDL events, each with
+ * the sensor's own time, so none is lost between two polls; the sensors run only while the setting is on (they cost
+ * the pad's battery). An event watch sees them on whichever thread updates the pads. */
+#include "../src/h2_gyro.h"
+static bool SDLCALL sp_gyro_watch(void *user, SDL_Event *e)
+{
+    static Uint64 last;
+    (void)user;
+    if (e->type == SDL_EVENT_GAMEPAD_SENSOR_UPDATE && sp_pads[0] && e->gsensor.which == sp_ids[0]) {
+        const float *d = e->gsensor.data;
+        if (e->gsensor.sensor == SDL_SENSOR_ACCEL)
+            h2_gyro_accel(d[0], d[1], d[2]);
+        else if (e->gsensor.sensor == SDL_SENSOR_GYRO) {
+            Uint64 t = e->gsensor.sensor_timestamp ? e->gsensor.sensor_timestamp : e->gsensor.timestamp;
+            if (last && t > last)
+                h2_gyro_sample(d[0], d[1], d[2], (float)((double)(t - last) / 1e9));
+            last = t;
+        }
+    }
+    return true;
+}
+static void sp_gyro_update(void)
+{
+    static int watching;
+    static SDL_JoystickID said;
+    SDL_Gamepad *c = sp_pads[0];
+    bool want = h2_gyro_wanted() != 0;
+    if (!c || !SDL_GamepadHasSensor(c, SDL_SENSOR_GYRO)) {
+        if (c && want && said != sp_ids[0]) {
+            said = sp_ids[0];
+            fprintf(stderr, "[GYRO] \"%s\" has no gyro\n", SDL_GetGamepadName(c) ? SDL_GetGamepadName(c) : "?");
+        }
+        return;
+    }
+    if (want && !watching) watching = SDL_AddEventWatch(sp_gyro_watch, NULL);
+    if (SDL_GamepadSensorEnabled(c, SDL_SENSOR_GYRO) != want) {
+        bool ok = SDL_SetGamepadSensorEnabled(c, SDL_SENSOR_GYRO, want);
+        if (SDL_GamepadHasSensor(c, SDL_SENSOR_ACCEL)) SDL_SetGamepadSensorEnabled(c, SDL_SENSOR_ACCEL, want);
+        if (said != sp_ids[0] || !want) {
+            said = want ? sp_ids[0] : 0;
+            fprintf(stderr, "[GYRO] \"%s\": gyro %s%s\n", SDL_GetGamepadName(c) ? SDL_GetGamepadName(c) : "?",
+                    want ? "on" : "off", ok ? "" : " failed");
+        }
+    }
+}
+
 static int sp_log_on(void)
 {
     static int v = -1;
@@ -131,6 +177,7 @@ static void sdlpad_rescan(int force)
         }
     }
     sdlpad_open_new();
+    sp_gyro_update();
 }
 
 /* Fill pState from the SDL pad in `slot`. Returns 0 when there is none. */

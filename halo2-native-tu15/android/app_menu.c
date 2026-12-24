@@ -67,7 +67,8 @@ typedef struct { const char *name; int value, lo, hi, step; } Setting;
  * touchscreen shows a gear that opens the menu (its own row in the Linux menu when there is a touchscreen); the
  * "how to open the settings" hint was shown once. */
 enum { S_RES, S_FPS, S_SHOWFPS, S_HIRES, S_FOV, S_CROSS, S_BLUR, S_CUT, S_BOT, S_SHARE, S_LANG, S_PUBLIC,
-       S_TOUCH, S_TOUCH_ALPHA, S_TOUCH_SIZE, S_TOUCH_LOOK, S_TOUCH_TAP, S_COUNT, S_ASKED = S_COUNT, S_RATELOW, S_RATEKNOWN, S_GEAR, S_HINT,
+       S_TOUCH, S_TOUCH_ALPHA, S_TOUCH_SIZE, S_TOUCH_LOOK, S_TOUCH_TAP,
+       S_GYRO, S_GSENS, S_GINVX, S_GINVY, S_COUNT, S_ASKED = S_COUNT, S_RATELOW, S_RATEKNOWN, S_GEAR, S_HINT,
        S_MOUSE, S_MSENS, S_MINV, S_DRAW, S_PROMPTS, S_SMOOTH, S_ANISO,
        S_SPEAKERS, S_REVERB, S_VMASTER, S_VMUSIC, S_VDIALOGUE, S_VEFFECTS, S_VAMBIENT, S_VIBRATION, S_CROUCH, S_ZOOM,
        S_FULL, S_KAI, S_CONSOLES, S_VSYNC, S_WIDE, S_AA, S_COOP, S_ALL };
@@ -113,6 +114,10 @@ static Setting s_set[S_ALL] = {
     { "touch_size", 100, 60, 160, 10 },
     { "touch_look", 100, 25, 300, 25 },
     { "touch_double_tap", 0, 0, 1, 1 },
+    { "gyro_aim", 0, 0, 2, 1 },         /* gyro aiming (src/h2_gyro.c, issue #56): 0 off, 1 always, 2 while zoomed */
+    { "gyro_sens", 100, 25, 500, 25 },
+    { "gyro_invert_x", 0, 0, 1, 1 },
+    { "gyro_invert_y", 0, 0, 1, 1 },
     { "share_asked", 0, 0, 1, 1 },
     { "auto_rate_low", 0, 0, 1, 1 },    /* Auto found this device cannot hold 60 fps */
     { "auto_rate_known", 0, 0, 1, 1 },  /* 0: settings from a build without Auto, where 0 was only the default */
@@ -146,6 +151,7 @@ static Setting s_set[S_ALL] = {
 #ifndef __ANDROID__
 int app_menu_value(const char *name);
 #endif
+#include "h2_gyro.h"
 static volatile int s_res_pending;              /* scale x100, 0 = none: made by app_menu_frame */
 static volatile int s_hires_pending;            /* 1 off, 2 on: made by app_menu_frame */
 static volatile int s_aniso_pending;            /* the anisotropic filter to set, 1 off .. 16 (app_menu_flip) */
@@ -308,6 +314,9 @@ static void apply(int id, int boot)
         }
         g_app_bot = v;
         if (!boot) fprintf(stderr, "[MENU] bot %s\n", v ? "on (drives this player)" : "off");
+        break;
+    case S_GYRO: case S_GSENS: case S_GINVX: case S_GINVY:
+        h2_gyro_apply(s_set[S_GYRO].value, s_set[S_GSENS].value, s_set[S_GINVX].value, s_set[S_GINVY].value);
         break;
     case S_PROMPTS: g_h2_button_prompts = v; break;     /* the next icon drawn is in the new style (h2_buttons.c) */
 #ifndef __ANDROID__
@@ -747,7 +756,7 @@ JNIEXPORT void JNICALL Java_org_halo2recomp_game_MainActivity_nativeShaderSkip(J
 /* "name=value,lo,hi,step;..." in menu order */
 JNIEXPORT jstring JNICALL Java_org_halo2recomp_game_MainActivity_nativeSettingsGet(JNIEnv *env, jclass c)
 {
-    char out[1024];
+    char out[1536];
     size_t n = 0;
     int i;
     (void)c;

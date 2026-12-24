@@ -122,7 +122,12 @@ ROWS = {
         ('mouse_invert', 'Invert mouse', ONOFF, 0, '', 0),
         ('crouch_toggle', 'Crouch', [(0, 'Hold'), (1, 'Toggle')], 0, '', 0),
         ('zoom_hold', 'Zoom', [(0, 'Toggle'), (1, 'Hold')], 0, '', 0),
-        ('vibration', 'Controller vibration', ONOFF, 1, '', 0)],
+        ('vibration', 'Controller vibration', ONOFF, 1, '', 0),
+        ('gyro_aim', 'Gyro aim', [(0, 'Off'), (1, 'Always'), (2, 'While zoomed')], 0, '', 0),
+        ('gyro_sens', 'Gyro sensitivity', [(v, '%d%%' % v) for v in (25, 50, 75, 100, 125, 150, 200, 250, 300, 400,
+                                                                     500)], 100, '', 0),
+        ('gyro_invert_x', 'Invert gyro left and right', ONOFF, 0, '', 0),
+        ('gyro_invert_y', 'Invert gyro up and down', ONOFF, 0, '', 0)],
 }
 
 # ---- src/keybinds.c ----

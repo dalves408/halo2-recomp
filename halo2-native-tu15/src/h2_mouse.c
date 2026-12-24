@@ -45,6 +45,7 @@
 #include "gen/recomp_types.h"
 #include "settings.h"
 #include "overlay.h"
+#include "h2_gyro.h"
 
 extern volatile LONG g_h2_input_kind;   /* overrides/xinput_device.c: the device player 1 used last */
 
@@ -249,7 +250,21 @@ void sub_0018A300_enter(void)
                     held & 2 ? "paused" : "running");
         }
     }
-    if (!s_active || g_eax != 0)
+    if (g_eax != 0)
+        return;
+    {   /* gyro aiming (h2_gyro.c), with or without the mouse; Xbox Live and Kai games get neither */
+        float right, up, k;
+        int zoomed;
+        k = zoom_scale();
+        zoomed = MEM32(LOOK_ENTRIES_PTR) >= 0x10000u && (int16_t)MEM16(MEM32(LOOK_ENTRIES_PTR) + 0x14u + LOOK_ZOOM_LEVEL) != -1;
+        if (h2_gyro_take(!s_live_rules && !halo2_overlay_active() && !game_time_paused() && !game_menu_open(),
+                         zoomed, &right, &up)) {
+            k *= 3.14159265f / 180.0f;
+            putf(esp + 4, getf(esp + 4) - right * k);
+            putf(esp + 8, getf(esp + 8) + up * k);
+        }
+    }
+    if (!s_active)
         return;
     now = GetTickCount();
     if (!mkb_take_mouse(&dx, &dy) || halo2_overlay_active() || game_time_paused() || game_menu_open()) {
@@ -287,6 +302,7 @@ void h2_mouse_apply(void)
     int on = s->mouse_aim != 0;
     if (!s_inited)               /* the downloader, or before h2_mouse_init: not ours */
         return;
+    h2_gyro_apply(s->gyro_aim, s->gyro_sens, s->gyro_invert_x, s->gyro_invert_y);
     mkb_set_aim(s->mouse_sens / 100.0, s->mouse_invert);
     if (InterlockedExchange(&s_on, on) != on)
         fprintf(stderr, "[H2-MOUSE] mouse aim %s (sensitivity %d%%%s)\n", on ? "on" : "off",

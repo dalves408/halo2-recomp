@@ -48,7 +48,8 @@ final class SettingsMenu extends Dialog {
     private static final String[][] ROWS = {
         { "resolution", "frame_rate", "show_fps", "hires_textures", "texture_pack" },
         { "fov", "center_crosshair", "motion_blur", "cutscene_fill", "language", "voice_pack", "bot" },
-        { "button_prompts", "touch_controls", "touch_layout", "touch_opacity", "touch_size", "touch_look", "touch_double_tap" },
+        { "button_prompts", "touch_controls", "touch_layout", "touch_opacity", "touch_size", "touch_look", "touch_double_tap",
+          "gyro_aim", "gyro_sens", "gyro_invert_x", "gyro_invert_y" },
         { "public_server", "server_address" },
     };
     private static int sPage;                   /* the page last open, while the game runs */
@@ -115,6 +116,10 @@ final class SettingsMenu extends Dialog {
         case "touch_size": return "Touch size";
         case "touch_look": return "Touch aim sensitivity";
         case "touch_double_tap": return "Double tap to fire";
+        case "gyro_aim": return "Gyro aim";
+        case "gyro_sens": return "Gyro sensitivity";
+        case "gyro_invert_x": return "Invert gyro left and right";
+        case "gyro_invert_y": return "Invert gyro up and down";
         default: return key;
         }
     }
@@ -140,6 +145,10 @@ final class SettingsMenu extends Dialog {
         case "touch_look": return "How far the view turns as you drag on the right side of the screen.";
         case "touch_double_tap": return "On: a double tap on the right side of the screen fires too; hold the second "
                 + "tap to keep firing. Off: only the Fire button fires.";
+        case "gyro_aim": return "Tilt the controller or the handheld to aim. It needs a gyro: PlayStation 4 and 5 controllers, Switch controllers and many handhelds have one, Xbox controllers do not. Off in Xbox Live and XLink Kai games.";
+        case "gyro_sens": return "How far the view turns for each movement of the controller or handheld.";
+        case "gyro_invert_x": return "Turning the controller or handheld to the left looks right.";
+        case "gyro_invert_y": return "Tilting the controller or handheld up looks down.";
         case "language": return "The game's text and this menu. The menu changes at once, the game's text the next "
                 + "time the game starts.";
         case "button_prompts": return "The buttons shown in the game's text. Match device follows the controller "
@@ -166,7 +175,8 @@ final class SettingsMenu extends Dialog {
                                      "PlayStation 5", "Joy-Con" };
             return r.value >= 0 && r.value < names.length ? tr(names[r.value]) : "?";
         }
-        case "touch_opacity": case "touch_size": case "touch_look": return r.value + "%";
+        case "touch_opacity": case "touch_size": case "touch_look": case "gyro_sens": return r.value + "%";
+        case "gyro_aim": return tr(r.value == 2 ? "While zoomed" : r.value == 1 ? "Always" : "Off");
         default: return r.value != 0 ? tr("On") : tr("Off");
         }
     }
@@ -216,6 +226,7 @@ final class SettingsMenu extends Dialog {
             /* the desktop's shader sharing (linux-game/shader_share.c): Android ships the converted desktop list
              * (android/shader_keys_android.bin) and sends nothing */
             if (part.startsWith("share_shaders=")) continue;
+            if (part.startsWith("gyro_") && !mAct.hasGyro()) continue;
             String[] v = part.substring(eq + 1).split(",");
             if (v.length < 4) continue;
             Row r = new Row();

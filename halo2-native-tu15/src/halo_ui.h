@@ -70,8 +70,10 @@ void ui_update_banner(HDC dc, const UiFonts *f, const RECT *r, const char *text,
                       RECT *button);
 
 /* The controls page. Rows 0..kb_action_count-1 are actions (columns 0..2 are
- * key slots); the next UI_MOUSE_ROWS are the mouse settings. */
-#define UI_MOUSE_ROWS 5
+ * key slots); the next UI_MOUSE_ROWS are the settings from SU_MOUSE_AIM on (settings_table.json's CONTROLS rows, in its
+ * order): the first UI_MOUSE_SECTION of them under Mouse, the others (vibration, gyro aiming) under Controller. */
+#define UI_MOUSE_SECTION 5
+#define UI_MOUSE_ROWS 10
 #define UI_HIT_PREV  (-1)            /* a setting's "<" */
 #define UI_HIT_NEXT  (-2)            /* a setting's ">" */
 #define UI_HIT_BUTTON (-3)           /* the button row (UiControls.button) */

@@ -85,6 +85,17 @@ JNIEXPORT void JNICALL Java_org_halo2recomp_game_TouchPad_nativeTouchLook(JNIEnv
     __sync_lock_release(&s_look_lock);
 }
 
+/* The device's own gyro and accelerometer, turned to the screen's axes by MainActivity (gyro aiming, src/h2_gyro.c):
+ * kind 0 gyro (rad/s, dt seconds since its last), 1 accelerometer (m/s2). */
+#include "h2_gyro.h"
+JNIEXPORT void JNICALL Java_org_halo2recomp_game_MainActivity_nativeGyro(JNIEnv *env, jclass c, jint kind, jfloat x,
+                                                                         jfloat y, jfloat z, jfloat dt)
+{
+    (void)env; (void)c;
+    if (kind == 0) h2_gyro_sample(x, y, z, dt);
+    else h2_gyro_accel(x, y, z);
+}
+
 /* 1 = a player is in control (the play layout: stick, look, fire...), 0 = menus, cutscenes (the menu layout) */
 JNIEXPORT jint JNICALL Java_org_halo2recomp_game_TouchPad_nativeTouchInPlay(JNIEnv *env, jclass c)
 {

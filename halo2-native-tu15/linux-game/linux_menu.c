@@ -123,6 +123,14 @@ static const Text TEXTS[] = {
     { "vibration", "Controller vibration",
       "Lets the controllers rumble. Off keeps every controller still, also one left plugged in while you play with "
       "the mouse." },
+    { "gyro_aim", "Gyro aim",
+      "Tilt the controller or the handheld to aim. It needs a gyro: PlayStation 4 and 5 controllers, Switch controllers and many handhelds have one, Xbox controllers do not. Off in Xbox Live and XLink Kai games." },
+    { "gyro_sens", "Gyro sensitivity",
+      "How far the view turns for each movement of the controller or handheld." },
+    { "gyro_invert_x", "Invert gyro left and right",
+      "Turning the controller or handheld to the left looks right." },
+    { "gyro_invert_y", "Invert gyro up and down",
+      "Tilting the controller or handheld up looks down." },
     { "public_server", "Public server",
       "Lists USA West Slayer, the public online server, in System Link's Available Games." },
     /* AUDIO (the PC's AUDIO tab, settings_table.json: the same words, so the same translations) */
@@ -139,12 +147,13 @@ static const Text TEXTS[] = {
       "The game's text and this menu. The menu changes at once, the game's text the next time the game starts." },
 };
 /* each tab's settings, in order (names: settings.txt's); "*fullscreen" and "*gear" are the window and touch rows */
-static const char *const TAB_ROWS[TAB_COUNT][8] = {
+static const char *const TAB_ROWS[TAB_COUNT][12] = {
     { "resolution", "*fullscreen", "vsync", "widescreen", "frame_rate", "show_fps", "cutscene_fill" },
     { "hires_textures", "aa", "anisotropy", "smooth_motion", "motion_blur", "draw_distance" },
     { "fov", "center_crosshair", "button_prompts", "language", "public_server", "*gear" },
     { "speakers", "reverb", "vol_master", "vol_music", "vol_dialogue", "vol_effects", "vol_ambient" },
-    { "vibration", "mouse_aim", "mouse_sens", "mouse_invert", "crouch_toggle", "zoom_hold" },
+    { "vibration", "mouse_aim", "mouse_sens", "mouse_invert", "crouch_toggle", "zoom_hold",
+      "gyro_aim", "gyro_sens", "gyro_invert_x", "gyro_invert_y" },
 };
 static const int PROMPT_ORDER[] = { 0, 1, 2, 5, 3, 6, 4 };
 static const char *const PROMPT_NAMES[] = { "Match device", "Xbox", "PlayStation 4", "Switch Pro", "Keyboard",
@@ -321,7 +330,7 @@ static void rows_build(void)
         SDL_free(t);
         if (n > 0) s_has_touch = 1;
     }
-    for (i = 0; i < 8 && TAB_ROWS[s_tab][i]; i++) {
+    for (i = 0; i < 12 && TAB_ROWS[s_tab][i]; i++) {
         const char *name = TAB_ROWS[s_tab][i];
         if (!strcmp(name, "*fullscreen")) {
             if (app_linux_fullscreen(-1) >= 0) s_rows[s_nrows++].kind = R_FULLSCREEN;
@@ -434,7 +443,7 @@ static void value_text(int r, char *out, size_t n)
     } else if (!strcmp(name, "frame_rate")) snprintf(out, n, "%d fps", v ? 60 : 30);
     else if (!strcmp(name, "fov")) snprintf(out, n, "%d\xC2\xB0", v);
     else if (!strcmp(name, "anisotropy")) { if (v < 2) snprintf(out, n, "%s", T("Off")); else snprintf(out, n, "%dx", v); }
-    else if (!strcmp(name, "draw_distance") || !strcmp(name, "mouse_sens") || !strncmp(name, "vol_", 4))
+    else if (!strcmp(name, "draw_distance") || !strcmp(name, "mouse_sens") || !strcmp(name, "gyro_sens") || !strncmp(name, "vol_", 4))
         snprintf(out, n, "%d%%", v);
     else if (!strcmp(name, "speakers")) snprintf(out, n, "%s", T(v == 2 ? "5.1 surround" : v ? "Headphones (3D)" : "Stereo"));
     else if (!strcmp(name, "aa")) snprintf(out, n, "%s", v ? "SMAA" : T("Off"));
@@ -442,6 +451,7 @@ static void value_text(int r, char *out, size_t n)
         static const char *const W[] = { "Off (4:3)", "Auto (monitor)", "16:9", "16:10", "21:9" };
         snprintf(out, n, "%s", v >= 0 && v <= 4 ? T(W[v]) : "?");
     }
+    else if (!strcmp(name, "gyro_aim")) snprintf(out, n, "%s", T(v == 2 ? "While zoomed" : v ? "Always" : "Off"));
     else if (!strcmp(name, "crouch_toggle")) snprintf(out, n, "%s", T(v ? "Toggle" : "Hold"));
     else if (!strcmp(name, "zoom_hold")) snprintf(out, n, "%s", T(v ? "Hold" : "Toggle"));
     else if (!strcmp(name, "button_prompts")) snprintf(out, n, "%s", v >= 0 && v <= 6 ? T(PROMPT_NAMES[v]) : "?");
@@ -1333,7 +1343,7 @@ static void change(int dir)
         }
         if (!strcmp(name, "anisotropy")) v = ord_step(ANISO_ORDER, 5, v, dir);
         else if (!strcmp(name, "button_prompts")) v = ord_step(PROMPT_ORDER, 7, v, dir);
-        else if (!strcmp(name, "mouse_sens")) v = ord_step(SENS_ORDER, (int)(sizeof SENS_ORDER / sizeof SENS_ORDER[0]), v, dir);
+        else if (!strcmp(name, "mouse_sens") || !strcmp(name, "gyro_sens")) v = ord_step(SENS_ORDER, (int)(sizeof SENS_ORDER / sizeof SENS_ORDER[0]), v, dir);
         else {
             v += dir * step;
             if (hi - lo == 1) v = v > hi ? lo : (v < lo ? hi : v);     /* a switch wraps */

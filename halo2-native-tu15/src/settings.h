@@ -17,6 +17,9 @@ typedef struct Halo2Settings {
     int mouse_invert;     /* 0/1: mouse up looks down */
     int crouch_toggle;    /* 0/1: the keyboard's crouch keys hold (0) or toggle (1) crouching (h2_keys.c) */
     int zoom_hold;        /* 0/1: the keyboard's zoom keys step in as Halo 2 does (0) or zoom only while held (1) */
+    int gyro_aim;         /* gyro aiming (h2_gyro.c, issue #56): 0 off (default), 1 always, 2 while zoomed; off in Xbox Live */
+    int gyro_sens;        /* percent, 10..500 */
+    int gyro_invert_x, gyro_invert_y;   /* 0/1 */
     int vibration;        /* 0/1: controller rumble (input/vibration; xinput_device.c xbox_input_rumble_off) */
     int frame_rate;       /* 0 Auto (60, or 30 when the PC can't hold 60), 1 60 fps, 2 30 fps; live */
     int smooth_motion;    /* 0/1: smooth motion, the in-between frames for the game's 30 Hz updates (h2_interp.c); default on; live */

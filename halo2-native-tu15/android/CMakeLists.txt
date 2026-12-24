@@ -197,6 +197,7 @@ static const unsigned long long TP_BYTES[TP_PARTS] = { ${_tp_bytes}};
 ")
     set(LZMA_DIR ${H2_ROOT}/third_party/lzma)
     add_library(main SHARED ${H2_SERVER_SOURCES} ${CMAKE_CURRENT_SOURCE_DIR}/app_android.c ${CMAKE_CURRENT_SOURCE_DIR}/app_menu.c ${CMAKE_CURRENT_SOURCE_DIR}/app_touch.c
+        ${H2_ROOT}/src/h2_gyro.c   # gyro aiming (issue #56)
         ${H2_COREMATH_OBJECTS}
         ${CMAKE_CURRENT_SOURCE_DIR}/app_texpack.c
         ${H2_ROOT}/src/h2_buttons.c ${H2_ROOT}/src/h2_button_layout.c   # button prompts (issue #53)

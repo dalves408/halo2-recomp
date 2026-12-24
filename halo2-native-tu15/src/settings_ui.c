@@ -111,6 +111,10 @@ static int *field(struct Halo2Settings *s, int id)
     case SU_CROUCH_TOGGLE: return &s->crouch_toggle;
     case SU_ZOOM_HOLD: return &s->zoom_hold;
     case SU_VIBRATION: return &s->vibration;
+    case SU_GYRO_AIM: return &s->gyro_aim;
+    case SU_GYRO_SENS: return &s->gyro_sens;
+    case SU_GYRO_INVERT_X: return &s->gyro_invert_x;
+    case SU_GYRO_INVERT_Y: return &s->gyro_invert_y;
     case SU_SPEAKERS: return &s->speakers;
     case SU_REVERB: return &s->reverb;
     case SU_VOL_MASTER: return &s->vol_master;
