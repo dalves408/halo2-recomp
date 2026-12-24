@@ -390,6 +390,28 @@ int xbox_path_tree(const char *xbox_path)
  */
 static int s_ephemeral_cache_maps = 0;
 
+/* A folder whose files stand in for the game dir's maps\ files of the same
+ * name (a language's voices: the maps of another region's disc). A file it
+ * does not have comes from the game dir as before. NULL or "" turns it off. */
+static char s_maps_overlay[1024];
+
+void xbox_path_set_maps_overlay(const char *dir)
+{
+    snprintf(s_maps_overlay, sizeof s_maps_overlay, "%s", dir ? dir : "");
+}
+
+/* "maps\\name.map" under the game dir: its name, else NULL. */
+static const char *maps_overlay_name(const char *remainder, int in_game_dir)
+{
+    if (!s_maps_overlay[0] || !in_game_dir || !remainder ||
+        tolower((unsigned char)remainder[0]) != 'm' || tolower((unsigned char)remainder[1]) != 'a' ||
+        tolower((unsigned char)remainder[2]) != 'p' || tolower((unsigned char)remainder[3]) != 's' ||
+        (remainder[4] != '\\' && remainder[4] != '/'))
+        return NULL;
+    remainder += 5;
+    return *remainder && !strpbrk(remainder, "\\/") && !strstr(remainder, "..") ? remainder : NULL;
+}
+
 void xbox_path_set_ephemeral_cache_maps(int enable)
 {
     s_ephemeral_cache_maps = enable ? 1 : 0;
@@ -995,6 +1017,17 @@ translate:
         }
 
         xbox_redirect_ephemeral_cache_map(host_path_buf, buf_size, remainder);
+        {
+            const char *on = maps_overlay_name(remainder, base_dir == s_game_dir && !sub_dir);
+            WCHAR od[MAX_PATH], ow[MAX_PATH], of[MAX_PATH];
+            if (on && MultiByteToWideChar(CP_UTF8, 0, s_maps_overlay, -1, od, MAX_PATH) &&
+                MultiByteToWideChar(CP_ACP, 0, on, -1, ow, MAX_PATH) &&
+                _snwprintf_s(of, MAX_PATH, _TRUNCATE, L"%s\\%s", od, ow) > 0 &&
+                GetFileAttributesW(of) != INVALID_FILE_ATTRIBUTES) {
+                wcscpy_s(host_path_buf, buf_size, of);
+                fprintf(stderr, "  [PATH] %s: from the voice pack\n", on);
+            }
+        }
         XBOX_TRACE(XBOX_LOG_PATH, "%s -> %S", xbox_path, host_path_buf);
         xbox_remember_host_path(host_path_buf);
         return TRUE;
@@ -1479,6 +1512,18 @@ translate:
         fold_case(host_path_buf, strlen(base_dir));
 
         xbox_redirect_ephemeral_cache_map(host_path_buf, buf_size, remainder);
+        {
+            const char *on = maps_overlay_name(remainder, base_dir == s_game_dir && !sub_dir);
+            char of[MAX_PATH];
+            struct stat ost;
+            if (on && snprintf(of, sizeof of, "%s/%s", s_maps_overlay, on) < (int)sizeof of) {
+                fold_case(of, strlen(s_maps_overlay));
+                if (stat(of, &ost) == 0) {
+                    snprintf(host_path_buf, buf_size, "%s", of);
+                    fprintf(stderr, "  [PATH] %s: from the voice pack\n", on);
+                }
+            }
+        }
         XBOX_TRACE(XBOX_LOG_PATH, "%s -> %s", xbox_path, host_path_buf);
         /* As the Win32 backend does: the bridge reads back the host path
          * the call it just made translated (the missing-file report, the

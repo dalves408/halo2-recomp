@@ -86,6 +86,7 @@ set(GAME_SOURCES
     src/keybinds.c
     src/halo_ui.c
     src/h2_lang.c
+    src/h2_voices.c
     src/update_check.c
     src/h2_release.c
     src/h2_saves.c
@@ -293,11 +294,12 @@ if(MSVC AND HALO2_PERF_LTO)
 endif()
 
 # Halo 2 Native 1.5 settings editor (Video tab). Same ini as the F1 overlay.
-add_executable(halo2_config WIN32 native/config/config.c native/config/extras.c native/config/media.c
-    src/keybinds.c src/halo_ui.c src/h2_lang.c src/settings_ui.c src/update_check.c installer/texture_job.c
+add_executable(halo2_config WIN32 native/config/config.c native/config/extras.c native/config/media.c native/config/voices.c
+    src/keybinds.c src/halo_ui.c src/h2_lang.c src/h2_voices.c src/settings_ui.c src/update_check.c installer/texture_job.c
     native/config/identity.c res/config.rc)
 target_include_directories(halo2_config PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/installer ${CMAKE_CURRENT_BINARY_DIR}/generated)
 set_target_properties(halo2_config PROPERTIES OUTPUT_NAME "Config")
+target_compile_definitions(halo2_config PRIVATE H2_VOICES_NO_GAME=1)
 target_link_libraries(halo2_config PRIVATE user32 gdi32 comctl32 shell32 winhttp version advapi32 bcrypt
     comdlg32 winmm mfplat mfreadwrite mfuuid ole32)
 add_custom_command(TARGET halo2_config POST_BUILD
@@ -332,6 +334,12 @@ target_link_libraries(halo2_import PRIVATE bcrypt shell32)
 add_executable(halo2_mappack installer/halo2_mappack.c res/tools.rc)
 target_compile_definitions(halo2_mappack PRIVATE UNICODE _UNICODE)
 target_link_libraries(halo2_mappack PRIVATE bcrypt shell32)
+
+# halo2_voices.exe: a voice pack (Voices\\<Language>) from the player's Halo 2 disc of another region
+# (installer/voices_manifest.h, scripts/gen_voices_manifest.py). config.exe's GAMEPLAY tab runs it.
+add_executable(halo2_voices installer/halo2_voices.c res/tools.rc)
+target_compile_definitions(halo2_voices PRIVATE UNICODE _UNICODE)
+target_link_libraries(halo2_voices PRIVATE bcrypt shell32)
 
 # halo2_vista.exe: Uplift and District, the two Halo 2 Vista multiplayer maps, built as Xbox maps from the player's own
 # Vista disc and their installed game files (installer/halo2_vista.cpp, the C++ port of h2v-maps/tool; tag layouts in
@@ -450,6 +458,7 @@ if(MSVC AND H2_RELEASE)
     endforeach()
     target_link_options(halo2_import PRIVATE /PDBALTPATH:halo2_import.pdb)
     target_link_options(halo2_mappack PRIVATE /PDBALTPATH:halo2_mappack.pdb)
+    target_link_options(halo2_voices PRIVATE /PDBALTPATH:halo2_voices.pdb)
     target_link_options(halo2_vista PRIVATE /PDBALTPATH:halo2_vista.pdb)
     target_link_options(halo2_texture_download PRIVATE /PDBALTPATH:halo2_texture_download.pdb)
 endif()

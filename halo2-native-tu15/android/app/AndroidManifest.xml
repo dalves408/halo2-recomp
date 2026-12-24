@@ -54,6 +54,14 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Voice packs (SettingsMenu): a disc image picked and its voices copied, in a process of its own: the importer
+             reads its output through this process's stdout, and the game keeps its memory -->
+        <activity android:name="VoicesActivity"
+            android:exported="false"
+            android:process=":voices"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" />
         <!-- The language restart (MainActivity.askRestart): its own process, so it outlives the game's -->
         <activity android:name="RestartActivity"
             android:exported="false"

@@ -30,6 +30,9 @@ extern const char *const su_tab_name[SU_TAB_COUNT];
 int su_tab_rows(int tab, int *ids, int max);
 /* A choice's text (English, for T()) and the next index going dir (-1 / +1). */
 const char *su_text(int id, int ix);
+/* The help box's text for a row at this choice: the Language row says whether that language has a voice pack
+ * (h2_voices.h; root: the install folder, NULL the working folder). */
+const char *su_help(int id, int ix, const char *root);
 int su_step(int id, int ix, int dir);
 /* The index for a value settings.ini holds: the exact one, or the nearest below. */
 int su_index_of(int id, int value);

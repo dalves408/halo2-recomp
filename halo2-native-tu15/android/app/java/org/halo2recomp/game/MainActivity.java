@@ -39,6 +39,7 @@ public class MainActivity extends SDLActivity {
     static native String nativeSettingsGet();
     static native void nativeSettingSet(String name, int value);
     static native int nativeSettingValue(String name);
+    static native int nativeVoicePacks();
     static native int nativeFrameCount();
     static native int nativeShaderBuild();
     static native void nativeShaderSkip();
@@ -322,6 +323,41 @@ public class MainActivity extends SDLActivity {
                 w.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
             }
         });
+    }
+
+    /* Voice packs (SettingsMenu): the player's disc of another region, copied by VoicesActivity in a process of its own.
+     * It has no libmain, so its texts go along in the menu's language. */
+    private static final int REQ_VOICES = 71;
+    private static final String[] VOICE_TEXT = { "Voice packs",
+        "Pick the disc image (.iso or .xiso) of your own Halo 2 disc with the voices you want. The campaign's voices are "
+        + "copied from it and checked: about 3.5 GB, a few minutes.",
+        "Choose the disc image", "Cancel", "Copying the voices...",
+        "This disc is not known yet. Which language does it speak?",
+        "This is the English disc: its voices are already in the game.",
+        "This is not a Halo 2 disc, or the image is incomplete.",
+        "Not enough free space for the voices (about 3.5 GB).", "The disc could not be read.",
+        "This device has no file picker." };
+
+    void openVoices() {
+        android.content.Intent i = new android.content.Intent(this, VoicesActivity.class);
+        String[] t = new String[VOICE_TEXT.length];
+        for (int k = 0; k < t.length; k++) t[k] = tr(VOICE_TEXT[k]);
+        i.putExtra("text", t);
+        i.putExtra("install", nativeInstallDir());
+        startActivityForResult(i, REQ_VOICES);
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, android.content.Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != REQ_VOICES || res != RESULT_OK || data == null) return;
+        int lang = data.getIntExtra("lang", 0);
+        if (lang <= 0) return;
+        if (sLangStart < 0) sLangStart = nativeSettingValue("language");
+        nativeSettingSet("language", lang);
+        if (lang == sLangStart) sLangStart = 0;     /* the language it runs in: its new voices still need a restart */
+        sLangAsked = -1;
+        askRestart();
     }
 
     /* The menu closed with a new language: "RESTART GAME" (the PC's F1 menu asks the same, overlay.c open_restart).

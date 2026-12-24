@@ -28,6 +28,7 @@ PROGRAMS = {
     'halo2_recomp.exe': 'halo2_recomp.exe',
     'halo2_downloader.exe': 'halo2_downloader.exe',
     'halo2_import.exe': 'halo2_import.exe',
+    'halo2_voices.exe': 'halo2_voices.exe',     # voice packs from another region's disc (config.exe GAMEPLAY)
     'halo2_mappack.exe': 'halo2_mappack.exe',   # the Map Pack disc's maps and videos (config.exe EXTRAS)
     'halo2_texture_download.exe': 'halo2_texture_download.exe',   # the hi-res texture pack (config.exe, F1 menu)
     'halo2_vista.exe': 'halo2_vista.exe',   # the Vista disc's Uplift and District (config.exe EXTRAS)

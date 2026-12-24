@@ -1218,6 +1218,16 @@ def system_dark():
     return 'dark' in _ask(['gsettings', 'get', 'org.gnome.desktop.interface', 'gtk-theme']).lower()
 
 
+VOICE_NAMES = ('English', 'Japanese', 'German', 'French', 'Spanish', 'Italian', 'Korean', 'Chinese')    # src/h2_voices.c
+VOICE_FILES = [f[0][5:] for f in GAME_FILES if re.match(r'maps/(0\d[ab]_\w+|single_player_shared)\.map$', f[0])]
+
+
+def voice_packs(dest):
+    """The languages (h2_lang.h's index) with a complete voice pack in <dest>/Voices."""
+    return [i for i, n in enumerate(VOICE_NAMES)
+            if i and all((Path(dest) / 'Voices' / n / f).is_file() for f in VOICE_FILES)]
+
+
 def pick(root, title, folder, start, filedialog):
     """A file or folder picker: the desktop's own (zenity, kdialog) when there is one, else Tk's."""
     start = str(start or Path.home())

@@ -107,6 +107,7 @@ set(H2_SERVER_SOURCES
     ${H2_ROOT}/src/h2_content.c
     ${H2_ROOT}/src/h2_release.c
     ${H2_ROOT}/src/h2_lang.c
+    ${H2_ROOT}/src/h2_voices.c
     ${H2_SERVER}/compat/win_shim.c
     ${H2_SERVER}/server_stubs.c
     ${H2_ROOT}/src/gpu/vsh_hlsl.c
@@ -216,7 +217,8 @@ static const unsigned long long TP_BYTES[TP_PARTS] = { ${_tp_bytes}};
     # libh2setup.so: the first-run setup (SetupActivity.java, app_setup.c) runs the PC importers in-process: the game
     # files from the player's disc image, the Map Pack's maps from its disc (installer/, on installer/posix)
     add_library(h2setup SHARED ${CMAKE_CURRENT_SOURCE_DIR}/app_setup.c ${H2_ROOT}/installer/halo2_import.c
-        ${H2_ROOT}/installer/halo2_mappack.c ${H2_ROOT}/installer/posix/posix.c)
+        ${H2_ROOT}/installer/halo2_mappack.c ${H2_ROOT}/installer/halo2_voices.c ${H2_ROOT}/installer/posix/posix.c)
+    set_source_files_properties(${H2_ROOT}/installer/halo2_voices.c PROPERTIES COMPILE_DEFINITIONS "wmain=h2_voices_wmain")
     set_source_files_properties(${H2_ROOT}/installer/halo2_import.c PROPERTIES COMPILE_DEFINITIONS "wmain=h2_import_wmain")
     set_source_files_properties(${H2_ROOT}/installer/halo2_mappack.c PROPERTIES COMPILE_DEFINITIONS "wmain=h2_mappack_wmain")
     target_include_directories(h2setup BEFORE PRIVATE ${H2_ROOT}/installer/posix ${H2_ROOT}/installer ${H2_OPENSSL}/include)

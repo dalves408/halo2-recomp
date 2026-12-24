@@ -35,8 +35,8 @@ mkdir -p $B
     -DH2_SHADERC_SRC=$S -DH2_SHADERC_GEN=$S/obj/local/arm64-v8a/include \
     "-DH2_GLSLANG_LIBS=-Wl,--start-group;$G/libglslang.a;$G/libHLSL.a;$G/libOGLCompiler.a;$G/libOSDependent.a;$G/libSPIRV.a;$G/libSPIRV-Tools-opt.a;$G/libSPIRV-Tools.a;$G/libshaderc_util.a;-Wl,--end-group" \
     > /root/jgame-config.log 2>&1 || { tail -30 /root/jgame-config.log; exit 1; }
-ninja -C $B -k 0 halo2 halo2_import halo2_mappack halo2_vista halo2_texunpack halo2_videos h2_console_link > /root/jgame-build.log 2>&1 || true
+ninja -C $B -k 0 halo2 halo2_import halo2_mappack halo2_voices halo2_vista halo2_texunpack halo2_videos h2_console_link > /root/jgame-build.log 2>&1 || true
 grep -E "error:|undefined reference|FAILED" /root/jgame-build.log | head -30
-ls -la $B/halo2 $B/halo2_import $B/halo2_mappack $B/halo2_vista $B/halo2_texunpack $B/halo2_videos
+ls -la $B/halo2 $B/halo2_import $B/halo2_mappack $B/halo2_voices $B/halo2_vista $B/halo2_texunpack $B/halo2_videos
 objdump -T $B/halo2 | grep -oE "GLIBC_[0-9.]+" | sort -Vu | tail -1
 '

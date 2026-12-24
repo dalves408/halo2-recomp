@@ -1,5 +1,6 @@
 #include "h2_layout.h"
 #include "settings.h"
+#include "h2_voices.h"
 #include "h2_lang.h"
 #include "version.h"
 
@@ -510,6 +511,7 @@ void halo2_settings_boot(void)
         h2_tr_set(s_cur.language);
         fprintf(stderr, "[SETTINGS] language %s (console language %s)\n", h2_lang_code[s_cur.language],
                 getenv("RECOMP_XC_LANGUAGE"));
+        h2_voices_boot(s_cur.language);         /* Voices\\<language>: the campaign's voices */
     }
     h2_interp_set_enabled(s_cur.smooth_motion);   /* RECOMP_HALO2_INTERP=0/1 overrides it (test builds) */
     view_settings(&s_cur);

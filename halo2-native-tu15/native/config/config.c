@@ -18,6 +18,7 @@
 #include "update_check.h"
 #include "version.h"
 #include "extras.h"
+#include "voices.h"
 #include "identity.h"      /* the XBOX LIVE tab (it was Insignia Setup.exe) */
 #include "texture_job.h"   /* installer/texture_job.c: the hi-res texture pack's download */
 
@@ -357,6 +358,13 @@ static const char *version_note(void)
     return t;
 }
 
+static const char *voices_root(void)
+{
+    static char root[MAX_PATH];
+    if (!root[0]) install_root(root, sizeof root);
+    return root;
+}
+
 static void draw(HDC dc, int w, int h)
 {
     UiFonts f;
@@ -434,9 +442,20 @@ static void draw(HDC dc, int w, int h)
                          st == TJ_RUNNING ? "STOP" : "DOWNLOAD AND INSTALL", st != TJ_RUNNING, s_hover_dl, &s_dl_r,
                          tj_permille(), st == TJ_IDLE ? NULL : line, st == TJ_FAILED);
         }
+        if (s_page == PAGE_GAMEPLAY) {
+            RECT jp;                       /* the campaign's voices from another region's disc, by the Language row */
+            char line[240];
+            vj_text(line, sizeof line);
+            SetRect(&jp, px(48), px(160) + s_nids * px(50) + px(14), px(584), help.top - px(14));
+            ui_job_panel(dc, &f, &jp, "Voice packs",
+                         "The campaign's voices in another language, from your own Halo 2 disc of that region (about "
+                         "3.5 GB each). The Language setting above then uses them.",
+                         vj_running() ? "STOP" : "ADD FROM DISC...", !vj_running(), s_hover_dl, &s_dl_r,
+                         vj_permille(), line[0] ? line : NULL, vj_failed());
+        }
         if (show >= 0 && show < s_nids) {
             int id = s_ids[show];
-            ui_help_box(dc, &f, &help, su_rows[id].label, su_rows[id].help, row_off(id), su_rows[id].next_start);
+            ui_help_box(dc, &f, &help, su_rows[id].label, su_help(id, s_v[id], voices_root()), row_off(id), su_rows[id].next_start);
         } else
             ui_help_box(dc, &f, &help, PAGE_TITLE[s_page], PAGE_ABOUT[s_page], NULL, 0);
         SetRect(&art, px(612), px(156), w - px(48), h - px(84));
@@ -844,6 +863,12 @@ static void tex_job_toggle(HWND h)
 /* A copy from the Map Pack disc, a re-encode or the texture download still running: stop it first? */
 static int ok_to_close(HWND h)
 {
+    if (vj_running()) {
+        if (MessageBoxA(h, "A voice pack is still being copied. Stop it and close?", "Halo 2 Recomp",
+                        MB_YESNO | MB_ICONQUESTION) != IDYES)
+            return 0;
+        vj_cancel();
+    }
     if (tj_state() == TJ_RUNNING
         && MessageBoxA(h, "The hi-res texture pack is still downloading or installing. Close anyway?\n\n"
                           "The download so far is kept; the next run resumes it.", "Halo 2 Recomp",
@@ -867,6 +892,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         install_root(root, sizeof root);
         upd_start(root);                  /* quiet; at most once every 2 hours */
         extras_init(h, root);
+        vj_init(h, root);
         id_init(h, root, ID_KEY_EDIT);    /* the XBOX LIVE tab: what Insignia Setup saved */
         if (!h2_dev_layout()) {           /* Insignia Setup.exe is this tab from 1.1.8: an update by the updater
                                            * (the ZIP) leaves the old one behind, Setup deletes it */
@@ -967,6 +993,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         p.x = x; p.y = y;
         if (m == WM_LBUTTONDOWN && PtInRect(&s_dl_r, p)) {
             if (s_page == PAGE_NETWORK) { fw_allow(h); refresh(h); }
+            else if (s_page == PAGE_GAMEPLAY) { vj_click(h); refresh(h); }
             else tex_job_toggle(h);
             return 0;
         }
@@ -1094,6 +1121,16 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         s_status[0] = 0;
         refresh(h);
         return 0;
+    case WM_APP_VOICES: {            /* a voice pack is copied: the Language row goes to it */
+        int lang = vj_moved(h);
+        if (lang > 0) {
+            s_v[SU_LANGUAGE] = lang;
+            h2_tr_set(lang);
+            snprintf(s_status, sizeof s_status, "%s", T("The voice pack is installed. SAVE to play in this language."));
+        }
+        refresh(h);
+        return 0;
+    }
     case WM_CLOSE:
         if (ok_to_close(h)) DestroyWindow(h);
         return 0;

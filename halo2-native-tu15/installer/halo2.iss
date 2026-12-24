@@ -69,6 +69,7 @@ Source: "{#BuildDir}\Config.exe"; DestDir: "{app}"; DestName: "config.exe"; Flag
 Source: "{#BuildDir}\Halo2 Updater.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; the Multiplayer Map Pack disc's maps and videos: run by Setup and by config.exe's EXTRAS page
 Source: "{#BuildDir}\halo2_mappack.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BuildDir}\halo2_voices.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; Uplift and District built from the player's Halo 2 for Windows Vista disc: run by Setup and by config.exe's EXTRAS page
 Source: "{#BuildDir}\halo2_vista.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; the hi-res texture pack's helper: config.exe and the F1 menu run it to download and install the pack

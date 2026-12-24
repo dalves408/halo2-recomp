@@ -1579,7 +1579,7 @@ static void draw_settings(HDC hdc, int w, int h)
                            ? "The hi-res texture pack is downloading and installing while you play. Enter, A or a click "
                              "stops it; the download so far is kept for next time."
                            : hires_offer_text())
-                        : su_rows[sel_id].help, why, su_rows[sel_id].next_start);
+                        : su_help(sel_id, su_get(&s_edit, sel_id), NULL), why, su_rows[sel_id].next_start);
         else
             ui_help_box(hdc, &f, &help, PAGE_TITLE[s_page], PAGE_ABOUT[s_page], NULL, 0);
         SetRect(&art, x + ui_px(&f, 612), y + ui_px(&f, 156), x + bw - ui_px(&f, 48), y + bh - ui_px(&f, 84));

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 #include "h2_lang.h"
+#include "h2_voices.h"
 #include "settings.h"
 #include "settings_ui.h"
 #define SU_TABLE_DEFINE
@@ -23,6 +24,17 @@ const char *su_text(int id, int ix)
     if (ix < 0) ix = 0;
     if (ix >= r->n) ix = r->n - 1;
     return r->txt ? r->txt[ix] : h2_lang_name[ix];
+}
+
+const char *su_help(int id, int ix, const char *root)
+{
+    static int have, last = -1;
+    static DWORD at;
+    DWORD now = GetTickCount();
+    if (id != SU_LANGUAGE || ix <= 0) return su_rows[id].help;
+    if (ix != last || now - at > 2000) { last = ix; at = now; have = h2_voices_installed(root, ix, NULL, 0); }
+    return have ? "The game's text, the campaign's voices and these menus: you have this language's voice pack. The menus change at once, the game at its next start."
+                : "The game's text and these menus. The campaign's voices stay as on your disc: a voice pack for this language can be added in Config.exe (GAMEPLAY).";
 }
 
 int su_step(int id, int ix, int dir)

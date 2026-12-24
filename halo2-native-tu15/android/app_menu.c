@@ -277,6 +277,10 @@ static void apply(int id, int boot)
             snprintf(n, sizeof n, "%d", v + 1);
             if (!getenv("RECOMP_XC_LANGUAGE")) setenv("RECOMP_XC_LANGUAGE", n, 1);
             fprintf(stderr, "[MENU] language %d (console language %s)\n", v, getenv("RECOMP_XC_LANGUAGE"));
+            {
+                extern int h2_voices_boot(int lang);
+                h2_voices_boot(v);              /* Voices/<language>: the campaign's voices (src/h2_voices.h) */
+            }
         } else {
             fprintf(stderr, "[MENU] language %d: the menu now, the game's text from the next start\n", v);
         }
@@ -802,6 +806,15 @@ JNIEXPORT void JNICALL Java_org_halo2recomp_game_MainActivity_nativeQuitGame(JNI
 }
 
 /* one setting's value (ShaderShare.java), -1 for a name not kept */
+/* which languages have a voice pack (h2_voices.h): bit <language index> */
+JNIEXPORT jint JNICALL Java_org_halo2recomp_game_MainActivity_nativeVoicePacks(JNIEnv *env, jclass cls)
+{
+    extern int h2_voices_installed(const char *root, int lang, char *out, size_t n);
+    int i, bits = 0;
+    (void)env; (void)cls;
+    for (i = 1; i < 8; i++) if (h2_voices_installed(getenv("H2_DIR"), i, NULL, 0)) bits |= 1 << i;
+    return bits;
+}
 JNIEXPORT jint JNICALL Java_org_halo2recomp_game_MainActivity_nativeSettingValue(JNIEnv *env, jclass c, jstring name)
 {
     const char *k = (*env)->GetStringUTFChars(env, name, NULL);

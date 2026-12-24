@@ -11,6 +11,7 @@
 #include <locale.h>
 #include <stdarg.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
 #include <openssl/evp.h>
@@ -141,6 +142,18 @@ BOOL GetFileAttributesExW(LPCWSTR path, GET_FILEEX_INFO_LEVELS lvl, void *out)
     return TRUE;
 }
 BOOL DeleteFileW(LPCWSTR path) { char p[PATH_MAX]; os_path(path, p, sizeof p); return unlink(p) == 0; }
+BOOL RemoveDirectoryW(LPCWSTR path) { char p[PATH_MAX]; os_path(path, p, sizeof p); return rmdir(p) == 0; }
+BOOL GetDiskFreeSpaceExW(LPCWSTR dir, ULARGE_INTEGER *avail, ULARGE_INTEGER *total, ULARGE_INTEGER *free_all)
+{
+    char p[PATH_MAX];
+    struct statvfs v;
+    os_path(dir, p, sizeof p);
+    if (statvfs(p, &v)) return FALSE;
+    if (avail) avail->QuadPart = (unsigned long long)v.f_bavail * v.f_frsize;
+    if (total) total->QuadPart = (unsigned long long)v.f_blocks * v.f_frsize;
+    if (free_all) free_all->QuadPart = (unsigned long long)v.f_bfree * v.f_frsize;
+    return TRUE;
+}
 BOOL MoveFileExW(LPCWSTR from, LPCWSTR to, DWORD flags)
 {
     char a[PATH_MAX], b[PATH_MAX];

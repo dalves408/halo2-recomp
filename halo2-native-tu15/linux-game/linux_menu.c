@@ -39,6 +39,7 @@
 #include <dirent.h>
 #include <stddef.h>
 #include <sys/stat.h>
+#include "../src/h2_voices.h"
 
 /* android/app_menu.c */
 int app_menu_setting_count(void);
@@ -133,8 +134,7 @@ static const Text TEXTS[] = {
     { "vol_effects", "Effects", "Weapons, explosions, vehicles, footsteps and the menus." },
     { "vol_ambient", "Ambient", "Wind, water, machinery and other background sound." },
     { "language", "Language",
-      "The game's text and this menu. The menu changes at once, the game's text the next time the game starts. "
-      "The voices are your disc's own." },
+      "The game's text and this menu. The menu changes at once, the game's text the next time the game starts." },
 };
 /* each tab's settings, in order (names: settings.txt's); "*fullscreen" and "*gear" are the window and touch rows */
 static const char *const TAB_ROWS[TAB_COUNT][8] = {
@@ -376,6 +376,17 @@ static const Text *row_text_en(int r)
     return s_rows[r].kind == R_CLOSE ? &T_CLOSE : &T_QUIT;
 }
 
+/* the Language row: whether the chosen language has a voice pack (Voices/<Language>, h2_voices.h) */
+static const char *voices_help(int lang)
+{
+    static int have, last = -1;
+    static Uint64 at;
+    Uint64 now = SDL_GetTicks();
+    if (lang != last || now - at > 2000) { last = lang; at = now; have = h2_voices_installed(getenv("H2_DIR"), lang, NULL, 0); }
+    return T(have ? "Text and campaign voices: you have this language's voice pack. The game changes the next time it starts."
+                  : "Text only. The campaign's voices in this language need a voice pack: add one in the Halo 2 Settings app.");
+}
+
 /* row r's name and help in the menu's language */
 static const Text *row_text(int r)
 {
@@ -386,6 +397,7 @@ static const Text *row_text(int r)
     t.label = T(e->label);
     t.help = T(e->help);
     if (is_hires_row(r) && hires_help()) t.help = hires_help();
+    if (!strcmp(e->name, "language") && app_menu_value("language") > 0) t.help = voices_help(app_menu_value("language"));
     return &t;
 }
 

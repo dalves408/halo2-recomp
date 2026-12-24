@@ -47,7 +47,7 @@ final class SettingsMenu extends Dialog {
     /* each page's rows in order; a setting that is on none of them goes to Game */
     private static final String[][] ROWS = {
         { "resolution", "frame_rate", "show_fps", "hires_textures", "texture_pack" },
-        { "fov", "center_crosshair", "motion_blur", "cutscene_fill", "language", "bot" },
+        { "fov", "center_crosshair", "motion_blur", "cutscene_fill", "language", "voice_pack", "bot" },
         { "button_prompts", "touch_controls", "touch_layout", "touch_opacity", "touch_size", "touch_look", "touch_double_tap" },
         { "public_server", "server_address" },
     };
@@ -141,7 +141,7 @@ final class SettingsMenu extends Dialog {
         case "touch_double_tap": return "On: a double tap on the right side of the screen fires too; hold the second "
                 + "tap to keep firing. Off: only the Fire button fires.";
         case "language": return "The game's text and this menu. The menu changes at once, the game's text the next "
-                + "time the game starts. The voices are your disc's own.";
+                + "time the game starts.";
         case "button_prompts": return "The buttons shown in the game's text. Match device follows the controller "
                 + "you used last; Switch Pro and Joy-Con show Nintendo's letters by position (B bottom, A right).";
         case "public_server": return "Lists USA West Slayer, the public online server, in System Link's Available Games.";
@@ -234,6 +234,9 @@ final class SettingsMenu extends Dialog {
         addAction("server_address", "Server address",
                 "Games on this Wi-Fi are found by themselves, and over Tailscale once a PC or server in your "
                 + "tailnet runs the game. To reach one directly, choose this and type its address (100.x.y.z) or name.");
+        addAction("voice_pack", "Voice packs",
+                "The campaign's voices in another language, from your own Halo 2 disc of that region (its .iso; about "
+                + "3.5 GB each). The Language setting then uses them.");
         addAction("texture_pack", "Hi-res texture pack",
                 "Downloads the hi-res texture pack from GitHub (the PC's pack, made smaller for this device as it "
                 + "unpacks; about 1.7 GB once installed). You can keep playing; it resumes if stopped.");
@@ -459,6 +462,10 @@ final class SettingsMenu extends Dialog {
         String h = mSel < s.size() ? s.get(mSel).help : mSel == s.size() ? "" :
                 "Closes Halo 2. Campaign progress since the last checkpoint is lost.";
         if (!mShowSel) h = "";
+        if (!h.isEmpty() && mSel < s.size() && s.get(mSel).key.equals("language") && s.get(mSel).value > 0)
+            h = (voicePacks() >> s.get(mSel).value & 1) != 0
+                ? "Text and campaign voices: you have this language's voice pack. The game changes the next time it starts."
+                : "Text only. The campaign's voices in this language need a voice pack: add one with Voice packs below.";
         String keys = padConnected() ? tr("L1 / R1 page    A choose    B close") : "";
         mHelp.setText(h.isEmpty() ? keys : tr(h));
         if (mScrollTo && mSel < s.size()) {     /* keep the chosen row in view */
@@ -474,7 +481,19 @@ final class SettingsMenu extends Dialog {
 
     private static String shortText(Row r) { return r.key.equals("fov") ? r.value + "\u00B0" : valueText(r); }
 
+    static final String[] LANG_NAMES = { "English", "日本語", "Deutsch", "Français", "Español", "Italiano", "한국어", "繁體中文" };
+
+    private static int voicePacks() {
+        try { return MainActivity.nativeVoicePacks(); } catch (Throwable t) { return 0; }
+    }
+
     private String actionText(Row r) {
+        if (r.key.equals("voice_pack")) {
+            StringBuilder b = new StringBuilder();
+            int have = voicePacks();
+            for (int i = 1; i < 8; i++) if ((have >> i & 1) != 0) b.append(b.length() > 0 ? ", " : "").append(LANG_NAMES[i]);
+            return b.length() > 0 ? b.toString() : tr("Add from disc");
+        }
         if (r.key.equals("texture_pack"))
             return mPackAsk ? tr("Tap again to stop") : TexturePackJob.status();
         if (r.key.equals("server_address")) {
@@ -527,6 +546,7 @@ final class SettingsMenu extends Dialog {
         if (!r.action) { if (!isSlider(r)) step(r, 1); return; }
         if (r.key.equals("server_address")) askServerAddress();
         else if (r.key.equals("touch_layout")) { dismiss(); mAct.openEditor(); }
+        else if (r.key.equals("voice_pack")) { dismiss(); mAct.openVoices(); }
         else if (r.key.equals("texture_pack")) {
             if (TexturePackJob.state == TexturePackJob.RUNNING) {
                 if (!mPackAsk) { mPackAsk = true; return; }
