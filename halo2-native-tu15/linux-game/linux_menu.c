@@ -357,6 +357,7 @@ static const Text *row_text_en(int r)
     if (s_rows[r].kind == R_KEYS_RESET) return &T_KEYS_RESET;
     if (s_rows[r].kind == R_KEY) {
         const KbAction *a = &kb_actions[s_rows[r].setting];
+        key.name = "";      /* row_text compares it */
         key.label = T(a->label);
         if (s_listen)
             snprintf(help, sizeof help, T("Press a key, a mouse button or the wheel for \"%s\". Esc cancels, Delete "
