@@ -11,20 +11,25 @@
  *   6 / 7   front left / right of the 3D voices (the "crosstalk" bins)
  *   8 / 9   back left / right of the 3D voices
  *   10      the I3DL2 (room reverb) send, mono
- *   11..31  effect sends; no Halo 2 voice uses them
+ *   23 / 24 the player's own sounds (shots, footsteps, reloads): an effect gives them back on 6 / 7
+ *   25      their reverb send: given back on 10
+ *   31      a voice's multipass input, read back by the voice processor
+ *   11..30  other effect sends
  *
  * The old passthrough summed even bins to the left and odd bins to the
  * right, so the center (dialogue), the LFE and the reverb send all played
  * in the left ear only, and the reverb send played dry.
  *
  * Here the bins become a 5.1 bed (FL FR C LFE BL BR); the reverb send goes
- * through a room reverb whose output joins the four corner channels; then
+ * through the reverb of the room the listener is in (the title's own I3DL2
+ * numbers, g_apu_out_rooms), whose output joins the four corner channels; then
  * the bed is played as stereo (an ITU downmix), as headphones (each speaker
  * placed around the head with a spherical-head model), or as six channels.
  */
 #include "apu_out.h"
 
 #include <math.h>
+#include <stddef.h>
 #include <string.h>
 
 #define FS      48000.0f
@@ -33,72 +38,189 @@
 volatile int   g_apu_out_mode = APU_OUT_STEREO;
 volatile float g_apu_out_master = 1.0f;
 volatile int   g_apu_out_reverb = 1;
+volatile uint8_t g_apu_out_return[32] = {
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
 enum { FL, FR, C, LFE, BL, BR, NCH };
 
-/* ---- room reverb: an 8-line feedback delay network --------------------- */
+/* ---- room reverb: two rooms, each the game's own I3DL2 numbers ---------- */
 
+/* On the console the GP's effect image runs one reverb per listener environment. Here each is: the send through the
+ * room's high-frequency level and four all-passes (so nothing comes back as a lone copy of a footstep or a shot), a
+ * group of early reflections, and an 8-line feedback delay network as the late field. The late level names the
+ * loudness of the whole tail whatever the decay time, so the network's gain is taken out. What the numbers mean was
+ * checked against the notes of kirklandsig/halo2-decompiled (GPL-3.0), port/sound/README.md. */
 #define RV_LINES 8
 #define RV_MAXLEN 3000
-#define RV_PRE 2048
-static const int rv_len[RV_LINES] = { 1153, 1327, 1559, 1801, 2053, 2311, 2633, 2971 };
-static float rv_buf[RV_LINES][RV_MAXLEN];
-static int   rv_pos[RV_LINES];
-static float rv_lp[RV_LINES];
-static float rv_g[RV_LINES];
-static float rv_pre[RV_PRE];
-static int   rv_pre_pos;
-static int   rv_ready;
+#define RV_PRE 65536                /* 1.36 s: both delays together */
+#define RV_AP 4
+#define RV_EARLY 4
+#define RV_MIN 1153                 /* the shortest line: the late field's own first delay */
+static const int rv_len[RV_LINES] = { RV_MIN, 1327, 1559, 1801, 2053, 2311, 2633, 2971 };
+static const int rv_ap_len[RV_AP] = { 37, 83, 157, 281 };
+/* early reflections: places between the first one and the late field, and signs, for FL FR BL BR */
+static const float rv_ep[4][RV_EARLY] = {
+    { 0.00f, 0.27f, 0.52f, 0.81f }, { 0.00f, 0.34f, 0.61f, 0.76f },
+    { 0.09f, 0.41f, 0.67f, 0.93f }, { 0.15f, 0.30f, 0.56f, 0.98f } };
+static const float rv_es[RV_EARLY] = { 0.5f, 0.5f, -0.5f, 0.5f };
+/* four outputs from four Hadamard rows: uncorrelated tails */
+static const float rv_row[4][RV_LINES] = {
+    { 1, -1, 1, -1, 1, -1, 1, -1 }, { 1, 1, -1, -1, 1, 1, -1, -1 },
+    { 1, -1, -1, 1, 1, -1, -1, 1 }, { 1, 1, 1, 1, -1, -1, -1, -1 } };
 
-#define RV_RT60     1.4f      /* seconds, a mid-sized room */
-#define RV_DAMP     0.35f     /* high frequencies die faster than lows */
-#define RV_PREDELAY 576       /* 12 ms before the tail */
-#define RV_OUT      0.40f     /* tail ~6 dB under the send, each channel */
+typedef struct { float k, x1, y1; } RvLp;       /* one-pole low-pass, k < 0: open */
 
-/* early reflections: delay (samples) and gain into FL, FR, BL, BR */
-static const struct { int d; float g[4]; } rv_er[] = {
-    { 336,  { 0.50f, 0.20f, 0.10f, 0.05f } },   /* 7 ms */
-    { 528,  { 0.20f, 0.45f, 0.05f, 0.10f } },   /* 11 ms */
-    { 816,  { 0.10f, 0.05f, 0.35f, 0.15f } },   /* 17 ms */
-    { 1104, { 0.05f, 0.10f, 0.15f, 0.35f } },   /* 23 ms */
-    { 1392, { 0.25f, 0.25f, 0.10f, 0.10f } },   /* 29 ms */
-};
+typedef struct {
+    ApuOutRoom p;                   /* what the title asked for */
+    int have, awake, quiet;
+    RvLp hf;
+    float apc, ap[RV_AP][300];
+    int   appos[RV_AP];
+    float pre[RV_PRE];
+    int   prepos;
+    int   tap[4][RV_EARLY], late;   /* delays in use, and the next ones: changed while the taps are silent */
+    int   ntap[4][RV_EARLY], nlate;
+    float fade;
+    float early, tail, tearly, ttail, out[4], tout[4];      /* gains, and what they glide to */
+    float buf[RV_LINES][RV_MAXLEN];
+    int   pos[RV_LINES];
+    float g[RV_LINES];
+    RvLp  lp[RV_LINES];
+} RvRoom;
+static RvRoom rv_room[2];
+static int rv_map[2] = { 0, 1 };    /* the title's environment -> the room that plays it */
+static int rv_tick;
 
-static void rv_init(void)
+void (*volatile g_apu_out_rooms)(ApuOutRoom room[2]);
+
+/* no title hook: one mid-sized room */
+static const ApuOutRoom rv_default = { 0.0f, -2.0f, -4.4f, 0.007f, -3.2f, 0.022f, 1.4f, 0.5f, 1.0f, 5000.0f, { 1, 1, 1, 1 } };
+
+static float rv_db(float db) { return db <= -63.9f ? 0.0f : powf(10.0f, db / 20.0f); }
+
+/* the low-pass whose level at `hz` is g times that of the lows */
+static float rv_lpk(float g, float hz)
 {
-    int i;
-    for (i = 0; i < RV_LINES; i++)
-        rv_g[i] = powf(10.0f, -3.0f * rv_len[i] / (RV_RT60 * FS));
-    rv_ready = 1;
+    if (g > 0.999f) return -1.0f;
+    if (g < 0.001f) g = 0.001f;
+    return tanf(3.14159265f * hz / FS) * g / sqrtf(1.0f - g * g);
 }
 
-/* in: the mono send; out: FL FR BL BR */
-static void rv_sample(float in, float out[4])
+static float rv_lp(RvLp *l, float x)
 {
-    float o[RV_LINES], v[RV_LINES], a, b;
-    int i, k, h;
+    float y;
+    if (l->k < 0.0f) { l->x1 = l->y1 = x; return x; }
+    y = (l->k * (x + l->x1) + (1.0f - l->k) * l->y1) / (1.0f + l->k);
+    if (fabsf(y) < 1e-15f) y = 0.0f;
+    l->x1 = x; l->y1 = y;
+    return y;
+}
 
-    rv_pre[rv_pre_pos] = in;
-    {
-        int p = rv_pre_pos - RV_PREDELAY;
-        if (p < 0) p += RV_PRE;
-        in = rv_pre[p];
+static float rv_clamp(float v, float lo, float hi) { return v >= lo ? (v <= hi ? v : hi) : lo; }   /* NaN: lo */
+
+static void rv_set(RvRoom *r, const ApuOutRoom *in)
+{
+    ApuOutRoom p = *in;
+    float room = rv_db(rv_clamp(p.room_db, -100.0f, 20.0f)), first, sum = 0.0f, hz, t60;
+    int i, j, base, span;
+
+    for (i = 0; i < 4; i++) r->tout[i] = rv_clamp(p.gain[i], 0.0f, 2.0f);
+    memcpy(p.gain, r->p.gain, sizeof p.gain);           /* the four levels follow the listener: no new room */
+    if (r->have && !memcmp(&p, &r->p, sizeof p)) return;
+    r->p = p;
+    hz = rv_clamp(p.hf_hz, 100.0f, 20000.0f);
+    r->hf.k = rv_lpk(rv_db(rv_clamp(p.room_hf_db, -60.0f, 0.0f)), hz);
+    r->apc = 0.7f * rv_clamp(p.diffusion, 0.0f, 1.0f);
+    first = rv_clamp(p.early_delay, 0.0f, 0.6f);
+    base = (int)(first * FS);
+    span = (int)(rv_clamp(p.late_delay, 0.0f, 0.6f) * FS);
+    for (i = 0; i < 4; i++)
+        for (j = 0; j < RV_EARLY; j++)
+            r->ntap[i][j] = base + (int)(rv_ep[i][j] * (span > 240 ? span : 240)) + 1;
+    r->nlate = base + span > RV_MIN ? base + span - RV_MIN + 1 : 1;
+    t60 = rv_clamp(p.decay, 0.05f, 30.0f);
+    for (i = 0; i < RV_LINES; i++) {
+        float hr = rv_clamp(p.hf_ratio, 0.05f, 1.0f);
+        r->g[i] = powf(10.0f, -3.0f * rv_len[i] / (t60 * FS));
+        r->lp[i].k = rv_lpk(powf(10.0f, -3.0f * rv_len[i] / (t60 * FS) * (1.0f / hr - 1.0f)), hz);
+        sum += r->g[i] * r->g[i] / RV_LINES;
     }
-    out[0] = out[1] = out[2] = out[3] = 0.0f;
-    for (k = 0; k < (int)(sizeof rv_er / sizeof rv_er[0]); k++) {
-        int p = rv_pre_pos - rv_er[k].d;
-        float s;
-        if (p < 0) p += RV_PRE;
-        s = rv_pre[p];
-        out[0] += s * rv_er[k].g[0]; out[1] += s * rv_er[k].g[1];
-        out[2] += s * rv_er[k].g[2]; out[3] += s * rv_er[k].g[3];
+    r->tearly = room * rv_db(rv_clamp(p.early_db, -100.0f, 10.0f));
+    r->ttail = room * rv_db(rv_clamp(p.late_db, -100.0f, 20.0f)) * sqrtf(1.0f - sum);
+    if (!r->have || !r->awake) {                        /* the first room, or a silent one: at once */
+        memcpy(r->tap, r->ntap, sizeof r->tap); r->late = r->nlate; r->fade = 1.0f;
+        r->early = r->tearly; r->tail = r->ttail; memcpy(r->out, r->tout, sizeof r->out);
+        r->have = 1;
     }
-    rv_pre_pos = (rv_pre_pos + 1) % RV_PRE;
+}
+
+static int rv_same(const ApuOutRoom *a, const ApuOutRoom *b)
+{
+    return !memcmp(a, b, offsetof(ApuOutRoom, gain));
+}
+
+/* Every 16 frames (11 ms): the title's two environments. When it moves a room from one place to the other, the reverb
+ * that already plays it moves along, so its tail goes on. */
+static void rv_update(void)
+{
+    ApuOutRoom n[2];
+    void (*get)(ApuOutRoom room[2]) = g_apu_out_rooms;
+
+    memset(n, 0, sizeof n);
+    n[0] = n[1] = rv_default;
+    memset(n[1].gain, 0, sizeof n[1].gain);
+    if (get) get(n);
+    if (rv_room[0].have && !rv_same(&n[0], &rv_room[rv_map[0]].p) && !rv_same(&n[1], &rv_room[rv_map[1]].p) &&
+        (rv_same(&n[0], &rv_room[rv_map[1]].p) || rv_same(&n[1], &rv_room[rv_map[0]].p))) {
+        rv_map[0] ^= 1; rv_map[1] ^= 1;
+    }
+    rv_set(&rv_room[rv_map[0]], &n[0]);
+    rv_set(&rv_room[rv_map[1]], &n[1]);
+}
+
+/* in: the mono send; adds to out: FL FR BL BR */
+static void rv_sample(RvRoom *r, float in, float out[4])
+{
+    const float glide = 0.002f;                         /* ~10 ms */
+    float o[RV_LINES], v[RV_LINES], a, b, x, late;
+    int i, k, h, moving;
+
+    if (in == 0.0f && !r->awake) return;
+    if (in != 0.0f) { r->awake = 1; r->quiet = 0; }
+    r->early += glide * (r->tearly - r->early);
+    r->tail  += glide * (r->ttail - r->tail);
+    moving = r->late != r->nlate || memcmp(r->tap, r->ntap, sizeof r->tap);
+    if (moving) {
+        r->fade -= 1.0f / 256.0f;
+        if (r->fade <= 0.0f) { r->fade = 0.0f; memcpy(r->tap, r->ntap, sizeof r->tap); r->late = r->nlate; }
+    } else if (r->fade < 1.0f) {
+        r->fade += 1.0f / 256.0f;
+        if (r->fade > 1.0f) r->fade = 1.0f;
+    }
+
+    x = rv_lp(&r->hf, in);
+    for (i = 0; i < RV_AP; i++) {
+        float d = r->ap[i][r->appos[i]], w = x + r->apc * d;
+        if (fabsf(w) < 1e-15f) w = 0.0f;
+        r->ap[i][r->appos[i]] = w;
+        if (++r->appos[i] >= rv_ap_len[i]) r->appos[i] = 0;
+        x = d - r->apc * w;
+    }
+    r->pre[r->prepos] = x;
+    late = r->pre[(r->prepos - r->late) & (RV_PRE - 1)] * r->fade;
 
     for (i = 0; i < RV_LINES; i++) {
-        o[i] = rv_buf[i][rv_pos[i]];
-        rv_lp[i] = o[i] * (1.0f - RV_DAMP) + rv_lp[i] * RV_DAMP;
-        v[i] = rv_lp[i];
+        o[i] = r->buf[i][r->pos[i]];
+        v[i] = r->g[i] * rv_lp(&r->lp[i], o[i]);
+    }
+    for (i = 0; i < 4; i++) {
+        float e = 0.0f, t = 0.0f;
+        r->out[i] += glide * (r->tout[i] - r->out[i]);
+        for (k = 0; k < RV_EARLY; k++)
+            e += rv_es[k] * r->pre[(r->prepos - r->tap[i][k]) & (RV_PRE - 1)];
+        for (k = 0; k < RV_LINES; k++) t += rv_row[i][k] * o[k];
+        out[i] += r->out[i] * (r->early * r->fade * e + r->tail * t);
     }
     /* Hadamard mix, in place (butterflies), then 1/sqrt(8) */
     for (h = 1; h < RV_LINES; h <<= 1)
@@ -107,15 +229,21 @@ static void rv_sample(float in, float out[4])
                 a = v[k]; b = v[k + h];
                 v[k] = a + b; v[k + h] = a - b;
             }
+    b = 0.0f;
     for (i = 0; i < RV_LINES; i++) {
-        rv_buf[i][rv_pos[i]] = in * 0.35355339f + rv_g[i] * v[i] * 0.35355339f;
-        if (++rv_pos[i] >= rv_len[i]) rv_pos[i] = 0;
+        float w = (late + v[i]) * 0.35355339f;
+        if (fabsf(w) < 1e-15f) w = 0.0f;
+        r->buf[i][r->pos[i]] = w;
+        if (fabsf(w) > b) b = fabsf(w);
+        if (++r->pos[i] >= rv_len[i]) r->pos[i] = 0;
     }
-    /* four outputs from four other Hadamard rows: uncorrelated tails */
-    out[0] += RV_OUT * ( o[0] - o[1] + o[2] - o[3] + o[4] - o[5] + o[6] - o[7]);
-    out[1] += RV_OUT * ( o[0] + o[1] - o[2] - o[3] + o[4] + o[5] - o[6] - o[7]);
-    out[2] += RV_OUT * ( o[0] - o[1] - o[2] + o[3] + o[4] - o[5] - o[6] + o[7]);
-    out[3] += RV_OUT * ( o[0] + o[1] + o[2] + o[3] - o[4] - o[5] - o[6] - o[7]);
+    r->prepos = (r->prepos + 1) & (RV_PRE - 1);
+    /* asleep once nothing went in for as long as both delays and the network is below hearing */
+    if (b > 1e-7f) r->quiet = 0;
+    else if (++r->quiet > RV_PRE) {
+        r->awake = 0;
+        memset(r->buf, 0, sizeof r->buf);
+    }
 }
 
 /* ---- headphones: five speakers around a spherical head ----------------- */
@@ -198,7 +326,7 @@ void apu_out_frame(const float mixbins[][32], int nbins, int16_t st[][2], int16_
     const float k707 = 0.70710678f;
     int i, b;
 
-    if (!rv_ready) rv_init();
+    if (reverb && (rv_tick++ & 15) == 0) rv_update();
     if (!hp_ready) hp_init();
 
     for (i = 0; i < N; i++) {
@@ -210,12 +338,18 @@ void apu_out_frame(const float mixbins[][32], int nbins, int16_t st[][2], int16_
         ch[BL]  = (nbins > 4 ? mixbins[4][i] : 0.0f) + (nbins > 8 ? mixbins[8][i] : 0.0f);
         ch[BR]  = (nbins > 5 ? mixbins[5][i] : 0.0f) + (nbins > 9 ? mixbins[9][i] : 0.0f);
         if (nbins > 10) send = mixbins[10][i];
-        for (b = 11; b < nbins; b++) {          /* effect sends: as before, even left, odd right */
-            if (b & 1) ch[FR] += mixbins[b][i];
-            else       ch[FL] += mixbins[b][i];
+        for (b = 11; b < nbins; b++) {          /* effect sends */
+            static const uint8_t to[10] = { FL, FR, C, LFE, BL, BR, FL, FR, BL, BR };
+            uint8_t r = g_apu_out_return[b & 31];
+            if (r == 10)     send += mixbins[b][i];
+            else if (r < 10) ch[to[r]] += mixbins[b][i];
+            else if (b & 1)  ch[FR] += mixbins[b][i];
+            else             ch[FL] += mixbins[b][i];
         }
         if (reverb) {
-            rv_sample(send, rv);
+            rv[0] = rv[1] = rv[2] = rv[3] = 0.0f;
+            rv_sample(&rv_room[0], send, rv);
+            rv_sample(&rv_room[1], send, rv);
             ch[FL] += rv[0]; ch[FR] += rv[1]; ch[BL] += rv[2]; ch[BR] += rv[3];
         } else {                                /* dry, centred: no longer left only */
             ch[FL] += send * k707; ch[FR] += send * k707;
