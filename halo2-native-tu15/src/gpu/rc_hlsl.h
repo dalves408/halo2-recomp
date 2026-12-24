@@ -45,18 +45,16 @@ typedef char gpu_rc_key_size_check[(sizeof(GpuRcKey) == GPU_RC_KEY_SIZE) ? 1 : -
 #define GPU_WINDOW_CLIP_HLSL \
     "cbuffer WindowClip : register(b1) { uint4 clip_rect[8]; uint4 clip_info; };\n" \
     "bool window_allows(float2 pos) {\n" \
-    "  if (clip_info.y > 0xFFFFu) {\n" \
-    "    uint2 q = (uint2)pos & 3u;\n" \
-    "    if (((clip_info.y >> (16u + q.y * 4u + q.x)) & 1u) != 0u) return false;\n" \
-    "  }\n" \
-    "  if (clip_info.x == 0) return true;\n" \
+    "  uint2 q = (uint2)pos & 3u;\n" \
+    "  bool shown = ((clip_info.y >> (16u + q.y * 4u + q.x)) & 1u) == 0u;\n" \
+    "  if (clip_info.x == 0) return shown;\n" \
     "  uint2 p = (uint2)pos; p.x >>= clip_info.z; p.y >>= clip_info.w;\n" \
     "  bool inside = false;\n" \
     "  [loop] for (uint j = 0; j < " GPU_WINDOW_CLIP_COUNT "; ++j) {\n" \
     "    uint4 r = clip_rect[j];\n" \
     "    inside = inside || (p.x >= r.x && p.x <= r.y && p.y >= r.z && p.y <= r.w);\n" \
     "  }\n" \
-    "  return (clip_info.y & 1u) != 0u ? !inside : inside;\n" \
+    "  return shown && ((clip_info.y & 1u) != 0u ? !inside : inside);\n" \
     "}\n"
 
 /* The stipple pattern (SET_STIPPLE_CONTROL 0x147C, SET_STIPPLE_PATTERN 0x1480: 32 rows of 32 pixels, the leftmost the
