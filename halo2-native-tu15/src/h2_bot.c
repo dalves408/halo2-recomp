@@ -526,6 +526,7 @@ static int find_units(uint32_t *mine, uint32_t *leader, uint32_t *mine_idx, uint
 
 /* ---- line of sight on the game thread ---- */
 void sub_0016C620(void);
+static float s_ray_t, s_ray_nz;
 static int ray_test(uint32_t ignore_obj, uint32_t target, V3 from, V3 to, uint32_t flags)
 {
     uint32_t sa = g_eax, sb = g_ebx, sc = g_ecx, sd = g_edx, ss = g_esi, sdi = g_edi, sp = g_esp, sbp = g_ebp,
@@ -555,6 +556,7 @@ static int ray_test(uint32_t ignore_obj, uint32_t target, V3 from, V3 to, uint32
     PUSH32(g_esp, 0x0013ABCAu);              /* a return address (not used: the call returns here) */
     sub_0016C620();
     hit = g_eax & 0xFF;
+    s_ray_t = MEMF(base + 0x24); s_ray_nz = MEMF(base + 0x50);       /* where along the ray, and how level the surface is */
     g_eax = sa; g_ebx = sb; g_ecx = sc; g_edx = sd; g_esi = ss; g_edi = sdi; g_esp = sp; g_ebp = sbp; g_seh_ebp = sseh;
     g_eflags = sfl;
     g_xmm0 = x[0]; g_xmm1 = x[1]; g_xmm2 = x[2]; g_xmm3 = x[3]; g_xmm4 = x[4]; g_xmm5 = x[5]; g_xmm6 = x[6]; g_xmm7 = x[7];
@@ -575,6 +577,12 @@ static int sight_clear(uint32_t ignore_obj, uint32_t target, V3 from, V3 to)
     return ray_test(ignore_obj, target, from, to, s_mp ? 0x0084000Du : 0x00840005u);
 }
 
+static void nav_link_check(void);
+void h2_ng_scan(const char *map, DWORD now);      /* h2_nav_grid.inc, in pad 0's */
+static char s_mem_map[64];
+static void ng_stuck(DWORD now);
+static DWORD s_ng_follow_t;
+static int ng_on(void);
 /* called by the co-op tick hook at the end of every game tick (game thread); pad 0's calls the other pads' */
 #if BOT_PAD == 0
 void h2_bots_hidden_update(void);   /* below: bots in the background */
@@ -602,6 +610,7 @@ void h2_bot4_game_tick(void)
 #endif
     if (s_mode <= BOT_OFF || SET(S_LOS) == 0) return;
     now = GetTickCount();
+    if (s_mp) { nav_link_check(); h2_ng_scan(s_mem_map, now); }
     EnterCriticalSection(&s_los_cs);
     n = now - s_ask_t < 500 ? s_ask_n : 0;
     memcpy(ask, s_ask, sizeof ask); from = s_ask_from; self = s_ask_self;
@@ -1308,8 +1317,9 @@ static void tn_load(void)
     }
     /* Map Pack maps: data\TDATA\4d530064\$c\4d5300640000000N\<name>.map (2026-12-08: Sanctuary's turrets were taken
      * for vehicles with no names read) */
-    for (i = 1; i <= 16 && !f; i++) {
-        snprintf(path, sizeof path, "%s%s\\TDATA\\4d530064\\$c\\4d530064%08X\\%s.map", exe, h2_data_name(), i, s_mem_map);
+    /* ...and Uplift and District in ...000000A0 (2026-12-23: no names there, so no flag was ever recognised) */
+    for (i = 1; i <= 17 && !f; i++) {
+        snprintf(path, sizeof path, "%s%s\\TDATA\\4d530064\\$c\\4d530064%08x\\%s.map", exe, h2_data_name(), i == 17 ? 0xA0 : i, s_mem_map);
         f = fopen(path, "rb");
     }
     if (!f) { bot_log("[BOT] enemy kinds: no map file found for %s (every enemy counts as one kind)\n", s_mem_map); return; }
@@ -2615,13 +2625,19 @@ static void nav_learn(int *prev, V3 p)
     }
     if (*prev >= 0 && *prev != i && LEARN_ON) {
         NavNode *a = &s_nav[*prev];
-        if (dist2d(v3(a->x, a->y, 0), v3(p.x, p.y, 0)) < 4.0f && fabsf(a->z - s_nav[i].z) < 1.5f) nav_link(*prev, i);
+        if (dist2d(v3(a->x, a->y, 0), v3(p.x, p.y, 0)) < 4.0f && fabsf(a->z - s_nav[i].z) < 1.5f) {
+            int k;
+            nav_link(*prev, i);
+            /* walked: one failure less, that way only (failures never went away: 2026-12-23) */
+            for (k = 0; k < a->n; k++) if (a->nb[k] == i && a->fail[k]) { a->fail[k]--; s_mem_dirty = 1; }
+        }
     }
     *prev = i;
 }
 static void nav_edge_fail(int a, int b)
 {
     int k, side;
+    if (s_mp && GetTickCount() - s_ng_follow_t < 500) { ng_stuck(GetTickCount()); return; }
     if (a < 0 || b < 0 || !LEARN_ON) return;
     for (side = 0; side < 2; side++) {
         int x = side ? b : a, y = side ? a : b;
@@ -2639,6 +2655,53 @@ static V3 s_route_goal;
 static DWORD s_route_t, s_follow_route_until;
 static int s_nav_carry;   /* carrying the flag or bomb: routes go round the places it keeps dying (s_nav_pen) */
 static float s_nav_pen[NAV_MAX];
+static int s_nav_any;     /* links failed 3 times too, at their cost: only when there is no other way */
+/* can a learned link be walked that way? Someone falling or jumping off a ledge leaves points in the air, linked both
+ * ways, and routes went up them (2026-12-23 Ivory Tower: 1.4 up from the floor under a balcony; the bots never got to
+ * the flag on 12 of 23 maps). Level or up: the floor has to be there all along the line, within 0.38 of it, every half
+ * unit. Down is always fine. Game thread, a few links a tick; checked again when a point or link changes. */
+static struct { float x, y, z; int16_t nb[NAV_NB]; uint8_t v[NAV_NB]; } s_lk[NAV_MAX];   /* v: 0 not checked, 1 fine, 2 no */
+static void nav_link_check(void)
+{
+    static int at, bad, seen, said_n;
+    int left = 60, looked = 0, n = s_nav_n;
+    if (n < 2 || n > NAV_MAX) return;
+    while (left > 0 && looked++ < 200) {
+        NavNode q;
+        int k;
+        if (at >= n) {
+            if (seen > 200 && n != said_n) { said_n = n; bot_log("[BOT] route: %d links checked, %d can't be walked that way (no floor under them)\n", seen, bad); }
+            at = 0; bad = seen = 0;
+        }
+        q = s_nav[at];
+        if (s_lk[at].x != q.x || s_lk[at].y != q.y || s_lk[at].z != q.z) {
+            memset(&s_lk[at], 0, sizeof s_lk[at]);
+            s_lk[at].x = q.x; s_lk[at].y = q.y; s_lk[at].z = q.z;
+        }
+        for (k = 0; k < q.n && k < NAV_NB; k++) {
+            int b = q.nb[k], i, m;
+            NavNode o;
+            float h;
+            if (b < 0 || b >= n) continue;
+            if (s_lk[at].nb[k] != b) { s_lk[at].nb[k] = (int16_t)b; s_lk[at].v[k] = 0; }
+            seen++;
+            if (!s_lk[at].v[k]) {
+                o = s_nav[b];
+                s_lk[at].v[k] = 1;
+                h = dist2d(v3(q.x, q.y, 0), v3(o.x, o.y, 0));
+                m = (int)(h / 0.5f);
+                if (o.z - q.z > -0.3f && m >= 1)
+                    for (i = 1; i <= m; i++) {
+                        float f = (float)i / (m + 1), x = q.x + (o.x - q.x) * f, y = q.y + (o.y - q.y) * f, z = q.z + (o.z - q.z) * f;
+                        left--;
+                        if (ray_test(NONE_IDX, NONE_IDX, v3(x, y, z + 0.38f), v3(x, y, z - 0.38f), 0x0084000Du)) { s_lk[at].v[k] = 2; break; }
+                    }
+            }
+            if (s_lk[at].v[k] == 2) bad++;
+        }
+        at++;
+    }
+}
 static int nav_path(int a, int b)
 {
     static float g[NAV_MAX];
@@ -2683,7 +2746,8 @@ static int nav_path(int a, int b)
         for (k = 0; k < s_nav[cur].n; k++) {
             int nb = s_nav[cur].nb[k];
             float cost;
-            if (s_nav[cur].fail[k] >= 3 || closed[nb]) continue;
+            if ((s_nav[cur].fail[k] >= 3 && !s_nav_any) || closed[nb]) continue;
+            if (s_mp && !s_nav_any && s_lk[cur].nb[k] == nb && s_lk[cur].v[k] == 2) continue;
             {   /* links are learned both ways, but a drop off a ledge can't be walked back up: no climbing a ledge
                  * (over 0.6 up and steeper than 0.7 up per 1 across; stairs climb in small steps between nodes). The
                  * Arbiter's walkway at 71.5 over the floor at 70.0 kept both bots walking into its side (auto108,
@@ -2718,17 +2782,25 @@ static int nav_path(int a, int b)
     for (i = 0; i < n / 2; i++) { int16_t t = s_route[i]; s_route[i] = s_route[n - 1 - i]; s_route[n - 1 - i] = t; }
     return n;
 }
+#include "h2_nav_grid.inc"
 /* the next point to walk to on a learned route from `me` toward `goal` (re-planned every 1.5 s or when the goal moves
  * 2.5); 0 when the route map has no way there */
 static int nav_next(V3 me, V3 goal, DWORD now, V3 *wp)
 {
     int i;
+    if (ng_on() && (i = ng_next(me, goal, now, wp)) >= 0) return i;
     if (!s_mem_on || s_nav_n < 2) return 0;
     if (!s_route_n || now - s_route_t > 1500 || dist3d(goal, s_route_goal) > 2.5f) {
         int a = nav_find(me, 3.0f, 0.9f), b = nav_find(goal, 5.0f, 2.5f);   /* start on its own floor first */
         if (a < 0) a = nav_find(me, 3.0f, 1.5f);
         s_route_t = now; s_route_goal = goal; s_route_pos = 0;
         s_route_n = a >= 0 && b >= 0 && a != b ? nav_path(a, b) : 0;
+        if (s_mp && !s_route_n && a >= 0 && b >= 0 && a != b) {
+            /* 2026-12-23 Beaver Creek: 15% of the links were dropped and nothing joined the two bases any more */
+            static DWORD said;
+            s_nav_any = 1; s_route_n = nav_path(a, b); s_nav_any = 0;
+            if (s_route_n && now - said > 10000) { said = now; bot_log("[BOT] route: only over links that failed before (%d points): trying them again\n", s_route_n); }
+        }
         if (s_route_n) {
             static DWORD said;
             s_run_routes++;
@@ -2760,6 +2832,7 @@ static int nav_next(V3 me, V3 goal, DWORD now, V3 *wp)
 static int nav_reachable(V3 me, V3 goal, DWORD now)
 {
     V3 wp;
+    if (ng_on()) return ng_near(me, 2.0f, 1.5f) >= 0 && ng_goal_node(goal) >= 0;     /* all of it was reached from the spawns */
     return nav_next(me, goal, now, &wp);
 }
 
@@ -4153,6 +4226,10 @@ static uint32_t ob_scnr(void)
         if (MEM32(tt + k * 16) == 0x73636E72u) return MEM32(tt + k * 16 + 8);
     return 0;
 }
+/* the flags and bombs seen on this map and whose they are (object index -> team) */
+static uint32_t s_ob_seen_idx[6];
+static int s_ob_seen_team[6];
+static DWORD s_ob_seen_t[6];
 /* the map's markers, once a map */
 static void ob_load(void)
 {
@@ -4162,6 +4239,9 @@ static void ob_load(void)
     if (!strcmp(s_ob_map, s_mem_map)) return;
     snprintf(s_ob_map, sizeof s_ob_map, "%s", s_mem_map);
     s_ob_nz = 0; s_ob_hill = s_ob_terr = -1;
+    /* object indexes start over on each map: an old entry gave a flag the last map's team (2026-12-23 Burial Mounds:
+     * both flags red's, so red only defended and blue went for its own) */
+    memset(s_ob_seen_idx, 0, sizeof s_ob_seen_idx);
     memset(s_ob_bad_t, 0, sizeof s_ob_bad_t);
     memset(g_h2_terr_own, 0, sizeof g_h2_terr_own);
     if (!(d = ob_scnr()) || (n = MEM32(d + 0x118)) == 0 || n > 400 || !(p = MEM32(d + 0x11C))) return;
@@ -4227,9 +4307,9 @@ static void ob_scan(uint32_t mine_idx, DWORD now)
 {
     static DWORD t;
     DWORD gap;
-    static uint32_t seen_idx[6];
-    static int seen_team[6];
-    static DWORD seen_t[6];
+    uint32_t *seen_idx = s_ob_seen_idx;
+    int *seen_team = s_ob_seen_team;
+    DWORD *seen_t = s_ob_seen_t;
     uint32_t size, hw, data, i;
     int n = 0, carry = 0, flags = 0, balls = 0, bombs = 0;
     if (now - t < 300) return;
@@ -4430,6 +4510,7 @@ static V3 ob_reach(V3 me, V3 g, DWORD now)
     static DWORD under_t, cyc_t;
     static int searching, ang;
     static V3 last_g;
+    if (ng_on()) return g;       /* it knows the way */
     if (dist2d(g, last_g) > 3.0f) { under_t = 0; searching = 0; last_g = g; }
     if (fabsf(g.z - me.z) < 1.0f) { under_t = 0; if (searching) bot_log("[BOT] objectives: found a way up\n"); searching = 0; return g; }
     if (!searching) {
@@ -4522,6 +4603,21 @@ static void ob_carry_watch(V3 me, V3 g, DWORD now)
         s_jump_until = now + 250;
         s_carry_best_t = now; best = d; at0 = me;
     }
+}
+/* on its way to an objective, nobody in view: 8 s in the same 4 metres and it isn't there: the link it is on doesn't
+ * work, plan another way (2026-12-23: bots rocked between two points for whole matches; rocking is not "stuck") */
+static void ob_go_watch(V3 me, V3 g, DWORD now)
+{
+    static DWORD t, last;
+    static V3 at0;
+    if (!t || now - last > 2000 || dist3d(me, at0) > 4.0f || dist3d(me, g) < 4.0f || now - s_visible_t < 1500) { t = last = now; at0 = me; return; }
+    last = now;
+    if (now - t < 8000) return;
+    bot_log("[BOT] objectives: 8 s and still at %.1f %.1f %.1f (%.1f to go)%s\n", me.x, me.y, me.z, dist3d(me, g),
+            s_route_was && s_route_a >= 0 && s_route_b >= 0 ? ": another way" : ": no route link to blame");
+    if (s_route_was && s_route_a >= 0 && s_route_b >= 0) nav_edge_fail(s_route_a, s_route_b);
+    s_route_n = 0;
+    t = now - 4000;     /* still here in 4 s: the next one */
 }
 /* the objective's goal for this bot; 0: nothing to do for it now (slayer play) */
 static int ob_goal(V3 me, DWORD now, V3 *g)
@@ -4657,6 +4753,7 @@ static int ob_goal(V3 me, DWORD now, V3 *g)
      * enemy in view); carrying, taking it, or a hill: the objective first, shooting on the way */
     s_nav_carry = k == 1 || k == 10;
     if (k == 1 || k == 10) ob_carry_watch(me, *g, now); else s_carry_best_t = 0;
+    if (k == 2 || k == 4 || k == 5 || k == 6 || k == 7) ob_go_watch(me, *g, now);
     s_ob_urgent = k == 17 || k == 18 || k == 1 || k == 2 || k == 4 || k == 6 || k == 7 || k == 10 || k == 13 || k == 15 || k == 16 || (s_ob_hide && s_ob_carry);
     if (k) {
         *g = ob_reach(me, *g, now);
@@ -5945,6 +6042,7 @@ static void bot_step(DWORD now)
     }
     last_me = me;
     if (!in_vehicle) nav_learn(&s_nav_prev_me, me); else s_nav_prev_me = -1;
+    if (s_mp && !in_vehicle) ng_lift_watch(me, now);
 
     if (leader) {
         lead = v3_at(leader + (MEM32(leader + 0x14) != NONE_IDX ? 0x30 : 0x64));   /* seated: +0x64 is relative to the seat */
@@ -6302,7 +6400,9 @@ static void bot_step(DWORD now)
          * enemy is close: how far comes from the guide and its record this match (guide_veh_range). Fixed turrets
          * are taken by the turret code below; a gun on a Warthog is part of the Warthog. Only empty vehicles it could
          * see standing on the map: no knowledge of players. */
-        if (s_mp && s_drive_idx == NONE_IDX && !in_vehicle && SET(S_VEH) != 0 && mode != BOT_HOLD && mode != BOT_OFF &&
+        /* not on the way to a flag, ball or bomb: on foot it knows the way now, driving it got stuck (2026-12-24: Coagulation,
+         * Containment, Waterworks: 20 to 45 driving stucks and hardly a flag taken in 4 minutes) */
+        if (s_mp && !(s_ob_urgent && ng_on()) && s_drive_idx == NONE_IDX && !in_vehicle && SET(S_VEH) != 0 && mode != BOT_HOLD && mode != BOT_OFF &&
             s_hijack_idx == NONE_IDX && s_flip_idx == NONE_IDX && MEMF(mine + 0xF0) > 0.5f && (!target || target->d > 20.0f) &&
             now - s_drive_scan > 1000) {
             float d, r = guide_veh_range(target != NULL);
@@ -7688,7 +7788,9 @@ static void bot_step(DWORD now)
         }
     }
     /* ---- move: world direction into the stick, relative to where the view faces ---- */
-    if (moving && !in_vehicle && s_mem_on && now >= s_unstick_until) mem_steer(&move, me, lead, leader != 0, now);
+    /* multiplayer: not off a learned route (2026-12-23 Ivory Tower: a stuck spot beside the route to the flag turned the bot
+     * back for whole matches, 24 times at one spot); a link that really sticks is dropped by nav_edge_fail */
+    if (moving && !in_vehicle && s_mem_on && now >= s_unstick_until && !(s_mp && s_route_used)) mem_steer(&move, me, lead, leader != 0, now);
     if (moving && !in_vehicle) {
         float len = sqrtf(move.x * move.x + move.y * move.y), fx = cosf(yaw), fy = sinf(yaw), mx, my, k = moving == 2 ? 0.8f : 1.4f;
         if (len > 0.001f) { move.x /= len; move.y /= len; }
@@ -7743,6 +7845,8 @@ static void bot_step(DWORD now)
                     for (i = 0; !drop_ok && i < s_trail_n; i++)
                         if (dist2d(s_trail[i], p) < 1.2f && fabsf(s_trail[i].z - me.z) < 0.6f) drop_ok = 1;
                     if (!drop_ok && leader && dist2d(lead, p) < 1.5f && fabsf(lead.z - me.z) < 0.6f) drop_ok = 1;
+                    /* on the scanned floor's way: the drops on it are meant */
+                    if (!drop_ok && s_route_used && now - s_ng_follow_t < 300) drop_ok = 1;
                     /* on a learned route: a player walked from here to its next point, so the floor is there */
                     if (!drop_ok && s_route_used && s_route_b >= 0 && s_route_b < s_nav_n &&
                         seg_dist2d(p, me, v3(s_nav[s_route_b].x, s_nav[s_route_b].y, 0)) < 1.2f &&
