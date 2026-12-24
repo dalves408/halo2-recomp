@@ -165,11 +165,72 @@ static const Nv2aBackendExt s_null_backend_ext = { null_xdraw, null_xdraw_vsh, N
 #else
 #define H2_CTX_PC(uc) ((uc)->uc_mcontext.gregs[REG_RIP])
 #endif
+#if defined(__aarch64__)
+#define H2_CTX_FP(uc) ((uc)->uc_mcontext.regs[29])
+#define H2_CTX_LR(uc) ((uc)->uc_mcontext.regs[30])
+#else
+#define H2_CTX_FP(uc) ((uc)->uc_mcontext.gregs[REG_RBP])
+#define H2_CTX_LR(uc) 0
+#endif
+
+/* One code address as "library +offset" (what addr2line and ndk-stack take), from /proc/self/maps. */
+static void crash_addr(const char *what, unsigned long long pc)
+{
+    FILE *m = fopen("/proc/self/maps", "r");
+    char line[512], base_name[256] = "";
+    unsigned long long lo, hi, off, start = 0;
+    int found = 0;
+    while (m && !found && fgets(line, sizeof line, m)) {
+        char *name = strchr(line, '/');
+        if (sscanf(line, "%llx-%llx %*s %llx", &lo, &hi, &off) != 3) continue;
+        line[strcspn(line, "\n")] = 0;
+        if (name && strcmp(name, base_name)) {          /* a library's first mapping */
+            snprintf(base_name, sizeof base_name, "%s", name);
+            start = lo - off;
+        }
+        if (pc >= lo && pc < hi) {
+            found = 1;
+            if (name) fprintf(stderr, "  %s 0x%llX = %s +0x%llX\n", what, pc, name, pc - start);
+            else fprintf(stderr, "  %s 0x%llX = no file (%s)\n", what, pc, line);
+        }
+    }
+    if (m) fclose(m);
+    if (!found) fprintf(stderr, "  %s 0x%llX = not mapped\n", what, pc);
+}
+
+/* Which thread, in which library, called from where: a crash inside a phone's graphics driver looked like one of
+ * ours without it (issue #62). The stack is walked by the frame pointers, read through /proc/self/mem, so a broken
+ * chain ends the list and not the report; x86 code built without them gives a short one. */
+static void crash_where(const ucontext_t *uc)
+{
+    char name[32] = "?";
+    unsigned long long fp = (unsigned long long)H2_CTX_FP(uc), lr = (unsigned long long)H2_CTX_LR(uc), fr[2];
+    int fd, i;
+    pthread_getname_np(pthread_self(), name, sizeof name);
+    fprintf(stderr, "  thread \"%s\"\n", name);
+    crash_addr("at", (unsigned long long)H2_CTX_PC(uc));
+    if (lr) crash_addr("from", lr);
+    if ((fd = open("/proc/self/mem", O_RDONLY | O_CLOEXEC)) < 0) return;
+    for (i = 0; i < 24 && fp && !(fp & 7); i++) {
+        if (pread(fd, fr, sizeof fr, (off_t)fp) != (ssize_t)sizeof fr || !fr[1]) break;
+        crash_addr("called from", fr[1] & 0xFFFFFFFFFFFFull);    /* without a pointer signature */
+        if (fr[0] <= fp) break;
+        fp = fr[0];
+    }
+    close(fd);
+}
+
 static void on_fault(int sig, siginfo_t *si, void *ucv)
 {
+    static volatile int reporting;      /* the thread that writes the report */
     uintptr_t fault = (uintptr_t)si->si_addr;
     if (xbox_PosixMmioFault(ucv, fault))
         return;
+    if (!__sync_bool_compare_and_swap(&reporting, 0, (int)gettid())) {
+        if (reporting != (int)gettid()) sleep(5);   /* another thread crashed first: its report ends the process */
+        signal(sig, SIG_DFL);                       /* a crash in the report itself */
+        return;
+    }
     {
         const ucontext_t *uc = (const ucontext_t *)ucv;
         fprintf(stderr, "[CRASH] %s at RIP=0x%llX, fault addr=0x%llX (Xbox VA 0x%08X)\n",
@@ -193,6 +254,8 @@ static void on_fault(int sig, siginfo_t *si, void *ucv)
         }
         fprintf(stderr, "  Xbox regs: eax=0x%08X ecx=0x%08X edx=0x%08X esp=0x%08X ebx=0x%08X esi=0x%08X edi=0x%08X\n",
                 g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi);
+        fflush(stderr);
+        crash_where(uc);
         fflush(stderr);
     }
     signal(sig, SIG_DFL);           /* returning re-runs the access: the default action ends the process */
