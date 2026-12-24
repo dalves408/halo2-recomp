@@ -99,10 +99,21 @@ static DWORD nv2a_segment_wait_once(HANDLE event)
     return WAIT_TIMEOUT;
 }
 
+/* The waits check every ms: a gap of a second or more means the whole program stood still (Android freezes an app that
+ * is behind another one, a PC sleeps), and that time is not part of the wait. */
+static int wait_expired(DWORD *started, DWORD *seen)
+{
+    DWORD now = GetTickCount();
+    if ((DWORD)(now - *seen) > 1000u) *started += now - *seen;
+    *seen = now;
+    return (DWORD)(now - *started) >= NV2A_SEGMENT_WAIT_MS;
+}
+
 static void lock_queue(Nv2aSegmentSafePoint safe_point, DWORD started)
 {
+    DWORD seen = GetTickCount();
     while (!TryEnterCriticalSection(&s_lock)) {
-        if ((DWORD)(GetTickCount() - started) >= NV2A_SEGMENT_WAIT_MS)
+        if (wait_expired(&started, &seen))
             fail("queue lock wait timed out");
         if (safe_point) safe_point();
         nv2a_segment_wait_once(NULL);
@@ -164,7 +175,7 @@ void nv2a_segments_bind(volatile uint32_t *put, volatile uint32_t *get)
 
 void nv2a_segments_publish(uint32_t put, uint32_t caller, Nv2aSegmentSafePoint safe_point)
 {
-    DWORD started = GetTickCount();
+    DWORD started = GetTickCount(), seen = GetTickCount();
     int counted_wait = 0;
     if (!nv2a_segments_enabled() || !safe_point)
         fail("publication requires the enabled queue and a safe point");
@@ -196,7 +207,7 @@ void nv2a_segments_publish(uint32_t put, uint32_t caller, Nv2aSegmentSafePoint s
             counted_wait = 1;
         }
         LeaveCriticalSection(&s_lock);
-        if ((DWORD)(GetTickCount() - started) >= NV2A_SEGMENT_WAIT_MS)
+        if (wait_expired(&started, &seen))
             fail("queue-space wait timed out without publishing PUT");
         safe_point();
         {

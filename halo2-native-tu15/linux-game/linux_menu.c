@@ -942,6 +942,13 @@ static int fps_overlay(uint32_t sh, VkrOverlay *o)
     return 1;
 }
 
+/* centred in a panel w wide, smaller when the words of a language need it */
+static void text_mid(float w, int top, const char *s, float px, uint32_t c)
+{
+    float tw = text_w(s, px), room = w - 2 * U(20);
+    if (tw > room && tw > 0) { top += (int)(px * (1 - room / tw) * 0.6f); px *= room / tw; tw = text_w(s, px); }
+    text((w - tw) / 2, top, s, px, c);
+}
 /* ---- the first start's shader build (as the PC's "PREPARING SHADERS", overlay.c draw_build) ---- */
 static uint8_t *s_bld_px;
 static uint32_t s_bld_w, s_bld_h;
@@ -977,19 +984,19 @@ static int build_overlay(uint32_t sw, uint32_t sh, VkrOverlay *o)
         chamfer(0, 0, (int)w, (int)h, U(22), C_PANEL, C_BAND_EDGE, U(2) > 1 ? U(2) : 2);
         {
             const char *t = T("PREPARING SHADERS");
-            text((w - text_w(t, (float)U(28))) / 2, U(18), t, (float)U(28), C_WHITE);
+            text_mid(w, U(18), t, (float)U(28), C_WHITE);
             t = T("Building shaders so the game plays smoothly.");
-            text((w - text_w(t, (float)U(17))) / 2, U(62), t, (float)U(17), C_TEXT);
+            text_mid(w, U(62), t, (float)U(17), C_TEXT);
         }
         bx0 = U(40); bx1 = (int)w - U(40); by = U(96);
         fill(bx0, by, bx1, by + U(22), RGB(16, 44, 86));
         fillx = total > 0 ? bx0 + (int)((double)(bx1 - bx0) * done / total) : bx0;
         fill(bx0, by, fillx, by + U(22), C_CYAN);
         snprintf(line, sizeof line, T("%d of %d"), done, total);
-        text((w - text_w(line, (float)U(17))) / 2, U(126), line, (float)U(17), C_WHITE);
+        text_mid(w, U(126), line, (float)U(17), C_WHITE);
         {
             const char *t = T("First start only. B or Esc: play now, the rest builds behind.");
-            text((w - text_w(t, (float)U(14))) / 2, (int)h - U(40), t, (float)U(14), C_DIM);
+            text_mid(w, (int)h - U(40), t, (float)U(14), C_DIM);
         }
         s_px = keep; s_w = kw; s_h = kh; s_u = ku;
     }

@@ -340,7 +340,7 @@ void nv2a_pfb_flush_wait(volatile uint32_t *reg,
                          Nv2aPfbFlushSafePoint safe_point)
 {
     int diagnostic;
-    DWORD started, last;
+    DWORD started, last, seen;
     if (!reg || !safe_point) {
         fprintf(stderr, "[PFB-WAIT] flush register and safe point are required\n");
         abort();
@@ -352,7 +352,7 @@ void nv2a_pfb_flush_wait(volatile uint32_t *reg,
 
     counter_increment(&s_waits);
     diagnostic = InterlockedCompareExchange(&s_wait_diag, 0, 0) == 1;
-    started = last = GetTickCount();
+    started = last = seen = GetTickCount();
     while ((uint32_t)InterlockedCompareExchange((volatile LONG *)reg, 0, 0)
            & NV2A_PFB_FLUSH_BUSY_MASK) {
         enum PfbWake wake = pfb_flush_wait_once();
@@ -371,6 +371,11 @@ void nv2a_pfb_flush_wait(volatile uint32_t *reg,
         if ((uint32_t)InterlockedCompareExchange((volatile LONG *)reg, 0, 0)
             & NV2A_PFB_FLUSH_BUSY_MASK) {
             DWORD now = GetTickCount();
+            /* These checks run every few ms, so a long gap between two of them means the whole program stood still:
+             * Android freezes an app that is behind another one, a PC sleeps. That time is not the GPU's: counted,
+             * coming back to the game after 30 s ended it here (2026-12-23). */
+            if ((DWORD)(now - seen) > 1000u) { started += now - seen; last += now - seen; }
+            seen = now;
             if ((DWORD)(now - started) >= NV2A_PFB_WAIT_LIMIT_MS) {
                 fprintf(stderr, "[PFB-WAIT] acknowledgement timed out after %lu ms:"
                                 " register=%08X last_flip_hold=%ld; busy bit remains set\n",
