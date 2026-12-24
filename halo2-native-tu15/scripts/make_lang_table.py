@@ -14,7 +14,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LANGS = ['ja', 'de', 'fr', 'es', 'it', 'ko', 'zh']   # h2_lang.h's order after English
-SOURCES = ['src/main.c', 'src/overlay.c', 'src/settings_table.h', 'src/settings_ui.c', 'src/halo_ui.c', 'src/keybinds.c', 'native/config/config.c', 'native/config/extras.c', 'native/config/voices.c', 'installer/halo2_voices.c',
+SOURCES = ['src/main.c', 'src/h2_maps.c', 'src/overlay.c', 'src/settings_table.h', 'src/settings_ui.c', 'src/halo_ui.c', 'src/keybinds.c', 'native/config/config.c', 'native/config/extras.c', 'native/config/voices.c', 'installer/halo2_voices.c',
            'linux-game/linux_menu.c', 'android/app/java/org/halo2recomp/game/MainActivity.java',
            'android/app/java/org/halo2recomp/game/SettingsMenu.java', 'android/app/java/org/halo2recomp/game/TouchEditor.java',
            'android/app/java/org/halo2recomp/game/TouchPad.java']   # the Linux and Android menus

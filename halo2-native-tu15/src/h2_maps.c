@@ -31,7 +31,7 @@
 #include <string.h>
 #include "gen/recomp_types.h"
 #include "settings.h"
-#if defined(H2_LINUX_SERVER)
+#if defined(H2_MAPS_NO_TR)               /* the dedicated server (linux-server/CMakeLists.txt) */
 #define T(s) (s)                        /* no menus, so no translations in it */
 #else
 #include "h2_lang.h"

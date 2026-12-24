@@ -717,7 +717,12 @@ static void draw_prompt_box(int bx, int by, int bw, int bh)
         int y0 = by + bh - U(78), on = s_quit_yes == i;
         chamfer(x0, y0, x0 + w, y0 + U(44), U(8), on ? C_LIT : C_HELP_BG, on ? C_LIT_EDGE : C_EDGE,
                 U(1.5f) > 0 ? U(1.5f) : 1);
-        text(x0 + (w - text_w(s, (float)U(22))) / 2, y0 + U(10), s, (float)U(22), on ? C_YELLOW : C_TEXT);
+        {
+            float px = (float)U(22), tw = text_w(s, px), room = (float)(w - 2 * U(10));
+            int top = y0 + U(10);
+            if (tw > room) { top += (int)(px * (1 - room / tw) * 0.6f); px *= room / tw; tw = text_w(s, px); }
+            text(x0 + (w - tw) / 2, top, s, px, on ? C_YELLOW : C_TEXT);
+        }
         s_hit_yes[i][0] = x0; s_hit_yes[i][1] = y0; s_hit_yes[i][2] = x0 + w; s_hit_yes[i][3] = y0 + U(44);
     }
 }

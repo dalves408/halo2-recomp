@@ -89,6 +89,7 @@ set(H2_SERVER_SOURCES
 include(${CMAKE_CURRENT_SOURCE_DIR}/lcdserverhub/lcdserverhub.cmake)
 list(APPEND H2_SERVER_SOURCES ${LCDSERVERHUB_SOURCES})
 add_executable(h2server ${H2_SERVER_SOURCES} ${H2_COREMATH_OBJECTS} $<TARGET_OBJECTS:h2_gen>)
+set_source_files_properties(${H2_ROOT}/src/h2_maps.c PROPERTIES COMPILE_DEFINITIONS "H2_MAPS_NO_TR=1")   # no menus, no h2_lang.c
 target_include_directories(h2server BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/compat)
 target_include_directories(h2server PRIVATE ${H2_ROOT}/src ${H2_ROOT}/src/recomp ${XBOXRECOMP_DIR}/include ${XBOXRECOMP_DIR}/src ${XBOXRECOMP_DIR}/src/kernel
     ${CMAKE_CURRENT_SOURCE_DIR} ${LCDSERVERHUB_DIR})

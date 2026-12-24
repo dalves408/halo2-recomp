@@ -368,7 +368,8 @@ public class MainActivity extends SDLActivity {
     /* The menu closed with a new language: "RESTART GAME" (the PC's F1 menu asks the same, overlay.c open_restart).
      * YES ends the game as Quit game does and RestartActivity (its own process) opens the app again. */
     private android.app.AlertDialog mMapsAsking;
-    private android.widget.Toast mMapsToast;
+    private TextView mMapsLine;
+    private long mMapsLineUntil;
 
     /* twice a second: a community map to download or the maps of a disc this game lacks, and a download's progress */
     private void mapsTick() {
@@ -382,10 +383,24 @@ public class MainActivity extends SDLActivity {
             }
         } catch (Throwable t) { return; }
         if (line != null) {
-            if (mMapsToast != null) mMapsToast.cancel();
-            mMapsToast = android.widget.Toast.makeText(this, line, android.widget.Toast.LENGTH_SHORT);
-            mMapsToast.show();
-        }
+            if (mMapsLine == null) {        /* one steady line at the bottom (a toast fades in and out at each percent) */
+                int p = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 10, getResources().getDisplayMetrics());
+                mMapsLine = new TextView(this);
+                mMapsLine.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
+                mMapsLine.setTypeface(Typeface.DEFAULT_BOLD);
+                mMapsLine.setTextColor(Color.WHITE);
+                mMapsLine.setPadding(2 * p, p, 2 * p, p);
+                mMapsLine.setBackgroundColor(0xE0061836);
+                android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+                lp.bottomMargin = 2 * p;
+                addContentView(mMapsLine, lp);
+            }
+            mMapsLine.setText(line);
+            mMapsLine.setVisibility(android.view.View.VISIBLE);
+            mMapsLineUntil = android.os.SystemClock.uptimeMillis() + 6000;
+        } else if (mMapsLine != null && android.os.SystemClock.uptimeMillis() > mMapsLineUntil)
+            mMapsLine.setVisibility(android.view.View.GONE);
         if (ask == null) return;
         String[] s = ask.split("\n", 3);
         if (s.length < 3) return;

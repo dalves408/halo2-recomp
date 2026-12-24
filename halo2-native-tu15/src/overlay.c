@@ -1681,7 +1681,7 @@ static void draw_quit(HDC hdc, int w, int h, RECT *box)
     const char *BTN[2] = { "NO", "YES" };
     int bbw = 130;
 
-    if (s_maps_kind) { BTN[0] = "NOT NOW"; BTN[1] = s_maps_kind == 2 ? "ADD FROM DISC" : "DOWNLOAD"; bbw = 190; }
+    if (s_maps_kind) { BTN[0] = "NOT NOW"; BTN[1] = s_maps_kind == 2 ? "ADD FROM DISC" : "DOWNLOAD"; bbw = 230; }
     if ((float)h / 640.0f < sc) sc = (float)h / 640.0f;
     ui_fonts_make(&f, sc);
     bw = ui_px(&f, s_maps_kind ? 620 : 440);

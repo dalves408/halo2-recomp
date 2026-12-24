@@ -3,7 +3,7 @@
 #  - DejaVu Sans Bold at 48 px: Latin-1 (32..126, 160..255) and the other non-CJK letters the translations use;
 #  - Noto Sans CJK Bold at 32 px (the menu draws at 20-30 px, so 32 keeps them sharp at a third of the size):
 #    the Japanese, Korean and Chinese letters of the translations the menu draws (lang/ui_strings.json rows whose
-#    English is in linux_menu.c or keybinds.c) and of the language names (src/h2_lang.c).
+#    English is in linux_menu.c, keybinds.c or h2_maps.c) and of the language names (src/h2_lang.c).
 #    Chinese-only letters come from the Traditional Chinese face, Hangul from the Korean one, the rest from the
 #    Japanese one.
 # Needs Pillow. Licences: DejaVu (Bitstream Vera licence) and Noto CJK (SIL Open Font License 1.1); both notices
@@ -19,7 +19,7 @@ def src(rel):
     s = open(os.path.join(ROOT, rel), encoding='utf-8', errors='replace').read()
     return re.sub(r'"\s*\n\s*"', '', s)
 
-drawn = src('linux-game/linux_menu.c') + src('src/keybinds.c')
+drawn = src('linux-game/linux_menu.c') + src('src/keybinds.c') + src('src/h2_maps.c')
 rows = json.load(open(os.path.join(ROOT, 'lang/ui_strings.json'), encoding='utf-8'))
 lit = lambda en: '"' + en.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n') + '"'
 want, zh_only = set(), set()
