@@ -20,7 +20,7 @@ extern const char *const h2_lang_name[H2_LANG_COUNT];
 /* The index for a settings.ini code; English for anything else. */
 int h2_lang_from_code(const char *code);
 /* The index saved in settings.ini at path (English when there is none). */
-int h2_lang_load(const char *ini_path);
+int h2_lang_load(const char *ini_path, int def);     /* def: when the file has none */
 void h2_lang_save(const char *ini_path, int lang);
 
 /* The menus' language from now on, and now. */

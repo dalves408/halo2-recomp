@@ -276,7 +276,7 @@ static const WCHAR *code_text(DWORD code)
     switch (code) {
     case 2: return L"The disc image or folder could not be found.";
     case 3: return L"That file is not an Xbox disc image.";
-    case 4: return L"That is not the supported Halo 2 disc (USA, Europe).";
+    case 4: return L"That is not a supported Halo 2 disc (USA, Europe; Spain; Germany).";
     case 5: return L"The disc image is damaged or incomplete.";
     case 6: return L"The game files could not be written to the game's folder. Put the game in a folder you can "
                    L"write to (not Program Files).";
@@ -433,7 +433,7 @@ int h2_first_setup(void)
     WCHAR discs[MAX_DISCS][MAX_PATH], wroot[MAX_PATH];
     Job j;
     WCHAR msg[1024];
-    int server, have, n = 0, i, used = -1;
+    int server, have, n = 0, i, used = -1, usa_first = 0;
 
     if (h2_dev_layout() || getenv("H2_FRAME_HWND"))
         return 1;
@@ -467,6 +467,14 @@ int h2_first_setup(void)
             return 0;
         }
         /* a Halo 2 disc image named or found (beside the program, or where it was started), before asking */
+        /* twice when there are several: first for the USA/Europe disc (H2_USA_FIRST, halo2_import.c), then for another
+         * region's; a named image is taken as it is */
+        {
+            WCHAR g[MAX_PATH], pk[MAX_PATH];
+            named_discs(g, pk);
+            usa_first = n > 1 && !g[0];
+            if (usa_first) SetEnvironmentVariableA("H2_USA_FIRST", "1");
+        }
         for (i = 0; i < n && !have; i++) {
             DWORD code;
             say_w("[SETUP] no game files yet: trying %s\n", discs[i]);
@@ -477,6 +485,8 @@ int h2_first_setup(void)
                 say("[SETUP] game files ready (every file checked)\n");
                 have = 1;
                 used = i;
+            } else if ((code == 3 || code == 4) && usa_first) {
+                if (i == n - 1) { usa_first = 0; SetEnvironmentVariableA("H2_USA_FIRST", NULL); i = -1; }
             } else if (code == 3 || code == 4) {
                 say_w("[SETUP] %s is not the Halo 2 disc\n", discs[i]);
             } else {
@@ -490,18 +500,19 @@ int h2_first_setup(void)
                 break;                  /* the game, the tray server: the picker below says it again and asks */
             }
         }
+        SetEnvironmentVariableA("H2_USA_FIRST", NULL);
         if (!have && s_cli) {
             char t[MAX_PATH + 400];
             snprintf(t, sizeof t,
                      "[SETUP] No game files yet, and no Halo 2 disc image in %s.\n"
-                     "[SETUP] Put your Halo 2 disc image (.iso or .xiso; Halo 2 USA/Europe) in that folder and start "
+                     "[SETUP] Put your Halo 2 disc image (.iso or .xiso; Halo 2 USA/Europe, Spain or Germany) in that folder and start "
                      "the server again. The Halo 2 Multiplayer Map Pack disc image can go beside it (optional).\n", root);
             say(t);
             return 0;
         }
         if (!have) {
             fprintf(stderr, "[SETUP] no game files yet: asking for the disc\n");
-            if (MessageBoxW(NULL, L"Halo 2 needs your own Halo 2 disc (USA, Europe), once.\n\n"
+            if (MessageBoxW(NULL, L"Halo 2 needs your own Halo 2 disc (USA, Europe; Spain; Germany), once.\n\n"
                                   L"Next, pick its disc image (.iso or .xiso), or default.xbe in a folder of the disc's "
                                   L"files. The game copies the 79 files it uses (about 4.7 GB) into game_files beside it "
                                   L"and checks each one. Title update 1.5 is made from the disc.",

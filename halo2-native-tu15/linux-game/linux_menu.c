@@ -395,6 +395,7 @@ static const char *voices_help(int lang)
     static Uint64 at;
     Uint64 now = SDL_GetTicks();
     if (lang != last || now - at > 2000) { last = lang; at = now; have = h2_voices_installed(getenv("H2_DIR"), lang, NULL, 0); }
+    if (!lang && have) return NULL;         /* English is the game's own: the row's plain help */
     return T(have ? "Text and campaign voices: you have this language's voice pack. The game changes the next time it starts."
                   : "Text only. The campaign's voices in this language need a voice pack: add one in the Halo 2 Settings app.");
 }
@@ -409,7 +410,7 @@ static const Text *row_text(int r)
     t.label = T(e->label);
     t.help = T(e->help);
     if (is_hires_row(r) && hires_help()) t.help = hires_help();
-    if (!strcmp(e->name, "language") && app_menu_value("language") > 0) t.help = voices_help(app_menu_value("language"));
+    if (!strcmp(e->name, "language") && voices_help(app_menu_value("language"))) t.help = voices_help(app_menu_value("language"));
     return &t;
 }
 

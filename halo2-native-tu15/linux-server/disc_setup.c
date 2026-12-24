@@ -219,6 +219,9 @@ int h2_disc_setup(const char *root, int desktop)
             return 1;
         }
         snprintf(dest, sizeof dest, "%s/game_files", root);
+        /* twice when there are several: first for the USA/Europe disc (H2_USA_FIRST, halo2_import.c), then for another
+         * region's; a named image is taken as it is */
+        if (n > 1 && !(game_env && *game_env)) setenv("H2_USA_FIRST", "1", 1);
         for (i = 0; i < n; i++) {
             char *argv[] = { tool, "--prepare", discs[i], dest, NULL };
             char msg[PATH_MAX + 128];
@@ -232,6 +235,10 @@ int h2_disc_setup(const char *root, int desktop)
                 break;
             }
             if (code == 3 || code == 4) {            /* another disc: try the next image */
+                if (getenv("H2_USA_FIRST")) {
+                    if (i == n - 1) { unsetenv("H2_USA_FIRST"); i = -1; }
+                    continue;
+                }
                 fprintf(stderr, "[SETUP] %s is not the Halo 2 disc\n", base_name(discs[i]));
                 continue;
             }
@@ -240,10 +247,11 @@ int h2_disc_setup(const char *root, int desktop)
             notify("The game files could not be set up. See the server's log.");
             return 1;
         }
+        unsetenv("H2_USA_FIRST");
         if (stat("game_files/default.xbe", &st) != 0) {
             fprintf(stderr,
                     "[SETUP] %s/game_files/default.xbe not found, and no Halo 2 disc image to set it up from.\n"
-                    "[SETUP] Put your Halo 2 disc image (.iso or .xiso; Halo 2 USA/Europe) in %s and start again,\n"
+                    "[SETUP] Put your Halo 2 disc image (.iso or .xiso; Halo 2 USA/Europe, Spain or Germany) in %s and start again,\n"
                     "[SETUP] or copy game_files/ from a Halo 2 Recomp install there. The Halo 2 Multiplayer Map Pack\n"
                     "[SETUP] disc image can go beside it (optional).\n", root, root);
             notify("No Halo 2 disc image found. Put your Halo 2 disc image (.iso) in the server's folder.");

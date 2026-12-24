@@ -383,6 +383,10 @@ void app_menu_boot(void)
     char p[1024], line[256];
     FILE *f;
     int i;
+    {   /* a game set up from another region's disc starts in that disc's language (h2_voices.h) */
+        extern int h2_voices_default(const char *root);
+        s_set[S_LANG].value = h2_voices_default(getenv("H2_DIR"));
+    }
     if (settings_path(p, sizeof p) && (f = fopen(p, "r")) != NULL) {
         while (fgets(line, sizeof line, f)) {
             char *eq = strchr(line, '=');
@@ -838,13 +842,13 @@ JNIEXPORT jstring JNICALL Java_org_halo2recomp_game_MainActivity_nativeMapsNote(
     (void)cls;
     return h2_maps_note(&seq, line, sizeof line) ? (*env)->NewStringUTF(env, line) : NULL;
 }
-/* which languages have a voice pack (h2_voices.h): bit <language index> */
+/* which languages have a voice pack (h2_voices.h): bit <language index> (0: the English ones) */
 JNIEXPORT jint JNICALL Java_org_halo2recomp_game_MainActivity_nativeVoicePacks(JNIEnv *env, jclass cls)
 {
     extern int h2_voices_installed(const char *root, int lang, char *out, size_t n);
     int i, bits = 0;
     (void)env; (void)cls;
-    for (i = 1; i < 8; i++) if (h2_voices_installed(getenv("H2_DIR"), i, NULL, 0)) bits |= 1 << i;
+    for (i = 0; i < 8; i++) if (h2_voices_installed(getenv("H2_DIR"), i, NULL, 0)) bits |= 1 << i;
     return bits;
 }
 JNIEXPORT jint JNICALL Java_org_halo2recomp_game_MainActivity_nativeSettingValue(JNIEnv *env, jclass c, jstring name)

@@ -590,6 +590,12 @@ struct XboxGame {
         for (const char *nm : XBOX_MAPS) {
             auto f = std::make_unique<Mapped>();
             fs::path p = dir / nm;
+            std::error_code ec;
+            if (!fs::exists(p, ec))      /* a game from another region's disc keeps its campaign maps in Voices/<Language> */
+                for (const char *lang : { "Spanish", "German" }) {
+                    fs::path v = fs::absolute(dir, ec) / ".." / ".." / "Voices" / lang / nm;
+                    if (fs::exists(v, ec)) { p = v; break; }
+                }
             if (!f->open(p) || !f->n) throw Fatal(3, std::string("the game's ") + nm + " is missing (" + p.string() + ")");
             raw[nm] = View{ f->p, f->n };
             maps[nm] = std::make_unique<Map>(std::string("X/") + nm, View{ f->p, f->n });
@@ -1832,6 +1838,28 @@ static const struct { const char *name, *sha1; } VISTA_FILES[] = {
     { "mainmenu.map", "8230517063a1fda858288155d523ce734481d285" },
 };
 static const char *const TESTED_SHA1[2] = { "942edd3a8d0181fd5bf694d5d2245cc597feefb8", "def6ba79de03ce1d815816d6c34f46e73bc31801" };
+/* A few models carry addresses of Bungie's own tools' memory, left in the shipped maps and read by nobody; each region's
+ * disc has others. A game set up from the Spanish or German disc (issue #63) gets the USA/Europe disc's here, or its two
+ * maps would have another checksum than every other player's and could not be played together. */
+static const struct { uint32_t at, value; } TOOL_ADDRESSES[2][24] = {
+    { /* needle.map */
+      { 0x35eba58, 0x0bdee1e0 }, { 0x35eba80, 0x0bdee240 }, { 0x35ebb24, 0x0bdee340 }, { 0x35ed4b8, 0x0bfe52b0 },
+      { 0x35ed4dc, 0x0bfe52d0 }, { 0x35eef58, 0x0bebad50 }, { 0x35eef7c, 0x0bebad70 }, { 0x35eefe8, 0x0bebade0 },
+      { 0x35ef00c, 0x0bebae00 }, { 0x35ef078, 0x0bebae70 }, { 0x35ef09c, 0x0bebae90 }, { 0x35ef0ec, 0x0bb3e6a8 },
+      { 0x373e968, 0x1254bd00 }, { 0x373e990, 0x1254bd60 }, { 0x373ea34, 0x1241fba0 }, { 0x3740c78, 0x12674610 },
+      { 0x3740ca0, 0x12674670 }, { 0x3740d44, 0x1255e270 }, { 0x3741b48, 0x12673350 }, { 0x3741b70, 0x126733b0 },
+      { 0x3741c14, 0x126734b0 }, { 0x37421b8, 0x12338890 }, { 0x37421e0, 0x123388f0 }, { 0x3742284, 0x123389f0 },
+    },
+    { /* street_sweeper.map */
+      { 0x4616e68, 0x0e3c1540 }, { 0x4616e90, 0x0e3c15a0 }, { 0x4616f34, 0x0e3c16a0 }, { 0x461d858, 0x0bab58c0 },
+      { 0x461d880, 0x0bab5a20 }, { 0x461d924, 0x0bab5b40 }, { 0x461e6a8, 0x0babcd30 }, { 0x461e6d0, 0x0babce90 },
+      { 0x461e774, 0x0bd21000 }, { 0x4621e78, 0x0db9c100 }, { 0x4621e9c, 0x0db9c120 }, { 0x4621f08, 0x0db9c190 },
+      { 0x4621f2c, 0x0db9c1b0 }, { 0x4621f7c, 0x0db98e98 }, { 0x4625af8, 0x0ce17ab0 }, { 0x4625b1c, 0x0ce17ad0 },
+      { 0x4626038, 0x0ce57500 }, { 0x462605c, 0x0ce57520 }, { 0x462d258, 0x0be42620 }, { 0x462d280, 0x0be42680 },
+      { 0x462d324, 0x0be42780 }, { 0x47f04e8, 0x0be4a750 }, { 0x47f0510, 0x0be4a8b0 }, { 0x47f05b4, 0x0be4aa30 },
+    },
+};
+
 
 static bool write_file(const fs::path &p, const Bytes &b)
 {
@@ -1856,6 +1884,15 @@ static std::string sha1_hex(const Bytes &b)
     std::string s; char t[3];
     for (int i = 0; i < 20; i++) { snprintf(t, 3, "%02x", h[i]); s += t; }
     return s;
+}
+static void same_as_usa(Bytes &b, int j, uint32_t (*sum)(const Bytes &), const char *tested) {
+    Bytes c = b;
+    for (auto &a : TOOL_ADDRESSES[j]) {
+        if (a.at + 4 > c.size()) return;
+        w32(&c[a.at], a.value);
+    }
+    w32(&c[0x2d0], 0); w32(&c[0x2d0], sum(c));
+    if (sha1_hex(c) == tested) { b = std::move(c); printf("   the USA/Europe disc's addresses put in\n"); }
 }
 
 static int run(const fs::path &vsrc, const fs::path &xdir, const fs::path &outdir)
@@ -1898,6 +1935,7 @@ static int run(const fs::path &vsrc, const fs::path &xdir, const fs::path &outdi
             progress((stage ? MAP_BYTES[0] : 0) + MAP_BYTES[stage] * (uint64_t)d / (uint64_t)std::max(t, 1), MAP_BYTES[0] + MAP_BYTES[1]);
         });
         for (auto &kv : B.stats) printf("   %llu %s\n", (unsigned long long)kv.second, kv.first.c_str());
+        if (sha1_hex(b) != TESTED_SHA1[j]) same_as_usa(b, j, Builder::xor_checksum, TESTED_SHA1[j]);
         std::string h = sha1_hex(b);
         printf("  %s: %zu bytes, sha1 %s (%s)\n", jobs[j].vista, b.size(), h.c_str(),
                h == TESTED_SHA1[j] ? "the same as the tested build" : "NOT the tested build: another disc or game version");

@@ -46,7 +46,7 @@ sed -i 's/\r$//' "$A"/usr/share/halo2-server/service/*
 cp "$LS/h2server.png" "$A/halo2-server.png"
 cp "$LS/h2server.png" "$A/usr/bin/h2server.png"
 G=$SRC/linux-game/appimage
-cp "$G/setup.py" "$G/side.png" "$SRC/installer/manifest.h" "$SRC/installer/mappack_manifest.h" "$A/usr/share/halo2-server/"
+cp "$G/setup.py" "$G/side.png" "$SRC/installer/manifest.h" "$SRC/installer/regions.h" "$SRC/installer/mappack_manifest.h" "$A/usr/share/halo2-server/"
 sed -i 's/\r$//' "$A/usr/share/halo2-server/setup.py"
 sed -n 's/^#define H2N_VERSION "\(.*\)"/\1/p' "$SRC/src/version.h" > "$A/usr/share/halo2-server/version"
 cp "$HERE/AppRun" "$A/AppRun"

@@ -169,7 +169,7 @@ public class VoicesActivity extends Activity {
                     int m = Integer.parseInt(p[0]);
                     mBar.setProgress(m);
                     int l = index(p.length > 1 ? p[1] : "");
-                    mStatus.setText(mText[T_COPYING] + "  " + (l > 0 ? SettingsMenu.LANG_NAMES[l] + "  " : "") + m / 10 + "%");
+                    mStatus.setText(mText[T_COPYING] + "  " + (l >= 0 ? SettingsMenu.LANG_NAMES[l] + "  " : "") + m / 10 + "%");
                 } catch (Exception e) { }
                 mBar.postDelayed(this, 250);
             }
@@ -178,7 +178,7 @@ public class VoicesActivity extends Activity {
 
     private static int index(String code) {
         for (int i = 0; i < CODES.length; i++) if (CODES[i].equals(code)) return i;
-        return 0;
+        return -1;
     }
 
     private void finished(int code) {

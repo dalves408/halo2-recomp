@@ -24,7 +24,7 @@ for f in "$SRC"/linux-server/service/*; do case "$f" in *.before*|*.bak*) ;; *) 
 cp "$SRC/linux-server/lcdserverhub/install/lcd-hub-install.sh" "$D/service/"   # the LCD hub's installer (lcdserverhub repo)
 # Setup (the same window as the Linux AppImages', in its service mode) and its art and disc lists
 cp "$SRC/linux-game/appimage/setup.py" "$SRC/linux-game/appimage/side.png" "$SRC/installer/manifest.h" \
-   "$SRC/installer/mappack_manifest.h" "$D/service/"
+   "$SRC/installer/mappack_manifest.h" "$SRC/installer/regions.h" "$D/service/"
 sed -n 's/^#define H2N_VERSION "\(.*\)"/\1/p' "$SRC/src/version.h" > "$D/service/version"
 cp "$HERE/setup" "$D/setup"
 sed -i 's/\r$//' "$D/setup" "$D/service/setup.py"

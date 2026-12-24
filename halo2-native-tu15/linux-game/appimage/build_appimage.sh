@@ -54,7 +54,7 @@ mkdir -p "$A/usr/share/halo2-recomp"
 cp "$SRC/linux-game/appimage/shader_keys_linux.bin" "$A/usr/share/halo2-recomp/shader_keys.bin"
 cp "$SRC/android/shader_vs_pack.bin" "$A/usr/share/halo2-recomp/shader_vs_pack.bin"
 # Setup: the window, its art, the Steam library art (a Steam Deck's Game Mode), and the supported discs' file lists
-cp "$HERE/setup.py" "$HERE/settings_app.py" "$HERE/h2_identity.py" "$SRC/lang/ui_strings.json" "$SRC/lang/settings_app_strings.json" "$HERE/side.png" "$HERE"/steam_*.png "$SRC/installer/texture_payload.iss" "$SRC/installer/manifest.h" "$SRC/installer/mappack_manifest.h" "$A/usr/share/halo2-recomp/"
+cp "$HERE/setup.py" "$HERE/settings_app.py" "$HERE/h2_identity.py" "$SRC/lang/ui_strings.json" "$SRC/lang/settings_app_strings.json" "$HERE/side.png" "$HERE"/steam_*.png "$SRC/installer/texture_payload.iss" "$SRC/installer/manifest.h" "$SRC/installer/regions.h" "$SRC/installer/mappack_manifest.h" "$A/usr/share/halo2-recomp/"
 sed -i 's/\r$//' "$A/usr/share/halo2-recomp/setup.py" "$A/usr/share/halo2-recomp/settings_app.py" "$A/usr/share/halo2-recomp/h2_identity.py"
 echo "$VER" > "$A/usr/share/halo2-recomp/version"
 # Python 3.12 + Tk, made inside the chroot (its ldd sees the chroot's libraries)

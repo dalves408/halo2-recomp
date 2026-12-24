@@ -5,7 +5,8 @@
  * <source> is that disc's image (.iso: a full Redump image or a plain XISO) or a folder holding its files. Only the 15
  * campaign maps and single_player_shared.map differ between the discs of the 1.0 game: they go to
  * <install dir>\Voices\<Language>\ (src/h2_voices.h), and the game uses them while its Language setting is that
- * language. The game's own files are not touched. The folder is filled under a .part name and renamed once every file
+ * language. A game set up from another region's disc (halo2_import.c, issue #63) has no English campaign files: for it
+ * the USA/Europe disc's go to their usual place, game_files\maps. The game's own files are not touched. The folder is filled under a .part name and renamed once every file
  * is right, so a stopped copy is never taken for a pack.
  *
  * The discs in voices_manifest.h are known by their file sizes: their language is found here and every file is
@@ -15,7 +16,7 @@
  *
  * stdout: "LANG <code> <name>", "PROGRESS done total", "ERROR <text>", "OK <text>". Exit codes: 0 ok, 2 source not found,
  * 3 not an Xbox disc image, 4 not a Halo 2 disc of this version, 5 files missing or damaged, 6 cannot write or not
- * enough space, 7 the language is not known (use --lang), 8 the English disc: nothing to add. */
+ * enough space, 7 the language is not known (use --lang), 8 the English disc, and the game has its voices. */
 #include <windows.h>
 #include <bcrypt.h>
 #include <shlobj.h>
@@ -204,8 +205,23 @@ static int copy_entry(int k, const unsigned char *want, const WCHAR *dst, int co
 static void dir_of(const WCHAR *root, int lang, const WCHAR *ext, WCHAR *out)
 {
     WCHAR n[40];
+    if (!lang && !ext[0]) { swprintf_s(out, MAX_PATH, L"%s\\game_files\\maps", root); return; }
     MultiByteToWideChar(CP_ACP, 0, NAME[lang], -1, n, 40);
     swprintf_s(out, MAX_PATH, L"%s\\Voices\\%s%s", root, n, ext);
+}
+/* 1: the game has the English campaign files, or is not a set-up game's folder (nothing to add them to) */
+static int english_there(const WCHAR *root)
+{
+    WCHAR dir[MAX_PATH], n[80], p[MAX_PATH];
+    int k;
+    dir_of(root, 0, L"", dir);
+    if (GetFileAttributesW(dir) == INVALID_FILE_ATTRIBUTES) return 1;
+    for (k = 0; k < VO_FILES; k++) {
+        MultiByteToWideChar(CP_ACP, 0, VO_NAME[k], -1, n, 80);
+        swprintf_s(p, MAX_PATH, L"%s\\%s", dir, n);
+        if (GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES) return 0;
+    }
+    return 1;
 }
 /* the pack's files in a folder (only ours: anything else a player put there stays) and the folder when it is empty */
 static void clear_dir(const WCHAR *dir)
@@ -252,7 +268,8 @@ int wmain(int argc, wchar_t **argv)
         if (k == VO_FILES) disc = i;
     }
     if (disc >= 0) lang = VO_DISC[disc].lang;
-    if (lang == 0) { printf("LANG en English\nERROR This is the English disc: its voices are already in the game.\n"); return 8; }
+    if (!GetFullPathNameW(argv[2], MAX_PATH, root, NULL)) wcscpy_s(root, MAX_PATH, argv[2]);
+    if (lang == 0 && english_there(root)) { printf("LANG en English\nERROR This is the English disc: its voices are already in the game.\n"); return 8; }
     if (disc < 0) {
         if (want_lang < 0) { printf("ERROR This disc is not known yet: choose the language it speaks.\n"); return 7; }
         lang = want_lang;
@@ -265,7 +282,6 @@ int wmain(int argc, wchar_t **argv)
     fflush(stdout);
     for (k = 0; k < VO_FILES; k++) need += g_disc[k].size;
     g_total = need;
-    if (!GetFullPathNameW(argv[2], MAX_PATH, root, NULL)) wcscpy_s(root, MAX_PATH, argv[2]);
     dir_of(root, lang, L".part", part);
     dir_of(root, lang, L"", dir);
     clear_dir(part);

@@ -473,7 +473,8 @@ final class SettingsMenu extends Dialog {
         String h = mSel < s.size() ? s.get(mSel).help : mSel == s.size() ? "" :
                 "Closes Halo 2. Campaign progress since the last checkpoint is lost.";
         if (!mShowSel) h = "";
-        if (!h.isEmpty() && mSel < s.size() && s.get(mSel).key.equals("language") && s.get(mSel).value > 0)
+        if (!h.isEmpty() && mSel < s.size() && s.get(mSel).key.equals("language")
+                && (s.get(mSel).value > 0 || (voicePacks() & 1) == 0))
             h = (voicePacks() >> s.get(mSel).value & 1) != 0
                 ? "Text and campaign voices: you have this language's voice pack. The game changes the next time it starts."
                 : "Text only. The campaign's voices in this language need a voice pack: add one with Voice packs below.";
@@ -502,7 +503,7 @@ final class SettingsMenu extends Dialog {
         if (r.key.equals("voice_pack")) {
             StringBuilder b = new StringBuilder();
             int have = voicePacks();
-            for (int i = 1; i < 8; i++) if ((have >> i & 1) != 0) b.append(b.length() > 0 ? ", " : "").append(LANG_NAMES[i]);
+            for (int i = have > 1 ? 0 : 8; i < 8; i++) if ((have >> i & 1) != 0) b.append(b.length() > 0 ? ", " : "").append(LANG_NAMES[i]);
             return b.length() > 0 ? b.toString() : tr("Add from disc");
         }
         if (r.key.equals("texture_pack"))

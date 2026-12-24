@@ -344,6 +344,9 @@ class Settings:
         self.path = Path(root) / 'settings.txt'
         self.values = {r[0]: r[3] for rows in ROWS.values() for r in rows}
         self.kept = []
+        have = S.voice_packs(root)              # a game from another region's disc starts in its language
+        if have and 0 not in have:
+            self.values['language'] = have[0]
         self.load()
 
     def load(self):
@@ -714,7 +717,7 @@ class App:
                            "same.", 'textures', 'UPDATE' if older else 'DOWNLOAD AND INSTALL', self.textures)
         if self.page == GAMEPLAY:       # the campaign's voices from another region's disc, by the Language row
             have = S.voice_packs(self.dest)
-            if 'voices' not in self.job_note and have:
+            if 'voices' not in self.job_note and have not in ([], [0]):
                 self.job_note['voices'] = (self.t('Installed:') + ' ' + ', '.join(LANG_NAMES[i] for i in have), True)
             self.job_panel(box, 'Voice packs',
                            "The campaign's voices in another language, from your own Halo 2 disc of that region (about "
@@ -735,8 +738,10 @@ class App:
         if 0 <= i < len(rows):
             title, text, later = rows[i][1], rows[i][4], rows[i][5]
             lang = self.settings.values['language'] % 8
-            if rows[i][0] == 'language' and lang:
-                text = VOICES_HAVE if lang in S.voice_packs(self.dest) else VOICES_NONE
+            if rows[i][0] == 'language':
+                have = lang in S.voice_packs(self.dest)
+                if lang or not have:            # English is the game's own: the row's plain help
+                    text = VOICES_HAVE if have else VOICES_NONE
         else:
             title, text, later = *PAGES[self.page], 0
         self.text(68, help_top + 26, self.t(title), 17, CYAN, True, width=496)

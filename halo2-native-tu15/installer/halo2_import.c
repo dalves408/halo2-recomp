@@ -20,6 +20,14 @@
  * Every file in manifest.h is written to <dest_dir> and checked against its pinned size and SHA-256 as it is copied;
  * nothing else is. Progress goes to stdout as "PROGRESS done total".
  *
+ * The discs of other regions in regions.h (Spain, Germany; issue #63) are taken too. Their game program is the USA/
+ * Europe one but for its header, which is brought to that one before the patch, so <dest_dir> ends with the same
+ * default.xbe and downloader.xbe. Their 16 campaign files have that language's voices: they go where a voice pack goes,
+ * <install>\Voices\<Language> (src/h2_voices.h; <install> is <dest_dir>'s parent), and <dest_dir> is left without the
+ * English ones, which halo2_voices adds from the USA/Europe disc. With
+ * H2_USA_FIRST=1 in the environment such a disc answers 4: a program that looks through several images asks first for
+ * the USA/Europe one, then for any.
+ *
  * --prepare is the RecompLauncher "prepare" step: no window, progress as "progress <0..1> <text>" lines, exit 0 only
  * when <dest_dir> holds a complete, verified copy. The files go to a staging folder beside <dest_dir> that is swapped
  * in at the end, so a failed run never leaves a half-written game folder (an existing one is kept until then).
@@ -43,6 +51,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "manifest.h"
+#include "regions.h"
 
 #define SECTOR 2048ull
 static const unsigned long long XDVDFS_OFFSETS[] = { 0, 0x18300000ull, 0x0FD90000ull, 0x02080000ull };
@@ -69,7 +78,79 @@ static int g_disc_dl_found;
 static unsigned char *g_retail[2];          /* [0] default.xbe, [1] downloader.xbe */
 static size_t g_retail_n[2];
 static void keep_retail(int k, unsigned char *b, size_t n);
+static void entry_path(const WCHAR *dir, int i, WCHAR *out);
+static void voices_begin(void);
+static int voices_end(int ok);
+static int file_matches(const WCHAR *path, unsigned long long size, const unsigned char sha[32]);
 static unsigned char *read_all(const WCHAR *path, size_t *n);
+
+/* ---- the disc's region (regions.h): the files it has instead of manifest.h's -------------------------------------- */
+static int g_region;                        /* 0 the USA/Europe disc, else the lang of a regions.h disc */
+static int region_file(const char *path, int lang)
+{
+    int i;
+    for (i = 0; lang && i < (int)(sizeof REGION_FILES / sizeof *REGION_FILES); i++)
+        if (REGION_FILES[i].lang == lang && !strcmp(REGION_FILES[i].path, path)) return i;
+    return -1;
+}
+/* manifest entry i as it is on g_region's disc; title update 1.5's files are the same for all */
+static int region_entry(int i) { return MANIFEST[i].from ? -1 : region_file(MANIFEST[i].path, g_region); }
+static unsigned long long file_size(int i)
+{
+    int r = region_entry(i);
+    return r >= 0 ? REGION_FILES[r].size : MANIFEST[i].size;
+}
+static const unsigned char *file_sha(int i)
+{
+    int r = region_entry(i);
+    return r >= 0 ? REGION_FILES[r].sha256 : MANIFEST[i].sha256;
+}
+static unsigned long long total_bytes(void)
+{
+    unsigned long long n = 0;
+    int i;
+    for (i = 0; i < MANIFEST_COUNT; i++) n += file_size(i);
+    return n;
+}
+static const char *region_name(void)
+{
+    int i;
+    for (i = 0; i < REGION_COUNT; i++) if (REGIONS[i].lang == g_region) return REGIONS[i].name;
+    return "USA, Europe";
+}
+/* a voice file: the region's own campaign map, kept in Voices\<Language> */
+static int is_voice(int i) { return region_entry(i) >= 0 && !strncmp(MANIFEST[i].path, "maps/", 5); }
+/* <game folder>'s Voices\<Language>, ext added to its name */
+static void voices_dir(const WCHAR *game, const WCHAR *ext, WCHAR *out)
+{
+    static const WCHAR *const NAME[8] = { L"English", L"Japanese", L"German", L"French", L"Spanish", L"Italian", L"Korean", L"Chinese" };
+    WCHAR d[MAX_PATH], *sl;
+    wcscpy_s(d, MAX_PATH, game);
+    if ((sl = wcsrchr(d, L'\\')) != NULL) *sl = 0;
+    swprintf_s(out, MAX_PATH, L"%s\\Voices\\%s%s", d, NAME[g_region & 7], ext);
+}
+static WCHAR g_voice_to[MAX_PATH];          /* where the copy writes them */
+
+/* a folder's region, by its attract movie's size: every disc's is another */
+static int region_of_folder(const WCHAR *dir)
+{
+    static const char rel[] = "bink/attract_60.bik";
+    WCHAR p[MAX_PATH];
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    unsigned long long n;
+    int i, r;
+    swprintf_s(p, MAX_PATH, L"%s\\bink\\attract_60.bik", dir);
+    if (!GetFileAttributesExW(p, GetFileExInfoStandard, &a)) return 0;
+    n = ((unsigned long long)a.nFileSizeHigh << 32) | a.nFileSizeLow;
+    for (i = 0; i < REGION_COUNT; i++)
+        if ((r = region_file(rel, REGIONS[i].lang)) >= 0 && REGION_FILES[r].size == n) return REGIONS[i].lang;
+    return 0;
+}
+static int usa_first(void)
+{
+    const char *e = getenv("H2_USA_FIRST");
+    return e && *e == '1';
+}
 
 static const char *g_progress_text = "Copying game files";
 static void progress(void)
@@ -109,8 +190,10 @@ static void rel_w(const char *rel, WCHAR *out)
 static void dest_path(const char *rel, WCHAR *out)
 {
     WCHAR w[MAX_PATH];
+    int i = manifest_find(rel);
     rel_w(rel, w);
-    swprintf_s(out, MAX_PATH, L"%s\\%s", g_dest, w);
+    if (i >= 0 && is_voice(i)) swprintf_s(out, MAX_PATH, L"%s\\%s", g_voice_to, w + 5);
+    else swprintf_s(out, MAX_PATH, L"%s\\%s", g_dest, w);
 }
 
 /* ---- SHA-256 while copying ------------------------------------------------------------------------------------ */
@@ -182,8 +265,8 @@ static int copy_file_entry(int i, const WCHAR *src)
     LARGE_INTEGER sz;
     int r = 0;
     if (in == INVALID_HANDLE_VALUE) return 0;
-    if (GetFileSizeEx(in, &sz) && (unsigned long long)sz.QuadPart == MANIFEST[i].size)
-        r = copy_checked(in, MANIFEST[i].size, MANIFEST[i].sha256, MANIFEST[i].path, 1);
+    if (GetFileSizeEx(in, &sz) && (unsigned long long)sz.QuadPart == file_size(i))
+        r = copy_checked(in, file_size(i), file_sha(i), MANIFEST[i].path, 1);
     CloseHandle(in);
     return r;
 }
@@ -273,18 +356,29 @@ static int import_image(const WCHAR *source)
     unsigned long long rs;
     unsigned rsz;
     LARGE_INTEGER p;
-    int i, missing = 0;
+    int i, missing = 0, ok = 0;
     g_img = CreateFileW(source, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
     if (g_img == INVALID_HANDLE_VALUE) { printf("ERROR The disc image could not be opened.\n"); return 2; }
     if (!find_xdvdfs(&rs, &rsz)) { printf("ERROR This is not an Xbox disc image.\n"); return 3; }
     if (!walk(rs, rsz, "", 0)) { printf("ERROR The disc image is damaged or incomplete.\n"); return 5; }
-    /* the right disc: its own default.xbe, hashed in place */
+    /* the right disc: its own default.xbe, hashed in place (every region's has the same size) */
     p.QuadPart = (LONGLONG)(g_base + g_disc_xbe_sector * SECTOR);
-    if (!g_disc_xbe_found || !SetFilePointerEx(g_img, p, NULL, FILE_BEGIN) ||
-        copy_checked(g_img, DISC_XBE_SIZE, DISC_XBE_SHA256, NULL, 0) != 1) {
-        printf("ERROR This is not the supported Halo 2 disc (USA, Europe): its default.xbe differs.\n");
+    for (i = -1; g_disc_xbe_found && i < REGION_COUNT; i++) {
+        const unsigned char *sha = i < 0 ? DISC_XBE_SHA256 : REGION_FILES[region_file("default.xbe", REGIONS[i].lang)].sha256;
+        if (i >= 0 && usa_first()) break;
+        if (SetFilePointerEx(g_img, p, NULL, FILE_BEGIN) && copy_checked(g_img, DISC_XBE_SIZE, sha, NULL, 0) == 1) {
+            g_region = i < 0 ? 0 : REGIONS[i].lang;
+            ok = 1;
+            break;
+        }
+    }
+    if (!ok) {
+        printf("ERROR This is not a supported Halo 2 disc (USA, Europe; Spain; Germany): its default.xbe differs.\n");
         return 4;
     }
+    g_total = total_bytes();
+    voices_begin();
+    printf("DISC Halo 2 (%s)\n", region_name());
     {   /* the disc's own default.xbe and downloader.xbe, for the title update patch */
         unsigned char *b = malloc((size_t)DISC_XBE_SIZE);
         if (b && img_read(g_base + g_disc_xbe_sector * SECTOR, b, (DWORD)DISC_XBE_SIZE)) keep_retail(0, b, (size_t)DISC_XBE_SIZE);
@@ -297,10 +391,10 @@ static int import_image(const WCHAR *source)
     for (i = 0; i < MANIFEST_COUNT; i++) {
         int r;
         if (MANIFEST[i].from != 0 || g_have[i]) continue;
-        if (!g_disc[i].found || g_disc[i].size != MANIFEST[i].size) { if (missing++ < 5) printf("MISSING %s\n", MANIFEST[i].path); continue; }
+        if (!g_disc[i].found || g_disc[i].size != file_size(i)) { if (missing++ < 5) printf("MISSING %s\n", MANIFEST[i].path); continue; }
         p.QuadPart = (LONGLONG)(g_base + g_disc[i].sector * SECTOR);
         SetFilePointerEx(g_img, p, NULL, FILE_BEGIN);
-        r = copy_checked(g_img, MANIFEST[i].size, MANIFEST[i].sha256, MANIFEST[i].path, 1);
+        r = copy_checked(g_img, file_size(i), file_sha(i), MANIFEST[i].path, 1);
         if (r < 0) { printf("ERROR Could not write to the install folder.\n"); return 6; }
         if (!r) { if (missing++ < 5) printf("DAMAGED %s\n", MANIFEST[i].path); continue; }
         g_have[i] = 1;
@@ -345,11 +439,17 @@ static int import_folder(const WCHAR *source)
     for (i = 0; i < MANIFEST_COUNT; i++)
         if (!_stricmp(MANIFEST[i].path, "default.xbe")) tu = i;
     /* the disc's files, or the disc's files with the title update already applied */
-    if (!file_matches(t, DISC_XBE_SIZE, DISC_XBE_SHA256) &&
-        !(tu >= 0 && file_matches(t, MANIFEST[tu].size, MANIFEST[tu].sha256))) {
-        printf("ERROR This is not the supported Halo 2 disc (USA, Europe): its default.xbe differs.\n");
+    g_region = region_of_folder(root);
+    r = region_file("default.xbe", g_region);
+    if ((g_region && usa_first()) ||
+        (!file_matches(t, DISC_XBE_SIZE, r >= 0 ? REGION_FILES[r].sha256 : DISC_XBE_SHA256) &&
+         !(tu >= 0 && file_matches(t, file_size(tu), file_sha(tu))))) {
+        printf("ERROR This is not a supported Halo 2 disc (USA, Europe; Spain; Germany): its default.xbe differs.\n");
         return 4;
     }
+    g_total = total_bytes();
+    voices_begin();
+    printf("DISC Halo 2 (%s)\n", region_name());
     {   /* a retail folder: its default.xbe and downloader.xbe, for the title update patch */
         size_t n;
         unsigned char *b;
@@ -362,6 +462,7 @@ static int import_folder(const WCHAR *source)
         rel_w(MANIFEST[i].path, rel);
         swprintf_s(t, MAX_PATH, L"%s\\%s", root, rel);
         r = copy_file_entry(i, t);
+        if (!r && is_voice(i)) { entry_path(root, i, t); r = copy_file_entry(i, t); }    /* a set-up game's folder */
         if (r < 0) { printf("ERROR Could not write to the install folder.\n"); return 6; }
         if (r) { g_have[i] = 1; continue; }
         if (MANIFEST[i].from == 0 && missing++ < 5) printf("MISSING %s\n", MANIFEST[i].path);
@@ -462,11 +563,19 @@ static int sha_of(const unsigned char *b, size_t n, unsigned char out[32])
     return 1;
 }
 
-/* Keep one of the disc's own files (the retail default.xbe or downloader.xbe) when it is the known one. */
+/* Keep one of the disc's own files (the retail default.xbe or downloader.xbe) when it is the known one; another
+ * region's becomes the USA/Europe one, which the patch was made from. */
 static void keep_retail(int k, unsigned char *b, size_t n)
 {
     unsigned char got[32];
     const unsigned char *want = k ? DISC_DL_SHA256 : DISC_XBE_SHA256;
+    int i, r = region_file(k ? "downloader.xbe" : "default.xbe", g_region);
+    if (r >= 0 && n == REGION_FILES[r].size && sha_of(b, n, got) && !memcmp(got, REGION_FILES[r].sha256, 32))
+        for (i = 0; i < (int)(sizeof REGION_DELTA / sizeof *REGION_DELTA); i++)    /* its header to the USA/Europe one */
+            if (REGION_DELTA[i].lang == g_region && REGION_DELTA[i].file == k) {
+                int j;
+                for (j = 0; j < REGION_DELTA[i].n; j++) b[REGION_DELTA[i].at + j] += REGION_DELTA[i].add[j];
+            }
     if (n == (k ? DISC_DL_SIZE : DISC_XBE_SIZE) && sha_of(b, n, got) && !memcmp(got, want, 32)) {
         free(g_retail[k]);
         g_retail[k] = b;
@@ -535,7 +644,7 @@ static int write_entry(int i, const unsigned char *b, size_t n)
     WCHAR dst[MAX_PATH];
     HANDLE out;
     DWORD w;
-    if (n != MANIFEST[i].size || !sha_of(b, n, got) || memcmp(got, MANIFEST[i].sha256, 32)) return 0;
+    if (n != file_size(i) || !sha_of(b, n, got) || memcmp(got, file_sha(i), 32)) return 0;
     dest_path(MANIFEST[i].path, dst);
     if (!make_dirs_for(dst)) return -1;
     out = CreateFileW(dst, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -580,13 +689,45 @@ static void manifest_id(char out[65]);
 static void stamp_remove(const WCHAR *dir);
 static void stamp_write(const WCHAR *dir, const char *id);
 
-static int run_import(const WCHAR *source, const WCHAR *destination, const WCHAR *update, const WCHAR *existing)
+static void remove_tree(const WCHAR *dir);
+static const WCHAR *g_final;                /* --prepare: the folder the staged one becomes */
+
+/* The voices are copied under a .part name, and take their place once every file of the game is right. */
+static void voices_begin(void)
+{
+    g_voice_to[0] = 0;
+    if (!g_region) return;
+    voices_dir(g_final ? g_final : g_dest, L".part", g_voice_to);
+    remove_tree(g_voice_to);
+}
+static int voices_end(int ok)
+{
+    WCHAR dir[MAX_PATH], a[MAX_PATH], b[MAX_PATH], rel[MAX_PATH];
+    int i, done = 1;
+    if (!g_voice_to[0]) return 1;
+    if (ok) {
+        voices_dir(g_final ? g_final : g_dest, L"", dir);
+        SHCreateDirectoryExW(NULL, dir, NULL);
+        for (i = 0; i < MANIFEST_COUNT; i++) {
+            if (!is_voice(i)) continue;
+            rel_w(MANIFEST[i].path, rel);
+            swprintf_s(a, MAX_PATH, L"%s\\%s", g_voice_to, rel + 5);
+            swprintf_s(b, MAX_PATH, L"%s\\%s", dir, rel + 5);
+            if (!MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING)) done = 0;
+        }
+    }
+    remove_tree(g_voice_to);
+    g_voice_to[0] = 0;
+    return done;
+}
+
+static int import_files(const WCHAR *source, const WCHAR *destination, const WCHAR *update, const WCHAR *existing)
 {
     DWORD attr;
     int i, r;
     size_t n;
 
-    g_done = 0; g_total = MANIFEST_BYTES; g_base = 0; g_disc_xbe_found = 0; g_disc_dl_found = 0;
+    g_done = 0; g_region = 0; g_total = total_bytes(); g_base = 0; g_disc_xbe_found = 0; g_disc_dl_found = 0;
     memset(g_have, 0, sizeof g_have);
     memset(g_disc, 0, sizeof g_disc);
     wcscpy_s(g_dest, MAX_PATH, destination);
@@ -615,10 +756,21 @@ static int run_import(const WCHAR *source, const WCHAR *destination, const WCHAR
                "right one).\n");
         return 7;
     }
+    return 0;
+}
+
+static int run_import(const WCHAR *source, const WCHAR *destination, const WCHAR *update, const WCHAR *existing)
+{
+    int r = import_files(source, destination, update, existing);
+    if (!voices_end(r == 0) && !r) {
+        printf("ERROR Could not write to the install folder (is the game running?).\n");
+        r = 6;
+    }
+    if (r) return r;
     {   /* every file copied and checked: Setup's install is stamped too (see stamp_write) */
         char id[65];
         manifest_id(id);
-        if (id[0])
+        if (id[0] && !g_final)          /* --prepare stamps the folder once it is in place */
             stamp_write(g_dest, id);
     }
     printf("OK %d files\n", MANIFEST_COUNT);
@@ -658,9 +810,10 @@ static void manifest_id(char out[65])
     out[0] = 0;
     if (!sha_begin(&s)) return;
     for (i = 0; i < MANIFEST_COUNT; i++) {
+        unsigned long long size = file_size(i);
         BCryptHashData(s.h, (PUCHAR)MANIFEST[i].path, (ULONG)strlen(MANIFEST[i].path) + 1, 0);
-        BCryptHashData(s.h, (PUCHAR)&MANIFEST[i].size, sizeof MANIFEST[i].size, 0);
-        BCryptHashData(s.h, (PUCHAR)MANIFEST[i].sha256, 32, 0);
+        BCryptHashData(s.h, (PUCHAR)&size, sizeof size, 0);
+        BCryptHashData(s.h, (PUCHAR)file_sha(i), 32, 0);
     }
     sha_end(&s, h);
     for (i = 0; i < 32; i++)
@@ -669,9 +822,10 @@ static void manifest_id(char out[65])
 
 static void entry_path(const WCHAR *dir, int i, WCHAR *out)
 {
-    WCHAR rel[MAX_PATH];
+    WCHAR rel[MAX_PATH], v[MAX_PATH];
     rel_w(MANIFEST[i].path, rel);
-    swprintf_s(out, MAX_PATH, L"%s\\%s", dir, rel);
+    if (is_voice(i)) { voices_dir(dir, L"", v); swprintf_s(out, MAX_PATH, L"%s\\%s", v, rel + 5); }
+    else swprintf_s(out, MAX_PATH, L"%s\\%s", dir, rel);
 }
 
 /* The stamp: "H2PREP2 <manifest id>", then one line per manifest file, in order: its size and last-write time
@@ -701,7 +855,7 @@ static int stamp_matches(const WCHAR *dir, const char *id)
         unsigned long long want_size, want_time, size, time;
         entry_path(dir, i, path);
         if (!fgets(line, sizeof line, f) || sscanf_s(line, "%llu %llu", &want_size, &want_time) != 2 ||
-            !file_stat(path, &size, &time) || size != want_size || size != MANIFEST[i].size || time != want_time)
+            !file_stat(path, &size, &time) || size != want_size || size != file_size(i) || time != want_time)
             ok = 0;
     }
     fclose(f);
@@ -743,7 +897,7 @@ static int folder_complete(const WCHAR *dir)
     g_done = 0;
     g_total = 0;
     for (i = 0; i < MANIFEST_COUNT; i++)
-        g_total += MANIFEST[i].size;
+        g_total += file_size(i);
     g_progress_text = "Checking the game files you already have";
     for (i = 0; i < MANIFEST_COUNT; i++) {
         WCHAR path[MAX_PATH];
@@ -753,8 +907,8 @@ static int folder_complete(const WCHAR *dir)
         entry_path(dir, i, path);
         f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
         if (f != INVALID_HANDLE_VALUE) {
-            if (GetFileSizeEx(f, &sz) && (unsigned long long)sz.QuadPart == MANIFEST[i].size)
-                ok = copy_checked(f, MANIFEST[i].size, MANIFEST[i].sha256, NULL, 1) == 1;
+            if (GetFileSizeEx(f, &sz) && (unsigned long long)sz.QuadPart == file_size(i))
+                ok = copy_checked(f, file_size(i), file_sha(i), NULL, 1) == 1;
             CloseHandle(f);
         }
         if (!ok) {
@@ -766,6 +920,21 @@ static int folder_complete(const WCHAR *dir)
     g_progress_text = "Copying game files";
     g_done = g_total = 0;
     return 1;
+}
+
+/* Another region's disc over a folder with the English campaign files: they stay (they are moved to the new folder). */
+static void keep_english(const WCHAR *from, const WCHAR *to)
+{
+    WCHAR rel[MAX_PATH], a[MAX_PATH], b[MAX_PATH];
+    int i;
+    for (i = 0; i < MANIFEST_COUNT; i++) {
+        unsigned long long n, when;
+        if (!is_voice(i)) continue;
+        rel_w(MANIFEST[i].path, rel);
+        swprintf_s(a, MAX_PATH, L"%s\\%s", from, rel);
+        swprintf_s(b, MAX_PATH, L"%s\\%s", to, rel);
+        if (file_stat(a, &n, &when) && n == MANIFEST[i].size) MoveFileW(a, b);
+    }
 }
 
 static int sdk_prepare_game(const WCHAR *source, const WCHAR *destination)
@@ -783,6 +952,7 @@ static int sdk_prepare_game(const WCHAR *source, const WCHAR *destination)
     wcscpy_s(parent, MAX_PATH, dest);
     if ((sl = wcsrchr(parent, L'\\')) != NULL) { *sl = 0; SHCreateDirectoryExW(NULL, parent, NULL); }
     attr = GetFileAttributesW(dest);
+    g_region = region_of_folder(dest);  /* the folder there is checked as the disc it came from */
     manifest_id(id);
     if (id[0] && attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) &&
         !(attr & FILE_ATTRIBUTE_REPARSE_POINT)) {
@@ -805,7 +975,10 @@ static int sdk_prepare_game(const WCHAR *source, const WCHAR *destination)
     puts("progress 0.02 Checking your Xbox game source");
     fflush(stdout);
     remove_tree(stage);
+    g_final = dest;
     r = run_import(source, stage, NULL, attr != INVALID_FILE_ATTRIBUTES ? dest : NULL);
+    g_final = NULL;
+    if (!r && attr != INVALID_FILE_ATTRIBUTES) keep_english(dest, stage);
     if (r) { remove_tree(stage); return r; }
     if (attr != INVALID_FILE_ATTRIBUTES) {
         if (!(attr & FILE_ATTRIBUTE_DIRECTORY) || (attr & FILE_ATTRIBUTE_REPARSE_POINT)) {
@@ -821,6 +994,7 @@ static int sdk_prepare_game(const WCHAR *source, const WCHAR *destination)
         return 6;
     }
     if (had_old) remove_tree(backup);
+    manifest_id(id);                    /* of the disc just copied */
     if (id[0])
         stamp_write(dest, id);
     printf("progress %g Game files are ready\n", g_sdk_span);
@@ -976,7 +1150,7 @@ static void wrong_input(int code)
         NULL, NULL,
         "Pick your Halo 2 disc image, or the folder with its files: none was found there.",
         "That file is not an Xbox disc image. Pick your Halo 2 disc image (.iso or .xiso).",
-        "That is not the supported Halo 2 disc (USA, Europe), or the folder has no default.xbe.",
+        "That is not a supported Halo 2 disc (USA, Europe; Spain; Germany), or the folder has no default.xbe.",
         "The disc image is damaged or incomplete. Make a new dump of your disc and pick it.",
         NULL,
         "Title update 1.5 could not be made from this disc's files: the image may be damaged.",

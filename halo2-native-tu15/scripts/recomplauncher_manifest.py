@@ -79,7 +79,7 @@ def manifest():
         'inputs': [{
             'id': 'game',
             'role': 'game',
-            'label': 'Your Halo 2 (USA, Europe) Xbox disc image, or the folder with its files (the one that holds default.xbe).',
+            'label': 'Your Halo 2 (USA, Europe; Spain; Germany) Xbox disc image, or the folder with its files (the one that holds default.xbe).',
             'help': 'A full Redump image or a trimmed XISO. Title update 1.5 is made from it.',
             'formats': [{'type': 'file', 'extensions': ['iso', 'xiso']}, {'type': 'folder'}],
             'check': {'file': 'default.xbe', 'xdvdfs': 'default.xbe'},
@@ -146,7 +146,7 @@ def manifest():
         'exit_codes': {
             '2': 'The disc image or folder could not be found (or the game files need your disc again).',
             '3': 'That file is not an Xbox disc image.',
-            '4': 'That is not the supported Halo 2 disc (USA, Europe).',
+            '4': 'That is not a supported Halo 2 disc (USA, Europe; Spain; Germany).',
             '5': 'The disc image is damaged or incomplete.',
             '6': 'The game files could not be written to the install folder.',
             '7': "Title update 1.5 could not be made from your disc's files: the disc image may be damaged.",

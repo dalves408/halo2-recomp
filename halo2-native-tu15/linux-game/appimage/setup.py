@@ -86,8 +86,18 @@ def _manifest(name):
 
 GAME_TEXT, GAME_FILES = _manifest('manifest.h')
 _, PACK_FILES = _manifest('mappack_manifest.h')
+# the discs of other regions (installer/regions.h, issue #63): {lang: (name, [the files that differ])}
+REGION_TEXT, _rows = _manifest('regions.h')
+REGIONS = {int(l): (n, [r for r in _rows if r[3] == int(l)])
+           for l, _, n in re.findall(r'\{ (\d), "(\w\w)", "(\w+)" \}', REGION_TEXT)}
+DISC_NAMES = 'USA, Europe; ' + '; '.join(n for n, _ in REGIONS.values())
 DISC_XBE = (bytes(int(v) for v in re.search(r'DISC_XBE_SHA256\[32\] = \{([\d,]+)\}', GAME_TEXT).group(1).split(','))
             .hex(), int(re.search(r'DISC_XBE_SIZE (\d+)', GAME_TEXT).group(1)))
+DISC_SETS = [({p: s for p, s, _, k in GAME_FILES if k == 0}, DISC_XBE[0])]
+for _, _files in REGIONS.values():
+    _own = {p: s for p, s, _, _ in _files}
+    DISC_SETS.append(({p: _own.get(p, s) for p, s in DISC_SETS[0][0].items()},
+                      next(d for p, _, d, _ in _files if p == 'default.xbe')))
 TU_XBE = next((d, s) for p, s, d, k in GAME_FILES if p == 'default.xbe')
 GAME_BYTES = sum(s for _, s, _, _ in GAME_FILES)
 PACK_BYTES = sum(s for _, s, _, k in PACK_FILES if k == 0)
@@ -200,7 +210,7 @@ class Disc:
 
 
 def identify(source, thorough=False):
-    """'game', 'mappack' or None for a disc image or folder. thorough: also hash default.xbe (the exact release)."""
+    """'game', 'game-region' (another region's disc), 'mappack' or None for a disc image or folder. thorough: also hash default.xbe (the exact release)."""
     try:
         disc = Disc(source)
     except (OSError, ValueError):
@@ -208,9 +218,11 @@ def identify(source, thorough=False):
     try:
         if all(disc.size(p) == s for p, s, _, k in PACK_FILES if k == 0):
             return 'mappack'
-        if disc.size('default.xbe') and all(disc.size(p) == s for p, s, _, k in GAME_FILES if k == 0):
-            if not thorough or disc.sha256('default.xbe') in (DISC_XBE[0], TU_XBE[0]):
-                return 'game'
+        if disc.size('default.xbe'):
+            for i, (files, xbe) in enumerate(DISC_SETS):
+                if all(disc.size(p) == s for p, s in files.items()):
+                    if not thorough or disc.sha256('default.xbe') in (xbe, TU_XBE[0]):
+                        return 'game-region' if i else 'game'
         return None
     except (OSError, ValueError):
         return None
@@ -228,12 +240,13 @@ def check_game(source, report=lambda text: None):
         if not disc.size('default.xbe'):
             raise ValueError(Path(source).name + ' is not the Halo 2 disc: it has no default.xbe.')
         report('Checking the game files on it...')
-        missing = [p for p, s, _, k in GAME_FILES if k == 0 and disc.size(p) != s]
+        missing, xbe = min((([p for p, s in files.items() if disc.size(p) != s], x) for files, x in DISC_SETS),
+                           key=lambda m: len(m[0]))
         if missing:
-            raise ValueError(Path(source).name + ' is not the Halo 2 disc (USA, Europe) this build supports, or it is '
+            raise ValueError(Path(source).name + ' is not a Halo 2 disc (' + DISC_NAMES + ') this build supports, or it is '
                              'incomplete. Missing or different: ' + ', '.join(missing[:3]) + ('...' if len(missing) > 3 else ''))
-        if disc.sha256('default.xbe') not in (DISC_XBE[0], TU_XBE[0]):
-            raise ValueError('The game program on ' + Path(source).name + ' is not the Halo 2 (USA, Europe) release '
+        if disc.sha256('default.xbe') not in (xbe, TU_XBE[0]):
+            raise ValueError('The game program on ' + Path(source).name + ' is not the Halo 2 (' + DISC_NAMES + ') release '
                              'this build supports.')
         return disc.kind
     finally:
@@ -277,6 +290,7 @@ def find_discs(dest=None):
     pack = os.environ.get('H2_MAPPACK_ISO') or None
     if game and pack:
         return game, pack
+    region = None               # another region's disc: only when the USA/Europe one is not there
     for folder in disc_folders(dest):
         try:
             names = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in DISC_EXT)
@@ -288,9 +302,11 @@ def find_discs(dest=None):
             kind = identify(p)
             if kind == 'game' and not game:
                 game = str(p)
+            elif kind == 'game-region':
+                region = region or str(p)
             elif kind == 'mappack' and not pack:
                 pack = str(p)
-    return game, pack
+    return game or region, pack
 
 
 def host_env():
@@ -377,7 +393,7 @@ def own_entry(name):
     """Files that may already be in a folder Setup installs into directly."""
     low = name.lower()
     return low.endswith('.appimage') or low.endswith(DISC_EXT) or low.endswith('.zsync') or name in (
-        'game_files', 'data', 'env.txt', 'settings.txt', 'shader_keys.bin', 'shader_vs_pack.bin', 'shader-cache',
+        'game_files', 'data', 'env.txt', 'settings.txt', 'shader_keys.bin', 'shader_vs_pack.bin', 'shader-cache', 'Voices',
         'textures', 'textures.new') or name.startswith('textures.previous-') or re.fullmatch(r'texture-\d+\.bin', low)
 
 
@@ -741,7 +757,7 @@ class Installer:
                     if not had:
                         shutil.rmtree(dest / 'game_files', ignore_errors=True)
                     if code in (3, 4):
-                        raise ValueError(Path(game).name + ' is not the Halo 2 disc (USA, Europe).')
+                        raise ValueError(Path(game).name + ' is not a supported Halo 2 disc (' + DISC_NAMES + ').')
                     raise ValueError('The game files could not be set up: ' + (err or 'the importer failed') +
                                      '\n\nThe log: ' + str(log_path))
             if pack:
@@ -1223,9 +1239,10 @@ VOICE_FILES = [f[0][5:] for f in GAME_FILES if re.match(r'maps/(0\d[ab]_\w+|sing
 
 
 def voice_packs(dest):
-    """The languages (h2_lang.h's index) with a complete voice pack in <dest>/Voices."""
+    """The languages (h2_lang.h's index) whose voices are there: a complete pack in <dest>/Voices, or English in the
+    game's own files."""
     return [i for i, n in enumerate(VOICE_NAMES)
-            if i and all((Path(dest) / 'Voices' / n / f).is_file() for f in VOICE_FILES)]
+            if all((Path(dest) / ('Voices/' + n if i else 'game_files/maps') / f).is_file() for f in VOICE_FILES)]
 
 
 def pick(root, title, folder, start, filedialog):
@@ -1407,7 +1424,7 @@ def gui(start_folder):
             label('Welcome to the Halo 2 Server', 20)
             label('A System Link dedicated server for Halo 2 Recomp: players on your network (or VPN) see it in '
                   'System Link, and you run it from its web page.', 13, pad=16)
-            label('Setup copies the game files from your Halo 2 disc (USA, Europe), brings them to title update 1.5 '
+            label('Setup copies the game files from your Halo 2 disc (' + DISC_NAMES + '), brings them to title update 1.5 '
                   'and checks every file. The Halo 2 Multiplayer Map Pack disc is optional.')
             if service:
                 label('The server is installed as a service: it starts with this ' + ('Raspberry Pi' if is_pi() else
@@ -1423,7 +1440,7 @@ def gui(start_folder):
             label('Welcome to Halo 2 Recomp', 20)
             label('The original Xbox Halo 2 with title update 1.5, running natively on Linux.', 13, pad=16)
             label('Setup copies the game files from your Halo 2 disc, brings them to title update 1.5 and checks '
-                  'every file. You need the Halo 2 disc (USA, Europe) as a disc image (.iso, .xiso) or a folder '
+                  'every file. You need the Halo 2 disc (' + DISC_NAMES + ') as a disc image (.iso, .xiso) or a folder '
                   'with its files. The Halo 2 Multiplayer Map Pack disc is optional.')
             label('Everything (game files, saves, settings, logs) stays in the folder you choose. No administrator '
                   'access is needed.')
@@ -1459,7 +1476,7 @@ def gui(start_folder):
                 pass
         elif step == GAME:
             label('Your copy of the game', 20)
-            label('Select your Halo 2 disc (USA, Europe): a disc image (.iso, .xiso) or a folder with its files. '
+            label('Select your Halo 2 disc (' + DISC_NAMES + '): a disc image (.iso, .xiso) or a folder with its files. '
                   'Setup checks it before installing; the disc image itself is only read.')
             source_row(game, 'Choose your Halo 2 disc image', 'Choose the folder with the Halo 2 disc\'s files')
             if s['found_game'] and game.get() == s['found_game']:

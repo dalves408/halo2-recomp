@@ -39,11 +39,12 @@ int h2_lang_from_code(const char *code)
     return H2_LANG_EN;
 }
 
-int h2_lang_load(const char *ini_path)
+int h2_lang_load(const char *ini_path, int def)
 {
     char v[16] = "";
-    if (!ini_path || !ini_path[0]) return H2_LANG_EN;
-    GetPrivateProfileStringA("display", "language", "en", v, sizeof v, ini_path);
+    if (def < 0 || def >= H2_LANG_COUNT) def = H2_LANG_EN;
+    if (!ini_path || !ini_path[0]) return def;
+    GetPrivateProfileStringA("display", "language", h2_lang_code[def], v, sizeof v, ini_path);
     return h2_lang_from_code(v);
 }
 

@@ -49,7 +49,8 @@ void vj_text(char *out, size_t n)
     LeaveCriticalSection(&s_lock);
     if (out[0]) return;
     o = (size_t)snprintf(out, n, "%s ", T("Installed:"));
-    for (i = 1; i < H2_LANG_COUNT && o < n; i++)
+    for (i = 1; i < H2_LANG_COUNT && !h2_voices_installed(s_root, i, NULL, 0); i++) {}
+    for (i = i < H2_LANG_COUNT ? 0 : i; i < H2_LANG_COUNT && o < n; i++)
         if (h2_voices_installed(s_root, i, NULL, 0)) o += (size_t)snprintf(out + o, n - o, "%s%s", any++ ? ", " : "", h2_lang_name[i]);
     if (!any) out[0] = 0;
 }
@@ -103,7 +104,7 @@ static DWORD WINAPI job(LPVOID arg)
             unsigned long long done = 0, total = 0;
             if (sscanf(line + 9, "%llu %llu", &done, &total) == 2 && total) {
                 s_permille = (LONG)(done * 1000 / total);
-                say("%s: %llu / %llu MB", found > 0 ? h2_lang_name[found] : "", done >> 20, total >> 20);
+                say("%s: %llu / %llu MB", found >= 0 ? h2_lang_name[found] : "", done >> 20, total >> 20);
             }
         } else if (!strncmp(line, "ERROR ", 6)) {
             snprintf(err, sizeof err, "%s", line + 6);
@@ -184,6 +185,6 @@ int vj_moved(HWND owner)
         if (pick > 100) start(pick - 100);
         return -1;
     }
-    if (s_done > 0) { int d = (int)s_done; s_done = -1; return d; }
+    if (s_done >= 0) { int d = (int)s_done; s_done = -1; return d; }
     return -1;
 }

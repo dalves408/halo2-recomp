@@ -364,11 +364,11 @@ public class MainActivity extends SDLActivity {
     protected void onActivityResult(int req, int res, android.content.Intent data) {
         super.onActivityResult(req, res, data);
         if (req != REQ_VOICES || res != RESULT_OK || data == null) return;
-        int lang = data.getIntExtra("lang", 0);
-        if (lang <= 0) return;
+        int lang = data.getIntExtra("lang", -1);
+        if (lang < 0) return;
         if (sLangStart < 0) sLangStart = nativeSettingValue("language");
         nativeSettingSet("language", lang);
-        if (lang == sLangStart) sLangStart = 0;     /* the language it runs in: its new voices still need a restart */
+        if (lang == sLangStart) sLangStart = 100;     /* the language it runs in: its new voices still need a restart */
         sLangAsked = -1;
         askRestart();
     }

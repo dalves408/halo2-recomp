@@ -39,8 +39,12 @@ Three ways, all from the same release. All you need is your Halo 2 disc (below).
 - **Setup:** an installer with Start menu shortcuts, described here.
 
 Download `Halo2-Recomp-Setup-<version>.exe` from the latest release and run it. All you need
-is **your Halo 2 disc** (USA, Europe): a disc image (`.iso`/`.xiso`, a full Redump image or a
+is **your Halo 2 disc** (USA, Europe; Spain; Germany): a disc image (`.iso`/`.xiso`, a full Redump image or a
 trimmed XISO) or a folder with its files.
+
+**The Spanish and German discs work too.** The campaign then speaks that disc's language: its 16 campaign files go to
+`Voices\Spanish` or `Voices\German`, and the game starts in that language. The English voices are not on those discs; to
+get them, add the USA/Europe disc under Voice packs in the settings (GAMEPLAY).
 
 **Title update 1.5 is included** (1.0.3 and newer): the disc's own `default.xbe` and
 `downloader.xbe` are patched with the included title update patch, and each result must match

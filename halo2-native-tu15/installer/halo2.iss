@@ -435,8 +435,10 @@ begin
           N := Lowercase(F.Name);
           if (F.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
             if ((Pos('map pack', N) > 0) or (Pos('mappack', N) > 0)) = MapPack then begin
-              Result := AddBackslash(Dir) + F.Name;
-              exit;
+              { another region's disc (the campaign's voices in Spanish or German) only when it is the only one }
+              if (Result = '') or ((Pos('(spain)', Lowercase(Result)) > 0) or (Pos('(germany)', Lowercase(Result)) > 0)) then
+                Result := AddBackslash(Dir) + F.Name;
+              if (Pos('(spain)', N) = 0) and (Pos('(germany)', N) = 0) then exit;
             end;
         until not FindNext(F);
       finally
@@ -461,7 +463,7 @@ begin
   UpdatePage := CreateCustomPage(wpSelectDir, 'Halo 2 Recomp is already installed', 'The folder you chose already has the game.');
   SrcPage := CreateCustomPage(wpSelectDir, 'Your copy of the game',
     'Select your Halo 2 disc. Setup copies the game files from it, brings them to title update 1.5 and checks each one.');
-  L := MakeLabel(SrcPage, 'Halo 2 disc (USA, Europe): a disc image (.iso, .xiso) or a folder containing default.xbe:', 0);
+  L := MakeLabel(SrcPage, 'Halo 2 disc (USA, Europe; Spain; Germany): an image (.iso, .xiso) or a folder containing default.xbe:', 0);
   SrcEdit := TNewEdit.Create(SrcPage);
   SrcEdit.Parent := SrcPage.Surface;
   SrcEdit.Left := 0; SrcEdit.Top := L.Top + L.Height + ScaleY(4);
@@ -786,7 +788,7 @@ begin
       case Code of
         2: Msg := 'The disc image or folder could not be found.';
         3: Msg := 'That file is not an Xbox disc image.';
-        4: Msg := 'That is not the supported Halo 2 disc (USA, Europe).';
+        4: Msg := 'That is not a supported Halo 2 disc (USA, Europe; Spain; Germany).';
         5: Msg := 'Some game files are missing or damaged. The dump may be incomplete.';
         6: Msg := 'The game files could not be written to the install folder.';
         7: Msg := 'Title update 1.5 could not be made from your disc''s files. Your disc image may be damaged.';

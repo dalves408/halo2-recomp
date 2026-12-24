@@ -1123,7 +1123,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     case WM_APP_VOICES: {            /* a voice pack is copied: the Language row goes to it */
         int lang = vj_moved(h);
-        if (lang > 0) {
+        if (lang >= 0) {
             s_v[SU_LANGUAGE] = lang;
             h2_tr_set(lang);
             snprintf(s_status, sizeof s_status, "%s", T("The voice pack is installed. SAVE to play in this language."));

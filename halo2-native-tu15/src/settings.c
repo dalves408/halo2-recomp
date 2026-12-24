@@ -233,7 +233,7 @@ int halo2_settings_load(Halo2Settings *s)
     s->speakers = (int)GetPrivateProfileIntA("audio", "speakers", 0, path);
     if (s->speakers < 0 || s->speakers > 2) s->speakers = 0;
     s->reverb = (int)GetPrivateProfileIntA("audio", "reverb", 1, path) != 0;
-    s->language = h2_lang_load(path);
+    s->language = h2_lang_load(path, h2_voices_default_ini(path));
     return 1;
 }
 

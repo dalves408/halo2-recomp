@@ -31,8 +31,9 @@ const char *su_help(int id, int ix, const char *root)
     static int have, last = -1;
     static DWORD at;
     DWORD now = GetTickCount();
-    if (id != SU_LANGUAGE || ix <= 0) return su_rows[id].help;
+    if (id != SU_LANGUAGE || ix < 0) return su_rows[id].help;
     if (ix != last || now - at > 2000) { last = ix; at = now; have = h2_voices_installed(root, ix, NULL, 0); }
+    if (!ix && have) return su_rows[id].help;       /* English is the game's own */
     return have ? "The game's text, the campaign's voices and these menus: you have this language's voice pack. The menus change at once, the game at its next start."
                 : "The game's text and these menus. The campaign's voices stay as on your disc: a voice pack for this language can be added in Config.exe (GAMEPLAY).";
 }
@@ -61,7 +62,7 @@ void su_load_ini(const char *path, int ix[SU_COUNT], int defaults)
     for (i = 0; i < SU_COUNT; i++) {
         const SuRow *r = &su_rows[i];
         if (!r->val) {                       /* the language: kept by RESET DEFAULTS (it is the player's) */
-            if (!defaults) ix[i] = h2_lang_load(path);
+            if (!defaults) ix[i] = h2_lang_load(path, h2_voices_default_ini(path));
             continue;
         }
         ix[i] = defaults || !path || !path[0] ? r->def
