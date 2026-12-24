@@ -1283,3 +1283,23 @@ patch(p, "    if (_jt == 0x00080C7Au) goto loc_00080C7A;\n    g_seh_ebp = ebp; R
       "    g_seh_ebp = ebp; RECOMP_ITAIL(_jt); return; }\n\n"
       + _assault_word(0x80A08, 0x80A3B, 0x80A31, 0x80A46, 0x108, True) + _assault_word(0x80A46, 0x80A77, 0x80A6D, 0x80A82, 0x10A, False)
       + "    goto loc_00080A86; /* jmp 0x00080A86 */\n\nloc_00080A84: ;", "goto loc_00080A08;")
+
+# 59. Slow particle effects at 60 fps (issue #57: Delta Halo's cliff streams). An effect feeds its particle systems on
+#     each game step, 30 a second, and marks them fed (word +0xC, bit 8). sub_001778D0 turns that mark into "fed last
+#     time" (bit 9), and its caller sub_00177830 deletes a system with no particles and neither mark. The console draws
+#     one frame a step; at 60 fps the frame in between found no mark and deleted every system whose first particle was
+#     not out yet. The effect made it anew on the next step with its emission count at 0, so an emitter slower than one
+#     particle a step never let one go. The marks now age once a step (the tick counter 0x4F2C5C): on a frame without
+#     one, bit 9 stays and bit 8 is not used up. At 30 fps every frame has a step: as before.
+p = find("void sub_001778D0(void)\n{")
+patch(p, "#include <math.h>\n", "#include <math.h>\n\nstatic int s_h2_fx_step = 1;   /* a game step since the last particle pass (hand hook) */\n",
+      "static int s_h2_fx_step")
+patch(p, "loc_00177830: ;\n",
+      "loc_00177830: ;\n    { static uint32_t _tick; s_h2_fx_step = MEM32(0x4F2C5C) != _tick; _tick = MEM32(0x4F2C5C); }   /* hand hook */\n",
+      "s_h2_fx_step = MEM32(0x4F2C5C)")
+patch(p, "loc_001778E8: ;\n    eax = eax & 0xFDFF;\n",
+      "loc_001778E8: ;\n    if (s_h2_fx_step)   /* hand hook: the marks age once a game step */\n    eax = eax & 0xFDFF;\n",
+      "if (s_h2_fx_step)   /* hand hook: the marks")
+patch(p, "    MEM8(ebp + 0xD) = MEM8(ebp + 0xD) & ((0xFE) & 0xFFu);\n    _fa = (uint32_t)(MEM8(ebp + 0xD)) & 0xFFu; _fas = (int32_t)(int8_t)(_fa); /* and result */\n    SET_LO16(eax, MEM16(ebp + 0xC));\n",
+      "    if (s_h2_fx_step)   /* hand hook */\n    MEM8(ebp + 0xD) = MEM8(ebp + 0xD) & ((0xFE) & 0xFFu);\n    _fa = (uint32_t)(MEM8(ebp + 0xD)) & 0xFFu; _fas = (int32_t)(int8_t)(_fa); /* and result */\n    SET_LO16(eax, MEM16(ebp + 0xC));\n",
+      "    if (s_h2_fx_step)   /* hand hook */\n")
