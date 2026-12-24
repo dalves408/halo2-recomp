@@ -8428,6 +8428,12 @@ static int set_window_clip(const Nv2aSurface *s)
             c.rect[i][3] = (uint32_t)scale_edge(y1, s_cur->h, s_cur->ph) - 1;
         }
     }
+    {
+        static unsigned spoll;
+        static int soff;
+        uint32_t holes = gpu_stipple_holes();
+        if (!toggle_off("stipple_off", &spoll, &soff)) c.info[1] |= holes << 16;
+    }
     if (!have_last || memcmp(&last, &c, sizeof c)) {
         HRESULT hr = ID3D11DeviceContext_Map(s_ctx, (ID3D11Resource *)s_window_cb, 0,
                                               D3D11_MAP_WRITE_DISCARD, 0, &m);

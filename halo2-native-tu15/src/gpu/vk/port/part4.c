@@ -1562,6 +1562,12 @@ static int set_window_clip(const Nv2aSurface *s)
             c.rect[i][3] = (uint32_t)scale_edge(y1, s_cur->h, s_cur->ph) - 1;
         }
     }
+    {
+        static unsigned spoll;
+        static int soff;
+        uint32_t holes = gpu_stipple_holes();
+        if (!toggle_off("stipple_off", &spoll, &soff)) c.info[1] |= holes << 16;
+    }
     if (!have_last || memcmp(&last, &c, sizeof c)) {
         rcb_update(s_window_cb, &c, sizeof c);
         memcpy(&last, &c, sizeof c);

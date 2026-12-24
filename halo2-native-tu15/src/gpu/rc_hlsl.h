@@ -41,9 +41,14 @@ typedef char gpu_rc_key_size_check[(sizeof(GpuRcKey) == GPU_RC_KEY_SIZE) ? 1 : -
 #else
 #define GPU_WINDOW_CLIP_COUNT "clip_info.x"
 #endif
+/* clip_info.y: bit 0 the window clip's exclusive flag, bits 16-31 the stipple pattern's holes (gpu_stipple_holes). */
 #define GPU_WINDOW_CLIP_HLSL \
     "cbuffer WindowClip : register(b1) { uint4 clip_rect[8]; uint4 clip_info; };\n" \
     "bool window_allows(float2 pos) {\n" \
+    "  if (clip_info.y > 0xFFFFu) {\n" \
+    "    uint2 q = (uint2)pos & 3u;\n" \
+    "    if (((clip_info.y >> (16u + q.y * 4u + q.x)) & 1u) != 0u) return false;\n" \
+    "  }\n" \
     "  if (clip_info.x == 0) return true;\n" \
     "  uint2 p = (uint2)pos; p.x >>= clip_info.z; p.y >>= clip_info.w;\n" \
     "  bool inside = false;\n" \
@@ -51,8 +56,29 @@ typedef char gpu_rc_key_size_check[(sizeof(GpuRcKey) == GPU_RC_KEY_SIZE) ? 1 : -
     "    uint4 r = clip_rect[j];\n" \
     "    inside = inside || (p.x >= r.x && p.x <= r.y && p.y >= r.z && p.y <= r.w);\n" \
     "  }\n" \
-    "  return clip_info.y != 0 ? !inside : inside;\n" \
+    "  return (clip_info.y & 1u) != 0u ? !inside : inside;\n" \
     "}\n"
+
+/* The stipple pattern (SET_STIPPLE_CONTROL 0x147C, SET_STIPPLE_PATTERN 0x1480: 32 rows of 32 pixels, the leftmost the
+ * highest bit), as 16 bits for GPU_WINDOW_CLIP_HLSL: bit y * 4 + x set where the pixel is left out. Halo 2 fades models
+ * in and out with it (opacity 0..1 in 17 steps; small rocks and props of a level between 25 and 32 pixels on screen), and
+ * its patterns repeat every four pixels both ways. The dots are pixels of the picture as rendered, not of the console's
+ * 640x480, so a higher resolution gives a finer fade. 0: nothing left out. */
+uint32_t nv2a_backend_reg(uint32_t method);
+static inline uint32_t gpu_stipple_holes(void)
+{
+    static int written;             /* no pattern yet: draw everything */
+    uint32_t holes = 0, y;
+    if (!nv2a_backend_reg(0x147C))
+        return 0;
+    for (y = 0; y < 4; y++) {
+        uint32_t row = nv2a_backend_reg(0x1480 + y * 4) >> 28;      /* columns 0..3 in bits 3..0 */
+        if (row) written = 1;
+        row = ~row & 0xF;
+        holes |= (((row >> 3) & 1) | ((row >> 1) & 2) | ((row << 1) & 4) | ((row << 3) & 8)) << (y * 4);
+    }
+    return written ? holes : 0;
+}
 
 #define GPU_SHADOW_HLSL \
     "float shadow_compare(float depth, float ref, uint f) {\n" \
