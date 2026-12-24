@@ -195,11 +195,15 @@ def main():
             sys.exit(f'{gen} is empty: run the recomp pipeline first (README, Building)')
 
     set_version(args.version)
+    # title update 1.5 for players without their own: installer/patches/*.h2p, built into halo2_import.exe
+    run(sys.executable, ROOT / 'scripts' / 'convert_tu_patches.py')
     if not args.skip_build:
         run('cmd', '/c', ROOT / 'build_release.cmd')
+    importer = (BUILD / 'halo2_import.exe').read_bytes()
+    for name in ('default.xbe.tu15.h2p', 'downloader.xbe.tu15.h2p'):
+        if (INSTALLER / 'patches' / name).read_bytes() not in importer:
+            sys.exit(f'halo2_import.exe does not hold {name}: configure and build it again')
     keep_symbols(args.version)
-    # title update 1.5 for players without their own (installer/patches/*.h2p, in the Setup and the ZIP)
-    run(sys.executable, ROOT / 'scripts' / 'convert_tu_patches.py')
     wizard_images()
     OUTPUT.mkdir(exist_ok=True)
     run(iscc, f'/DAppVersion={args.version}', f'/DBuildDir={BUILD}', INSTALLER / 'halo2.iss')

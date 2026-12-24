@@ -90,11 +90,8 @@ Source: "bot_starter\*.txt"; DestDir: "{app}\bot_starter"; Flags: ignoreversion 
 Source: "{#BuildDir}\h2server.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\src\webui\index.html"; DestDir: "{app}\server\webui"; Flags: ignoreversion
 Source: "..\linux-server\docker\profile-template\profile"; DestDir: "{app}\server\profile-template"; Flags: ignoreversion
-; the import tool only runs during setup; it is not installed
+; the import tool only runs during setup; it is not installed (title update 1.5's patches are inside it)
 Source: "{#BuildDir}\halo2_import.exe"; DestDir: "{tmp}"; Flags: ignoreversion deleteafterinstall
-; title update 1.5, made from the disc (scripts/convert_tu_patches.py); beside the importer
-Source: "patches\default.xbe.tu15.h2p"; DestDir: "{tmp}\patches"; Flags: ignoreversion deleteafterinstall
-Source: "patches\downloader.xbe.tu15.h2p"; DestDir: "{tmp}\patches"; Flags: ignoreversion deleteafterinstall
 #ifdef HasTextures
 ; the hi-res texture pack's download helper, run from Setup's temp folder when the texture task is chosen
 Source: "{#BuildDir}\halo2_texture_download.exe"; Flags: dontcopy

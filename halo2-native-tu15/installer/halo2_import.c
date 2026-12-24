@@ -658,10 +658,29 @@ static int write_entry(int i, const unsigned char *b, size_t n)
 
 /* The title update's files made from the disc's own with the included patches. 1 done, 0 not possible (no retail
  * files or no patches), -1 cannot write. */
-static int g_no_patch;     /* the patch files beside this program are missing (a ZIP not unpacked whole) */
+static int g_no_patch;     /* the patches are neither in this program nor beside it */
+static int g_no_program;   /* the disc has no usable default.xbe or downloader.xbe to patch */
+
+/* a program's patch: built into halo2_import.exe (tu_patches.rc.in), else <dir>\patches\<file>.tu15.h2p */
+static unsigned char *patch_file(int k, const WCHAR *dir, const char *name, size_t *n)
+{
+    WCHAR pp[MAX_PATH];
+#ifdef _WIN32
+    HRSRC r = FindResourceW(NULL, k ? L"TU15_DOWNLOADER" : L"TU15_DEFAULT", MAKEINTRESOURCEW(10) /* RT_RCDATA */);
+    HGLOBAL g = r ? LoadResource(NULL, r) : NULL;
+    const void *p = g ? LockResource(g) : NULL;
+    DWORD size = r ? SizeofResource(NULL, r) : 0;
+    unsigned char *b = p && size ? malloc(size) : NULL;
+    if (b) { memcpy(b, p, size); *n = size; return b; }
+#endif
+    (void)k;
+    swprintf_s(pp, MAX_PATH, L"%s\\patches\\%hs.tu15.h2p", dir, name);
+    return read_all(pp, n);
+}
+
 static int patch_update(void)
 {
-    WCHAR dir[MAX_PATH], pp[MAX_PATH], *sl;
+    WCHAR dir[MAX_PATH], *sl;
     int i, k;
     if (!GetModuleFileNameW(NULL, dir, MAX_PATH) || !(sl = wcsrchr(dir, L'\\'))) return 0;
     *sl = 0;
@@ -671,9 +690,8 @@ static int patch_update(void)
         int r;
         if (MANIFEST[i].from != 1 || g_have[i]) continue;
         k = !_stricmp(MANIFEST[i].path, "downloader.xbe") ? 1 : !_stricmp(MANIFEST[i].path, "default.xbe") ? 0 : -1;
-        if (k < 0 || !g_retail[k]) return 0;
-        swprintf_s(pp, MAX_PATH, L"%s\\patches\\%hs.tu15.h2p", dir, MANIFEST[i].path);
-        if (!(patch = read_all(pp, &pn))) { g_no_patch = 1; return 0; }
+        if (k < 0 || !g_retail[k]) { g_no_program = 1; return 0; }
+        if (!(patch = patch_file(k, dir, MANIFEST[i].path, &pn))) { g_no_patch = 1; return 0; }
         nw = bspatch(g_retail[k], g_retail_n[k], patch, pn, &nn);
         free(patch);
         if (!nw) { printf("ERROR The included title update patch for %s is damaged.\n", MANIFEST[i].path); return 0; }
@@ -756,6 +774,9 @@ static int import_files(const WCHAR *source, const WCHAR *destination, const WCH
         if (g_no_patch)
             printf("ERROR Your disc is fine, but the title update's files (the \"patches\" folder beside the game) are "
                    "missing. Unpack the whole release ZIP into an empty folder and try again.\n");
+        else if (g_no_program)
+            printf("ERROR The disc's downloader.xbe is missing or has the wrong size, so title update 1.5 could not be made. "
+                   "The disc image is damaged or changed: make a new dump of your disc.\n");
         else
             printf("ERROR Title update 1.5 could not be made from the disc's files (or, given with --update, is not the "
                    "right one).\n");

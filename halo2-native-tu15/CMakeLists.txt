@@ -329,6 +329,17 @@ target_compile_definitions(h2server PRIVATE UNICODE _UNICODE)
 add_executable(halo2_import installer/halo2_import.c res/tools.rc)
 target_compile_definitions(halo2_import PRIVATE UNICODE _UNICODE)
 target_link_libraries(halo2_import PRIVATE bcrypt shell32)
+# the title update patches inside it (shipped, never committed: scripts/convert_tu_patches.py makes them). Without them
+# the program looks for a patches folder beside it.
+set(H2_TU_PATCH_DIR ${CMAKE_CURRENT_SOURCE_DIR}/installer/patches)
+if(EXISTS ${H2_TU_PATCH_DIR}/default.xbe.tu15.h2p AND EXISTS ${H2_TU_PATCH_DIR}/downloader.xbe.tu15.h2p)
+    configure_file(installer/tu_patches.rc.in ${CMAKE_CURRENT_BINARY_DIR}/generated/tu_patches.rc @ONLY)
+    set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/generated/tu_patches.rc PROPERTIES OBJECT_DEPENDS
+        "${H2_TU_PATCH_DIR}/default.xbe.tu15.h2p;${H2_TU_PATCH_DIR}/downloader.xbe.tu15.h2p")
+    target_sources(halo2_import PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated/tu_patches.rc)
+else()
+    message(WARNING "halo2_import.exe: no title update patches in installer/patches; it will need a patches folder beside it")
+endif()
 
 # halo2_mappack.exe: the map packs (and, if asked, the bonus videos) from the player's Halo 2 Multiplayer Map Pack
 # disc, every file checked against its pin (installer/mappack_manifest.h, installer/gen_mappack_manifest.py).

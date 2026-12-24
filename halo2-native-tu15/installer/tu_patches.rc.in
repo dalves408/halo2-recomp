@@ -1,0 +1,4 @@
+// halo2_import.exe's title update 1.5 patches (CMakeLists.txt; installer/patches, scripts/convert_tu_patches.py): built
+// in, so a ZIP that was not unpacked whole still sets the game up (halo2_import.c patch_file).
+TU15_DEFAULT RCDATA "@H2_TU_PATCH_DIR@/default.xbe.tu15.h2p"
+TU15_DOWNLOADER RCDATA "@H2_TU_PATCH_DIR@/downloader.xbe.tu15.h2p"
