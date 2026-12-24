@@ -658,6 +658,7 @@ static int write_entry(int i, const unsigned char *b, size_t n)
 
 /* The title update's files made from the disc's own with the included patches. 1 done, 0 not possible (no retail
  * files or no patches), -1 cannot write. */
+static int g_no_patch;     /* the patch files beside this program are missing (a ZIP not unpacked whole) */
 static int patch_update(void)
 {
     WCHAR dir[MAX_PATH], pp[MAX_PATH], *sl;
@@ -672,7 +673,7 @@ static int patch_update(void)
         k = !_stricmp(MANIFEST[i].path, "downloader.xbe") ? 1 : !_stricmp(MANIFEST[i].path, "default.xbe") ? 0 : -1;
         if (k < 0 || !g_retail[k]) return 0;
         swprintf_s(pp, MAX_PATH, L"%s\\patches\\%hs.tu15.h2p", dir, MANIFEST[i].path);
-        if (!(patch = read_all(pp, &pn))) return 0;
+        if (!(patch = read_all(pp, &pn))) { g_no_patch = 1; return 0; }
         nw = bspatch(g_retail[k], g_retail_n[k], patch, pn, &nn);
         free(patch);
         if (!nw) { printf("ERROR The included title update patch for %s is damaged.\n", MANIFEST[i].path); return 0; }
@@ -752,8 +753,12 @@ static int import_files(const WCHAR *source, const WCHAR *destination, const WCH
     if (!r) {
         for (i = 0; i < MANIFEST_COUNT; i++)
             if (MANIFEST[i].from == 1 && !g_have[i]) printf("MISSING %s (title update 1.5)\n", MANIFEST[i].path);
-        printf("ERROR Title update 1.5 could not be made from the disc's files (or, given with --update, is not the "
-               "right one).\n");
+        if (g_no_patch)
+            printf("ERROR Your disc is fine, but the title update's files (the \"patches\" folder beside the game) are "
+                   "missing. Unpack the whole release ZIP into an empty folder and try again.\n");
+        else
+            printf("ERROR Title update 1.5 could not be made from the disc's files (or, given with --update, is not the "
+                   "right one).\n");
         return 7;
     }
     return 0;
@@ -1155,7 +1160,7 @@ static void wrong_input(int code)
         NULL,
         "Title update 1.5 could not be made from this disc's files: the image may be damaged.",
     };
-    if (code >= 2 && code <= 7 && game[code])
+    if (code >= 2 && code <= 7 && game[code] && !(code == 7 && g_no_patch))
         printf("wrong-input game %s\n", game[code]);
     else if (code == 8)
         printf("wrong-input dlc1 That is not the Halo 2 Multiplayer Map Pack disc, or it could not be read.\n");
