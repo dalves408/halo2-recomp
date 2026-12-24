@@ -17,6 +17,7 @@
 #define _GNU_SOURCE   /* FNM_CASEFOLD */
 #include "kernel.h"
 #include "recomp_perf.h"
+#include "kernel_saveguard.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -193,8 +194,10 @@ static void truncate_to_zero(HANDLE h)
 /* Finish a pending overwrite: truncate to 0. */
 static void overwrite_settle(HANDLE h)
 {
-    if (overwrite_take(h))
+    if (overwrite_take(h)) {
+        save_guard_change(h);
         truncate_to_zero(h);
+    }
 }
 
 /* The access a handle was granted (0 if it cannot be read), for failure
@@ -422,6 +425,7 @@ NTSTATUS __stdcall xbox_NtCreateFile(
             flags_and_attrs |= FILE_ATTRIBUTE_READONLY;
         DWORD access = xbox_access_to_win32(DesiredAccess);
         DWORD share = xbox_share_to_win32(ShareAccess);
+        save_guard_recover(win_path);
         WIN32_FILE_ATTRIBUTE_DATA fad;
         if (xbox_cache_share_read && xbox_PathInCacheFolder(win_path))
             share |= FILE_SHARE_READ;               /* see xbox_cache_share_read */
@@ -502,6 +506,8 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     }
 
     *FileHandle = h;
+    if (!(CreateOptions & XBOX_FILE_DIRECTORY_FILE))
+        save_guard_open(h, win_path, handle_may_write(h));
     if (IoStatusBlock) {
         IoStatusBlock->Status = STATUS_SUCCESS;
         IoStatusBlock->Information = (CreateDisposition == XBOX_FILE_CREATE || created_over_leftover) ? 2 : 1;
@@ -643,6 +649,7 @@ NTSTATUS __stdcall xbox_NtWriteFile(
         return st;
     }
 
+    save_guard_change(FileHandle);
     overwrite_settle(FileHandle);
     if (ByteOffset && ByteOffset->QuadPart >= 0) {
         memset(&ov, 0, sizeof(ov));
@@ -664,6 +671,7 @@ NTSTATUS __stdcall xbox_NtWriteFile(
 
     XBOX_TRACE(XBOX_LOG_FILE, "NtWriteFile(handle=%p, len=%u) failed err=%u",
                FileHandle, Length, GetLastError());
+    save_guard_failed(FileHandle);
     IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
     IoStatusBlock->Information = 0;
     return STATUS_UNSUCCESSFUL;
@@ -677,9 +685,13 @@ NTSTATUS __stdcall xbox_NtClose(HANDLE Handle)
             xbox_file_io_hook(Handle, 2, NULL, 0, NULL);
         if (xbox_vdisk_close(Handle))
             return STATUS_SUCCESS;
-        overwrite_settle(Handle);
-        xbox_dir_context_drop(Handle);
-        CloseHandle(Handle);
+        {
+            int guard = save_guard_closing(Handle);
+            overwrite_settle(Handle);
+            xbox_dir_context_drop(Handle);
+            CloseHandle(Handle);
+            save_guard_closed(guard);
+        }
         return STATUS_SUCCESS;
     }
     return STATUS_INVALID_HANDLE;
@@ -865,6 +877,7 @@ NTSTATUS __stdcall xbox_NtSetInformationFile(
             }
             /* A pending overwrite ends here: SetEndOfFile to the new size
              * keeps the old bytes below it (see s_overwrite_pending). */
+            save_guard_change(FileHandle);
             overwrite_take(FileHandle);
             SetFilePointerEx(FileHandle, zero, &cur, FILE_CURRENT);
             SetFilePointerEx(FileHandle, info->EndOfFile, NULL, FILE_BEGIN);
@@ -903,6 +916,7 @@ NTSTATUS __stdcall xbox_NtSetInformationFile(
                 IoStatusBlock->Status = STATUS_ACCESS_DENIED;
                 return STATUS_ACCESS_DENIED;
             }
+            save_guard_change(FileHandle);
             overwrite_settle(FileHandle);
             fai.AllocationSize = info->EndOfFile;
             if (!SetFileInformationByHandle(FileHandle, FileAllocationInfo,
@@ -921,6 +935,7 @@ NTSTATUS __stdcall xbox_NtSetInformationFile(
             FILE_DISPOSITION_INFO fdi;
             fdi.DeleteFile = info->DeleteFile;
             if (info->DeleteFile) {
+                save_guard_forget(FileHandle);
                 WCHAR p[MAX_PATH];
                 if (!GetFinalPathNameByHandleW(FileHandle, p, MAX_PATH, 0))
                     wcscpy_s(p, MAX_PATH, L"(handle)");
@@ -1493,6 +1508,8 @@ static int veof_set(int fd, long long size)
     return 1;
 }
 
+static int overwrite_waits(int fd) { return fd >= 0 && fd < FATX_PENDING_MAX && s_overwrite_pending[fd]; }
+
 /* Finish a pending overwrite: truncate to 0. */
 static void overwrite_settle(int fd)
 {
@@ -1693,6 +1710,7 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     } else {
         int flags = posix_open_flags(DesiredAccess, CreateDisposition);
         struct stat st;
+        save_guard_recover(host_path);
         int defer = disposition_overwrites(CreateDisposition)
                  && stat(host_path, &st) == 0 && S_ISREG(st.st_mode)
                  && st.st_size > 0;
@@ -1743,6 +1761,8 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     }
 
     *FileHandle = w32_open_handle(fd, host_path);
+    if (!(CreateOptions & XBOX_FILE_DIRECTORY_FILE))
+        save_guard_open(*FileHandle, host_path, (posix_open_flags(DesiredAccess, CreateDisposition) & O_ACCMODE) != O_RDONLY);
     if (IoStatusBlock) {
         IoStatusBlock->Status = STATUS_SUCCESS;
         IoStatusBlock->Information = (CreateDisposition == XBOX_FILE_CREATE) ? 2 : 1;
@@ -1780,6 +1800,7 @@ NTSTATUS __stdcall xbox_NtReadFile(
         return STATUS_INVALID_HANDLE;
     }
 
+    if (overwrite_waits(fd)) save_guard_change(FileHandle);
     overwrite_settle(fd);
     if (ByteOffset && ByteOffset->QuadPart >= 0)
         lseek(fd, (off_t)ByteOffset->QuadPart, SEEK_SET);
@@ -1849,11 +1870,17 @@ NTSTATUS __stdcall xbox_NtWriteFile(
         return STATUS_INVALID_HANDLE;
     }
 
+    save_guard_change(FileHandle);
     overwrite_settle(fd);
     if (ByteOffset && ByteOffset->QuadPart >= 0)
         lseek(fd, (off_t)ByteOffset->QuadPart, SEEK_SET);
 
     ssize_t n = write(fd, Buffer, Length);
+    if (n < 0 || (ULONG)n < Length) {        /* less than asked: the disk ran full in the middle */
+        int e = errno;
+        save_guard_failed(FileHandle);
+        errno = e;
+    }
     if (n < 0) {
         XBOX_TRACE(XBOX_LOG_FILE, "NtWriteFile(handle=%p) errno=%d", FileHandle, errno);
         {   /* say so: the title sees only STATUS_UNSUCCESSFUL (the Android map-cache hunt, 2026-12-10) */
@@ -1894,11 +1921,15 @@ NTSTATUS __stdcall xbox_NtClose(HANDLE Handle)
             xbox_file_io_hook(Handle, 2, NULL, 0, NULL);
         if (xbox_vdisk_close(Handle))
             return STATUS_SUCCESS;
-        overwrite_settle(w32_handle_fd(Handle));
-        /* Before CloseHandle: once the object is freed its address can come
-         * back as the next handle, which must not inherit this search. */
-        xbox_dir_context_drop(Handle);
-        CloseHandle(Handle);
+        {
+            int guard = save_guard_closing(Handle);
+            overwrite_settle(w32_handle_fd(Handle));
+            /* Before CloseHandle: once the object is freed its address can come
+             * back as the next handle, which must not inherit this search. */
+            xbox_dir_context_drop(Handle);
+            CloseHandle(Handle);
+            save_guard_closed(guard);
+        }
         return STATUS_SUCCESS;
     }
     return STATUS_INVALID_HANDLE;
@@ -1976,6 +2007,7 @@ NTSTATUS __stdcall xbox_NtQueryInformationFile(
     if (FileInformationClass != XboxFilePositionInformation) {
         /* Not for a position query: XAPI SetEndOfFile makes one before it
          * sets the end of file, and a pending overwrite must survive it. */
+        if (overwrite_waits(fd)) save_guard_change(FileHandle);
         overwrite_settle(fd);
         if (fstat(fd, &st) != 0)
             return STATUS_UNSUCCESSFUL;
@@ -2071,6 +2103,7 @@ NTSTATUS __stdcall xbox_NtSetInformationFile(
                 IoStatusBlock->Status = STATUS_ACCESS_DENIED;
                 return STATUS_ACCESS_DENIED;
             }
+            save_guard_change(FileHandle);
             overwrite_take(fd);
             if (!veof_set(fd, (long long)info->EndOfFile.QuadPart)
                     && ftruncate(fd, (off_t)info->EndOfFile.QuadPart) != 0)
@@ -2094,6 +2127,7 @@ NTSTATUS __stdcall xbox_NtSetInformationFile(
                 IoStatusBlock->Status = STATUS_ACCESS_DENIED;
                 return STATUS_ACCESS_DENIED;
             }
+            save_guard_change(FileHandle);
             overwrite_settle(fd);
             if (fstat(fd, &st) == 0)
                 veof_apply(&st);
@@ -2110,6 +2144,7 @@ NTSTATUS __stdcall xbox_NtSetInformationFile(
              * matches NT "delete on close" semantics exactly. */
             if (info->DeleteFile) {
                 const char* p = w32_handle_path(FileHandle);
+                save_guard_forget(FileHandle);
                 if (p) {
                     xbox_log(XBOX_LOG_INFO, XBOX_LOG_FILE, "delete %s", p);
                     unlink(p);

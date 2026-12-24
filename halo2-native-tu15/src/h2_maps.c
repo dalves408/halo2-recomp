@@ -135,6 +135,13 @@ static void note(const char *text)
     LeaveCriticalSection(&s_cs);
     InterlockedIncrement(&s_note_seq);
 }
+/* a save that could not be written (kernel_saveguard.c): the same line at the top tells the player, as the game does not */
+extern void (*xbox_save_failed_hook)(int restored);
+static void save_failed(int back)
+{
+    note(back ? T("The game could not be saved. Is the disk full? Your last save is kept.")
+              : T("The game could not be saved. Is the disk full?"));
+}
 int h2_maps_note(int *seq, char *out, size_t n)
 {
     LONG q = s_note_seq;
@@ -914,6 +921,7 @@ void h2_maps_start(void)
         else fprintf(stderr, "[MAPS] no random numbers from the system: no community maps are offered\n");
     }
     InterlockedExchange(&s_ready, 1);
+    xbox_save_failed_hook = save_failed;
     nvlink_set_map_handler(heard);
 }
 
