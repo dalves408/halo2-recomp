@@ -187,6 +187,37 @@ static void put_texmode(Buf *b, const GpuRcKey *k, int st, uint32_t mode)
     }
 }
 
+void gpu_rc_key_clean(GpuRcKey *k)
+{
+    uint32_t n = k->control & 0xFF, s;
+    int st, depth = 0, dep = 0;
+
+    for (s = n > 8 ? 8 : n; s < 8; s++)
+        k->color_icw[s] = k->alpha_icw[s] = k->color_ocw[s] = k->alpha_ocw[s] = 0;
+    for (st = 0; st < 4; st++) {
+        uint32_t mode = (k->stage_program >> (st * 5)) & 0x1F;
+        if (mode != 5)                              /* clip plane: the only mode that compares */
+            k->clip_plane_mode &= ~(0xFu << (st * 4));
+        if (mode >= 6)
+            dep = 1;
+        if (!k->tex_valid[st]) {
+            k->tex_normalized[st] = k->tex_cube[st] = k->tex_depth[st] = 0;
+            k->alpha_kill &= ~(1u << st);
+        } else {
+            if (k->tex_cube[st])                    /* a direction, or a volume's 0..1 place */
+                k->tex_normalized[st] = 0;
+            if (k->tex_depth[st]) {
+                depth = 1;
+                k->alpha_kill &= ~(1u << st);
+            }
+        }
+    }
+    if (!depth)
+        k->shadow_func = 0;
+    if (!dep)
+        k->dot_mapping = k->other_input = 0;
+}
+
 size_t gpu_rc_hlsl(const GpuRcKey *k, char *out, size_t cap)
 {
     Buf b = { out, 0, cap, 0 };

@@ -2223,6 +2223,7 @@ static int xdraw_prepare_impl(const Nv2aSurface *s, const Nv2aXBatch *b)
         s_st.texture_prepare_ticks += bruteforce_perf_clock() - texture_started;
     RPZ_END(RPZ_DRAW_TEX, rpz_tex);
     RPZ_BEGIN(rpz_u3);
+    gpu_rc_key_clean(&key);
     ps = get_rc_shader(&key);
     if (!ps) {
         s_xrej[4]++;

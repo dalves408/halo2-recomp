@@ -38,6 +38,42 @@ def read_list(path):
     return size, [body[i:i + size] for i in range(0, whole, size)]
 
 
+def clean(key):
+    """What the shader does not read, zeroed, as gpu_rc_key_clean does (src/gpu/rc_hlsl.c): the same shader is then
+    the same key. The words' places are GpuRcKey's."""
+    b = bytearray(key)
+
+    def word(o):
+        return struct.unpack_from('<I', b, o)[0]
+
+    count, modes, clip, kill = min(8, word(136) & 0xFF), word(140), word(144), word(180)
+    depth = dependent = False
+    for s in range(count, 8):                       # combiner stages past the count
+        for o in (0, 32, 64, 96):
+            struct.pack_into('<I', b, o + s * 4, 0)
+    for st in range(4):
+        mode = modes >> (st * 5) & 0x1F
+        if mode != 5:
+            clip &= ~(0xF << (st * 4))
+        dependent |= mode >= 6
+        if not b[160 + st]:                         # tex_valid; then normalized, cube, depth
+            b[164 + st] = b[168 + st] = b[172 + st] = 0
+            kill &= ~(1 << st)
+        else:
+            if b[168 + st]:
+                b[164 + st] = 0
+            if b[172 + st]:
+                depth = True
+                kill &= ~(1 << st)
+    struct.pack_into('<I', b, 144, clip)
+    struct.pack_into('<I', b, 180, kill)
+    if not depth:
+        struct.pack_into('<I', b, 148, 0)
+    if not dependent:
+        struct.pack_into('<II', b, 152, 0, 0)
+    return bytes(b)
+
+
 def read_log(path):
     """The keys in a log's [SHADER-KEY] lines."""
     keys = []
@@ -65,6 +101,9 @@ def main():
     size, base = read_list(args.base) if args.base.is_file() else (None, [])
     merged, seen = [], set()
     for key in base:
+        key = clean(key)
+        if struct.unpack_from('<I', key, 184)[0]:       # a debug view's (psdebug.txt)
+            continue
         if key not in seen:
             seen.add(key)
             merged.append(key)
@@ -88,6 +127,9 @@ def main():
                 size = len(key)
             if len(key) != size:
                 wrong += 1
+                continue
+            key = clean(key)
+            if struct.unpack_from('<I', key, 184)[0]:
                 continue
             if key not in seen:
                 seen.add(key)

@@ -847,7 +847,9 @@ static int read_key_list(const wchar_t *path, GpuRcKey **keys, int *n, int *cap)
         return -2;
     }
     while (fread(&k, sizeof k, 1, f) == 1) {
-        uint32_t hash = rc_key_hash(&k);
+        uint32_t hash;
+        gpu_rc_key_clean(&k);
+        hash = rc_key_hash(&k);
         if (known_has(hash))
             continue;
         if (*n == *cap) {
@@ -943,6 +945,7 @@ static void rc_log_extra_keys(const wchar_t *mine_path, const wchar_t *seed_path
                     if (!m) break;
                     seed = m; cseed = c;
                 }
+                gpu_rc_key_clean(&k);
                 seed[nseed++] = rc_key_hash(&k);
             }
         fclose(f);
@@ -958,7 +961,9 @@ static void rc_log_extra_keys(const wchar_t *mine_path, const wchar_t *seed_path
         return;
     }
     while (fread(&k, sizeof k, 1, f) == 1) {
-        uint32_t hash = rc_key_hash(&k);
+        uint32_t hash;
+        gpu_rc_key_clean(&k);
+        hash = rc_key_hash(&k);
         char line[(sizeof k + 2) / 3 * 4 + 1];
         const uint8_t *b = (const uint8_t *)&k;
         size_t j, o = 0;

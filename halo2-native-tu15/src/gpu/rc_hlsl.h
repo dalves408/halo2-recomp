@@ -115,4 +115,9 @@ typedef struct {
  * length, or 0 if it did not fit. */
 size_t gpu_rc_hlsl(const GpuRcKey *k, char *out, size_t cap);
 
+/* Zero what the shader does not read: combiner stages past the count (the registers keep an earlier shader's words),
+ * and the texture facts of stages that sample nothing. Keys of the same shader are then equal; without it the shipped
+ * list held 1,992 keys for 787 shaders, and each was built (scripts/merge_shader_keys.py does the same). */
+void gpu_rc_key_clean(GpuRcKey *k);
+
 #endif
