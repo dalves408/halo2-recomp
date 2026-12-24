@@ -2252,6 +2252,13 @@ static int xdraw_prepare_impl(const Nv2aSurface *s, const Nv2aXBatch *b)
     }
     unpack_argb(rc->final_c0, c.fc0);
     unpack_argb(rc->final_c1, c.fc1);
+    /* A bump-env stage whose G8B8 input could not be had reads 0, which offset-binary makes the largest shift
+     * there is: read it as two's complement, where 0 is no shift (GitHub issue #64). */
+    for (st = 1; st < 4; st++) {
+        int in = st == 1 ? 0 : (int)((key.other_input >> (st == 2 ? 16 : 20)) & 0xF);
+        if (in >= st) in = st - 1;
+        if (!srv[in]) c.bumplum[st][2] = 0.0f;
+    }
     if (!s_xlast_valid || memcmp(&s_xlast, &c, sizeof c)) {
         rcb_update(s_xcb, &c, sizeof c);
         s_xlast = c;

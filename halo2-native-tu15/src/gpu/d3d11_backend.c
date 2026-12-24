@@ -6250,10 +6250,13 @@ static int surf_order_enabled(void)
 
 /* NV2A cannot render into palettized or compressed formats. A gpu_dirty
  * surface overlapping one of these is a stale color-buffer record over
- * reused texture-cache memory (character skins, first-person arms). */
+ * reused texture-cache memory (character skins, first-person arms).
+ * G8B8 (0x28, 0x17) is here too: Halo 2 uses it for the water's ripple maps alone. Rejected, 4 of the 15
+ * read as zero, and the lake flickered on The Great Journey (GitHub issue #64). */
 static int texture_is_non_rt_format(uint32_t color)
 {
-    return color == 0x0B || color == 0x0C || color == 0x0E || color == 0x0F;
+    return color == 0x0B || color == 0x0C || color == 0x0E || color == 0x0F ||
+           color == 0x28 || color == 0x17;
 }
 
 static int surface_exact_color_alias(const Surf *s, const Nv2aTexture *t, int cube)
@@ -9141,6 +9144,13 @@ static int xdraw_prepare_impl(const Nv2aSurface *s, const Nv2aXBatch *b)
     }
     unpack_argb(rc->final_c0, c.fc0);
     unpack_argb(rc->final_c1, c.fc1);
+    /* A bump-env stage whose G8B8 input could not be had reads 0, which offset-binary makes the largest shift
+     * there is: read it as two's complement, where 0 is no shift (GitHub issue #64). */
+    for (st = 1; st < 4; st++) {
+        int in = st == 1 ? 0 : (int)((key.other_input >> (st == 2 ? 16 : 20)) & 0xF);
+        if (in >= st) in = st - 1;
+        if (!srv[in]) c.bumplum[st][2] = 0.0f;
+    }
     if (!s_xlast_valid || memcmp(&s_xlast, &c, sizeof c)) {
         if (gpu_call_failed(ID3D11DeviceContext_Map(s_ctx, (ID3D11Resource *)s_xcb, 0,
                                                    D3D11_MAP_WRITE_DISCARD, 0, &m),

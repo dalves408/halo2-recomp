@@ -2134,10 +2134,13 @@ static int surf_order_enabled(void)
 
 /* NV2A cannot render into palettized or compressed formats. A gpu_dirty
  * surface overlapping one of these is a stale color-buffer record over
- * reused texture-cache memory (character skins, first-person arms). */
+ * reused texture-cache memory (character skins, first-person arms).
+ * G8B8 (0x28, 0x17) is here too: Halo 2 uses it for the water's ripple maps alone. Rejected, 4 of the 15
+ * read as zero, and the lake flickered on The Great Journey (GitHub issue #64). */
 static int texture_is_non_rt_format(uint32_t color)
 {
-    return color == 0x0B || color == 0x0C || color == 0x0E || color == 0x0F;
+    return color == 0x0B || color == 0x0C || color == 0x0E || color == 0x0F ||
+           color == 0x28 || color == 0x17;
 }
 
 static int surface_exact_color_alias(const Surf *s, const Nv2aTexture *t, int cube)
