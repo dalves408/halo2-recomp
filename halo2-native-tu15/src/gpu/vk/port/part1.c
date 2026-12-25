@@ -113,7 +113,7 @@ typedef struct {
 typedef struct { char name[24]; VkFormat format; uint32_t slot, offset; } RInputEl;  /* name: SEMANTIC<index> */
 typedef struct { uint32_t n; RInputEl el[16]; } RLayout;
 /* A constant buffer: written on the CPU, copied into the batch's ring when a draw uses it changed. */
-typedef struct { uint8_t *data; uint32_t size; int dirty; VkBuffer buf; VkDeviceSize off; } RCBuf;
+typedef struct { uint8_t *data; uint32_t size; int dirty; VkBuffer buf; VkDeviceSize off; uint64_t serial; } RCBuf;
 
 static struct {
     VkrDraw d;                  /* shaders, views, samplers, vertex/index buffers, viewport */
@@ -149,11 +149,14 @@ static void rcb_update(RCBuf *cb, const void *p, uint32_t n)
 static int rcb_send(RCBuf *cb)
 {
     void *p;
-    if (!cb->dirty && cb->buf) return 1;
+    /* the ring is per batch: a copy sent in an older one may be written over by now, also when this buffer was not
+     * bound as the batch changed (rcb_batch_changed only sees the bound ones) */
+    if (!cb->dirty && cb->buf && cb->serial == vkr_serial()) return 1;
     p = vkr_ring_alloc(cb->size, 256, &cb->buf, &cb->off);
     if (!p) return 0;
     memcpy(p, cb->data, cb->size);
     cb->dirty = 0;
+    cb->serial = vkr_serial();
     return 1;
 }
 /* the ring is per batch: every new batch needs the data again */

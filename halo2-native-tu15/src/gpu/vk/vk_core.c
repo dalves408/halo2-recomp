@@ -659,6 +659,7 @@ static int ab_dhome(void) { static int on = -1; if (on < 0) on = getenv("VKR_AB_
 int vkr_ab_off(void) { return ab_wbuf() || ab_rz() || ab_hires() || ab_scale() > 0 || ab_dhome() ? 0 : s_ab_off; }
 int vkr_ab_rz_ps(void) { return ab_rz() && s_ab_off; }
 int vkr_ab_wbuf_vs(void) { return ab_wbuf() && !s_ab_off; }
+static int push_desc_unsafe(void);
 int vkr_rz(void)
 {
     static int on = -1;
@@ -666,7 +667,10 @@ int vkr_rz(void)
     if (on < 0) {
         const char *e = getenv("VKR_RZ");
         /* default on: about 13 ms less GPU a frame at 2x on the onn (Mali-G57) than the shader's depth write */
-        on = !(e && e[0] == '0') && vkr.has_d32s8;
+        on = (e && (e[0] == '0' || e[0] == '1') ? e[0] == '1' : !push_desc_unsafe()) && vkr.has_d32s8;
+        /* off on Qualcomm's newer drivers: with it an Adreno 740 (512.676.53) counts only part of the pixels of an
+         * occlusion query in about one frame of eight, so lamps and lens flares flashed (Retroid Pocket 6,
+         * 2026-12-24; without it 700 counts of 700 were right). VKR_RZ=1 turns it on there. */
         VKR_LOG("%s\n", on ? "reversed float depth (VKR_RZ=0 turns it off)" : "depth from the pixel shader (VKR_RZ off)");
     }
     return on;

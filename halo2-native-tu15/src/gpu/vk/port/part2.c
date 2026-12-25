@@ -1573,7 +1573,10 @@ static int relayout_async_enabled(void)
     return on;
 }
 
-/* The successor's shadow gets the staged bytes where its rows cover them. */
+/* The successor's shadow gets the staged bytes where its rows cover them. The successor is whatever surface has its
+ * place by now: a copy that waited in the backlog can land after the buffer changed layout again. Left out, that
+ * surface saw its memory change, was taken as uncertain and read as nothing: on an Adreno 740 the glow (82B1B000,
+ * 160x120 and 128x128 in turn) was missing from single frames, which looked like flashing lights (2026-12-24). */
 static void rla_successor_shadow(const uint8_t *data, size_t data_pitch)
 {
     Surf *b;
@@ -1582,9 +1585,7 @@ static void rla_successor_shadow(const uint8_t *data, size_t data_pitch)
     if (s_rla.succ < 0 || s_rla.succ >= s_nsurf)
         return;
     b = &s_surf[s_rla.succ];
-    if (b->va != s_rla.va || b->w != s_rla.succ_w || b->h != s_rla.succ_h ||
-        b->pitch != s_rla.succ_pitch || b->bpp != s_rla.succ_bpp || !b->guest_shadow ||
-        !b->pitch)
+    if (b->va != s_rla.va || !b->guest_shadow || !b->pitch)
         return;
     brow = surf_guest_row(b);
     if (b->guest_shadow_bytes != brow * b->h)
