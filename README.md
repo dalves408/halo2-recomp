@@ -9,14 +9,14 @@ Linux (including the Steam Deck) and Android, built on the xboxrecomp toolkit. T
 code is lifted to C, and a reimplemented Xbox kernel, NV2A GPU (Direct3D 11 on Windows, Vulkan
 on Linux and Android), APU and USB stack run it.
 
-**Version 1.2.5** is out, from
+**Version 1.2.6** is out, from
 [Releases](https://github.com/dalves408/halo2-recomp/releases/latest):
 
 | Platform | Download |
 | --- | --- |
-| Windows | `Halo2-Recomp-Setup-1.2.5.exe` (installer) or `Halo2-Recomp-v1.2.5-Windows-x64.zip` (unpack and play), or RecompLauncher / Decomp Buddy (badges above) |
-| Linux, Steam Deck | `Halo2-Recomp-1.2.5-x86_64.AppImage` ([below](#linux-and-steam-deck)) |
-| Android | `Halo2-Recomp-1.2.5-Android-arm64.apk` ([below](#android)) |
+| Windows | `Halo2-Recomp-Setup-1.2.6.exe` (installer) or `Halo2-Recomp-v1.2.6-Windows-x64.zip` (unpack and play), or RecompLauncher / Decomp Buddy (badges above) |
+| Linux, Steam Deck | `Halo2-Recomp-1.2.6-x86_64.AppImage` ([below](#linux-and-steam-deck)) |
+| Android | `Halo2-Recomp-1.2.6-Android-arm64.apk` ([below](#android)) |
 | Dedicated server | Windows: `h2server.exe` in the game; Linux and Raspberry Pi AppImages, Docker and Unraid ([below](#dedicated-server)) |
 
 The optional
@@ -81,7 +81,7 @@ difference between the disc's executables and the update's.
 
 ## Linux and Steam Deck
 
-`Halo2-Recomp-1.2.5-x86_64.AppImage` is Setup and the game in one file (64-bit Linux with
+`Halo2-Recomp-1.2.6-x86_64.AppImage` is Setup and the game in one file (64-bit Linux with
 Vulkan; from 1.2.2). Make it executable (`chmod +x`, or Properties > Permissions) and start it.
 
 - **Setup window:** it sets the game up from your Halo 2 disc image (and the Map Pack disc image,
@@ -113,7 +113,7 @@ Vulkan; from 1.2.2). Make it executable (`chmod +x`, or Properties > Permissions
 
 ## Android
 
-`Halo2-Recomp-1.2.5-Android-arm64.apk`, for 64-bit Android with Vulkan (from 1.2.2). A controller
+`Halo2-Recomp-1.2.6-Android-arm64.apk`, for 64-bit Android with Vulkan (from 1.2.2). A controller
 is recommended; on-screen touch controls are there too (a Fire button, or double tap as a setting).
 
 - **First start:** choose your Halo 2 disc image, and the Map Pack disc image if you have it (put
@@ -394,7 +394,7 @@ copies off.
 ## System Link co-op (experimental)
 
 Two players can play the campaign together over System Link, each with their own Master Chief,
-on Windows PCs. After 1.2.5 also on Linux and Android, in any mix.
+on Windows PCs. From 1.2.6 also on Linux and Android, in any mix.
 Bungie cut network co-op from Halo 2 before release. The game still has the mode it would
 have used, a lockstep mode in which both machines run the whole game from shared button
 presses, and this project switches it on. (It was in 1.1.3 to 1.1.7, out of 1.1.8 and
