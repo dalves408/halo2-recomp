@@ -5,6 +5,9 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include "h2_voices.h"
+#ifndef H2_VOICES_NO_GAME
+#include "h2_tidy.h"
+#endif
 
 static const char *const NAMES[8] = { "English", "Japanese", "German", "French", "Spanish", "Italian", "Korean", "Chinese" };
 static const char *const FILES[] = {
@@ -72,11 +75,51 @@ int h2_voices_default_ini(const char *ini)
 #ifndef H2_VOICES_NO_GAME
 void xbox_path_set_maps_overlay(const char *dir);       /* the toolkit's kernel_path.c */
 
+#ifdef _WIN32
+#define tidy_setenv(k, v) _putenv_s(k, v)
+#else
+#define tidy_setenv(k, v) setenv(k, v, 1)
+#endif
+/* the answer goes on in the environment: on Windows the game is a second process of this program */
+void h2_voices_tidy(void)
+{
+    static int done;
+    const char *root = NULL;
+    H2Tidy r;
+    int i;
+    if (done++) return;
+#ifndef _WIN32
+    root = getenv("H2_DIR");
+#endif
+    h2_tidy(root, 1, &r);
+    for (i = 0; i < 8; i++) {
+        char v[4];
+        if (r.stray[i]) fprintf(stderr, "[VOICES] game_files has %d %s campaign file(s) in the English ones' place: %s\n", r.stray[i],
+                                NAMES[i], r.failed ? "they could not be moved" : "not a full set, left there");
+        if (!r.moved[i]) continue;
+        fprintf(stderr, "[VOICES] %d %s campaign file(s) moved to %s\n", r.moved[i], NAMES[i], i ? "Voices" : "game_files/maps");
+        snprintf(v, sizeof v, "%d", i);
+        if (i) tidy_setenv("H2_VOICES_MOVED", v);
+    }
+    if (r.unknown) fprintf(stderr, "[VOICES] game_files has %d campaign file(s) of no known disc (a mod?): left there\n", r.unknown);
+}
+int h2_voices_moved(int *english)
+{
+    const char *v = getenv("H2_VOICES_MOVED"), *root = NULL;
+    if (!v || !v[0]) return -1;
+#ifndef _WIN32
+    root = getenv("H2_DIR");
+#endif
+    *english = h2_voices_installed(root, 0, NULL, 0);
+    return atoi(v) & 7;
+}
+
 int h2_voices_boot(int lang)
 {
     char d[700];
     const char *root = NULL;
     int use = lang;
+    h2_voices_tidy();
 #ifndef _WIN32
     root = getenv("H2_DIR");                    /* the install folder (app_linux.c, app_android.c) */
 #endif

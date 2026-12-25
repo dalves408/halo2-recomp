@@ -52,6 +52,8 @@
 #include <string.h>
 #include "manifest.h"
 #include "regions.h"
+#define H2_TIDY_WIDE
+#include "../src/h2_tidy.h"
 
 #define SECTOR 2048ull
 static const unsigned long long XDVDFS_OFFSETS[] = { 0, 0x18300000ull, 0x0FD90000ull, 0x02080000ull };
@@ -86,6 +88,7 @@ static unsigned char *read_all(const WCHAR *path, size_t *n);
 
 /* ---- the disc's region (regions.h): the files it has instead of manifest.h's -------------------------------------- */
 static int g_region;                        /* 0 the USA/Europe disc, else the lang of a regions.h disc */
+static int g_voices;                        /* the lang of the campaign maps: g_region's, or a pack's where English is missing */
 static int region_file(const char *path, int lang)
 {
     int i;
@@ -94,7 +97,10 @@ static int region_file(const char *path, int lang)
     return -1;
 }
 /* manifest entry i as it is on g_region's disc; title update 1.5's files are the same for all */
-static int region_entry(int i) { return MANIFEST[i].from ? -1 : region_file(MANIFEST[i].path, g_region); }
+static int region_entry(int i)
+{
+    return MANIFEST[i].from ? -1 : region_file(MANIFEST[i].path, strncmp(MANIFEST[i].path, "maps/", 5) ? g_region : g_voices);
+}
 static unsigned long long file_size(int i)
 {
     int r = region_entry(i);
@@ -127,7 +133,7 @@ static void voices_dir(const WCHAR *game, const WCHAR *ext, WCHAR *out)
     WCHAR d[MAX_PATH], *sl;
     wcscpy_s(d, MAX_PATH, game);
     if ((sl = wcsrchr(d, L'\\')) != NULL) *sl = 0;
-    swprintf_s(out, MAX_PATH, L"%s\\Voices\\%s%s", d, NAME[g_region & 7], ext);
+    swprintf_s(out, MAX_PATH, L"%s\\Voices\\%s%s", d, NAME[g_voices & 7], ext);
 }
 static WCHAR g_voice_to[MAX_PATH];          /* where the copy writes them */
 
@@ -367,7 +373,7 @@ static int import_image(const WCHAR *source)
         const unsigned char *sha = i < 0 ? DISC_XBE_SHA256 : REGION_FILES[region_file("default.xbe", REGIONS[i].lang)].sha256;
         if (i >= 0 && usa_first()) break;
         if (SetFilePointerEx(g_img, p, NULL, FILE_BEGIN) && copy_checked(g_img, DISC_XBE_SIZE, sha, NULL, 0) == 1) {
-            g_region = i < 0 ? 0 : REGIONS[i].lang;
+            g_voices = g_region = i < 0 ? 0 : REGIONS[i].lang;
             ok = 1;
             break;
         }
@@ -439,7 +445,7 @@ static int import_folder(const WCHAR *source)
     for (i = 0; i < MANIFEST_COUNT; i++)
         if (!_stricmp(MANIFEST[i].path, "default.xbe")) tu = i;
     /* the disc's files, or the disc's files with the title update already applied */
-    g_region = region_of_folder(root);
+    g_voices = g_region = region_of_folder(root);
     r = region_file("default.xbe", g_region);
     if ((g_region && usa_first()) ||
         (!file_matches(t, DISC_XBE_SIZE, r >= 0 ? REGION_FILES[r].sha256 : DISC_XBE_SHA256) &&
@@ -746,7 +752,7 @@ static int import_files(const WCHAR *source, const WCHAR *destination, const WCH
     int i, r;
     size_t n;
 
-    g_done = 0; g_region = 0; g_total = total_bytes(); g_base = 0; g_disc_xbe_found = 0; g_disc_dl_found = 0;
+    g_done = 0; g_voices = g_region = 0; g_total = total_bytes(); g_base = 0; g_disc_xbe_found = 0; g_disc_dl_found = 0;
     memset(g_have, 0, sizeof g_have);
     memset(g_disc, 0, sizeof g_disc);
     wcscpy_s(g_dest, MAX_PATH, destination);
@@ -963,6 +969,57 @@ static void keep_english(const WCHAR *from, const WCHAR *to)
     }
 }
 
+/* the first language of regions.h whose voice pack in the install folder has every file (by size); 0: none */
+static int pack_there(const WCHAR *install)
+{
+    int i, k;
+    for (i = 0; i < REGION_COUNT; i++) {
+        for (k = 0; k < (int)(sizeof REGION_FILES / sizeof *REGION_FILES); k++) {
+            WCHAR rel[MAX_PATH], p[MAX_PATH], n[24];
+            unsigned long long size, when;
+            if (REGION_FILES[k].lang != REGIONS[i].lang || strncmp(REGION_FILES[k].path, "maps/", 5)) continue;
+            rel_w(REGION_FILES[k].path, rel);
+            MultiByteToWideChar(CP_ACP, 0, tidy_lang(REGIONS[i].lang), -1, n, 24);
+            swprintf_s(p, MAX_PATH, L"%s\\Voices\\%s\\%s", install, n, rel + 5);
+            if (!file_stat(p, &size, &when) || size != REGION_FILES[k].size) break;
+        }
+        if (k == (int)(sizeof REGION_FILES / sizeof *REGION_FILES)) return REGIONS[i].lang;
+    }
+    return 0;
+}
+
+/* --check / --tidy <install folder>: what players changed in game_files (2026-12-24). Voice files of another disc go to
+ * Voices (h2_tidy.h; --check only says so), then every file's size is compared with the original's. stdout: "MOVE
+ * <Language> <files>", "CHANGED <path>" for one that is missing or another size, "FAILED ..." when the moves could not be
+ * made. Exit 0: as it should be, 9: something is changed. */
+static int check_install(const WCHAR *install, int act)
+{
+    H2Tidy t;
+    int i, k, lang, pack, bad = 0;
+    h2_tidy_w(install, act, &t);
+    for (i = 0; i < 8; i++) if (t.moved[i]) printf("MOVE %s %d\n", tidy_lang(i), t.moved[i]);
+    if (t.failed) printf("FAILED the voice files could not be moved (is the game running?)\n");
+    pack = pack_there(install);
+    for (i = 1; i < 8; i++) if (t.moved[i]) pack = i;
+    for (i = 0; i < MANIFEST_COUNT; i++) {
+        WCHAR rel[MAX_PATH], p[MAX_PATH];
+        unsigned long long size, when;
+        int there, ok, voice = 0;
+        rel_w(MANIFEST[i].path, rel);
+        swprintf_s(p, MAX_PATH, L"%s\\game_files\\%s", install, rel);
+        there = file_stat(p, &size, &when);
+        ok = there && size == MANIFEST[i].size;
+        for (lang = 0; !MANIFEST[i].from && lang < REGION_COUNT; lang++) {
+            if ((k = region_file(MANIFEST[i].path, REGIONS[lang].lang)) < 0) continue;
+            if (strncmp(MANIFEST[i].path, "maps/", 5)) ok |= there && size == REGION_FILES[k].size;     /* that disc's movie */
+            else { voice = 1; ok |= pack && there && !act && size == REGION_FILES[k].size && t.moved[REGIONS[lang].lang]; }
+        }
+        if (voice && pack && !there) ok = 1;    /* no English voices, but a pack to play with */
+        if (!ok) { printf("CHANGED %s\n", MANIFEST[i].path); bad++; }
+    }
+    return bad ? 9 : 0;
+}
+
 static int sdk_prepare_game(const WCHAR *source, const WCHAR *destination)
 {
     WCHAR dest[MAX_PATH], stage[MAX_PATH], backup[MAX_PATH], parent[MAX_PATH], *sl;
@@ -978,7 +1035,12 @@ static int sdk_prepare_game(const WCHAR *source, const WCHAR *destination)
     wcscpy_s(parent, MAX_PATH, dest);
     if ((sl = wcsrchr(parent, L'\\')) != NULL) { *sl = 0; SHCreateDirectoryExW(NULL, parent, NULL); }
     attr = GetFileAttributesW(dest);
-    g_region = region_of_folder(dest);  /* the folder there is checked as the disc it came from */
+    g_voices = g_region = region_of_folder(dest);   /* the folder there is checked as the disc it came from */
+    if (sl && !_wcsicmp(dest + (sl - parent) + 1, L"game_files")) {
+        H2Tidy t;                       /* another disc's voices copied over the game's own: a pack now, not "changed" files */
+        h2_tidy_w(parent, 1, &t);
+        if (!g_region && t.missing) g_voices = pack_there(parent);
+    }
     manifest_id(id);
     if (id[0] && attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) &&
         !(attr & FILE_ATTRIBUTE_REPARSE_POINT)) {
@@ -1218,9 +1280,13 @@ int wmain(int argc, wchar_t **argv)
         if (npos == 2) return sdk_prepare(pos[0], pos[1], mappack, videos);
         if (npos == 1) return sdk_prepare(game, pos[0], mappack, videos);
     }
+    if (argc == 3 && !wcscmp(argv[1], L"--check")) return check_install(argv[2], 0);
+    if (argc == 3 && !wcscmp(argv[1], L"--tidy")) return check_install(argv[2], 1);
+    if (argc == 3 && !wcscmp(argv[1], L"--tidy-all")) return check_install(argv[2], 2);      /* before a new copy of the disc */
     if (argc == 3) return run_import(argv[1], argv[2], NULL, argv[2]);
     if (argc == 5 && !wcscmp(argv[3], L"--update")) return run_import(argv[1], argv[2], argv[4], argv[2]);
     printf("usage: halo2_import <iso or folder> <dest folder> [--update <title update folder>]\n"
+           "       halo2_import --check | --tidy <install folder>\n"
            "       halo2_import --prepare <iso or folder> <dest folder> [--mappack=<disc>] [--mappack-videos]\n"
            "       halo2_import --prepare [--game=<iso or folder>] <dest folder> [--mappack=<disc>] [--mappack-videos]\n");
     return 2;

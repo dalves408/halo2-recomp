@@ -24,6 +24,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "voices_manifest.h"
+#define H2_TIDY_WIDE
+#include "../src/h2_tidy.h"
 
 #define SECTOR 2048ull
 #define NFILES (VO_FILES + 2)       /* the pack's, then mainmenu.map and shared.map (checked, not copied) */
@@ -209,17 +211,19 @@ static void dir_of(const WCHAR *root, int lang, const WCHAR *ext, WCHAR *out)
     MultiByteToWideChar(CP_ACP, 0, NAME[lang], -1, n, 40);
     swprintf_s(out, MAX_PATH, L"%s\\Voices\\%s%s", root, n, ext);
 }
-/* 1: the game has the English campaign files, or is not a set-up game's folder (nothing to add them to) */
+/* 1: the game has the English campaign files (by their sizes: a player may have put others there), or is not a set-up game's folder (nothing to add them to) */
 static int english_there(const WCHAR *root)
 {
     WCHAR dir[MAX_PATH], n[80], p[MAX_PATH];
+    WIN32_FILE_ATTRIBUTE_DATA fa;
     int k;
     dir_of(root, 0, L"", dir);
     if (GetFileAttributesW(dir) == INVALID_FILE_ATTRIBUTES) return 1;
     for (k = 0; k < VO_FILES; k++) {
         MultiByteToWideChar(CP_ACP, 0, VO_NAME[k], -1, n, 80);
         swprintf_s(p, MAX_PATH, L"%s\\%s", dir, n);
-        if (GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES) return 0;
+        if (!GetFileAttributesExW(p, GetFileExInfoStandard, &fa) ||
+            (((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow) != VO_DISC[0].f[k].size) return 0;
     }
     return 1;
 }
@@ -280,6 +284,10 @@ int wmain(int argc, wchar_t **argv)
     }
     printf("LANG %s %s\n", CODE[lang], NAME[lang]);
     fflush(stdout);
+    if (!lang) {                                                /* what a player put in the English files' place is kept as a pack */
+        H2Tidy t;
+        h2_tidy_w(root, 2, &t);
+    }
     for (k = 0; k < VO_FILES; k++) need += g_disc[k].size;
     g_total = need;
     dir_of(root, lang, L".part", part);

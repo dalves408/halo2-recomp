@@ -385,6 +385,8 @@ void app_menu_boot(void)
     int i;
     {   /* a game set up from another region's disc starts in that disc's language (h2_voices.h) */
         extern int h2_voices_default(const char *root);
+        extern void h2_voices_tidy(void);
+        h2_voices_tidy();                       /* another disc's files in game_files become a voice pack first */
         s_set[S_LANG].value = h2_voices_default(getenv("H2_DIR"));
     }
     if (settings_path(p, sizeof p) && (f = fopen(p, "r")) != NULL) {

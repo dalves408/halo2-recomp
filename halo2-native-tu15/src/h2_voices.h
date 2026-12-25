@@ -15,6 +15,11 @@ int h2_voices_installed(const char *root, int lang, char *out, size_t n);
 /* the Language setting's default: English, or the first pack's language when the game has no English campaign files */
 int h2_voices_default(const char *root);
 int h2_voices_default_ini(const char *ini);     /* the same, from <root>/data/settings.ini's path */
+/* at start, before the settings are read: another language's files a player put into game_files become a voice pack
+ * (h2_tidy.h). Once per start; h2_voices_moved: what it did, for the player: the pack's language or -1, *english: 1 when the
+ * game has English campaign files */
+void h2_voices_tidy(void);
+int h2_voices_moved(int *english);
 /* at start, before the game opens a file: use the language's pack when there is one. 1 when it is used */
 int h2_voices_boot(int lang);
 /* the language the game was started with has its pack in use */

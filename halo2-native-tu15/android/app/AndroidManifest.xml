@@ -2,8 +2,8 @@
 <!-- The Android app (local experiment): SDL2's SDLActivity hosting libmain.so (android/app_android.c). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.halo2recomp.game"
-    android:versionCode="125"
-    android:versionName="1.2.5"
+    android:versionCode="126"
+    android:versionName="1.2.6"
     android:installLocation="auto">
 
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34" />

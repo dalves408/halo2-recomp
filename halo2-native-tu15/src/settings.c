@@ -511,6 +511,7 @@ static void boot_env(const Halo2Settings *s)
 void halo2_settings_boot(void)
 {
     pending_init();
+    h2_voices_tidy();                           /* before the language's default is chosen */
     halo2_settings_load(&s_cur);
     boot_env(&s_cur);
     /* The game's language: Halo 2 reads the console's language setting at start (the toolkit answers it from

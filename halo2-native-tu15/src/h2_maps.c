@@ -35,6 +35,7 @@
 #define T(s) (s)                        /* no menus, so no translations in it */
 #else
 #include "h2_lang.h"
+#include "h2_voices.h"
 #endif
 #include "h2_layout.h"
 #include "h2_mapcheck.h"
@@ -811,6 +812,7 @@ static int have_leaf(const char *leaf)
 void sub_001A59D0(void);
 static void content_again(void)
 {
+#ifndef H2_DOWNLOADER                    /* halo2_downloader.exe has other game code, and no lobby */
     uint32_t a = g_eax, b = g_ebx, c = g_ecx, d = g_edx, s = g_esi, di = g_edi, sp = g_esp, bp = g_ebp, sb = g_seh_ebp;
     PUSH32(g_esp, 0x001A5A0Eu);
     sub_001A59D0();
@@ -819,6 +821,7 @@ static void content_again(void)
      * player leaves the lobby (sub_00071D10): emptied, so the map that has just arrived is tried again */
     for (a = 0; a < 0x840; a += 4) MEM32(0x569AF4 + a) = 0;
     fprintf(stderr, "[MAPS] content packages read again\n");
+#endif
 }
 static int in_menus(void)
 {
@@ -868,11 +871,33 @@ static void cl_compare(void)
     }
 }
 
+#ifndef H2_MAPS_NO_TR
+/* once the main menu has been up for a moment: voice files the start has moved out of game_files (h2_tidy.h) */
+static void voices_note(DWORD now)
+{
+    static DWORD since;
+    static int done;
+    int lang, english = 0;
+    char t[260];
+    if (done || g_h2_screen_id != 6) { since = now; return; }           /* 6: the main menu */
+    if (now - since < 2000) return;
+    done = 1;
+    if ((lang = h2_voices_moved(&english)) < 0) return;
+    snprintf(t, sizeof t, T(english ? "Voices moved from game_files to Voices: %s."
+                                    : "Voices moved to the Voices folder: %s. For English, add your USA disc."),
+             h2_lang_name[lang]);
+    note(t);
+}
+#endif
+
 void h2_maps_frame(void)
 {
     static DWORD sent;
     DWORD now = GetTickCount();
     if (!s_ready) return;
+#ifndef H2_MAPS_NO_TR
+    if (!h2_server_on()) voices_note(now);
+#endif
     if (h2_server_on()) {
         if (now - sent >= 5000) { sent = now; srv_list(); }
         return;
