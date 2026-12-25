@@ -504,6 +504,22 @@ final class TouchPad extends View {
         mLy = Math.round(-dy / mStickR * 32767);        /* the pad's y points up */
     }
 
+    /* The thumb on the stick moves with every touch sample, and each picture of the controls costs the GPU a turn
+     * between the game's frames. The knob is drawn again only after 3 dp, at most every KNOB_MS; what the game gets
+     * is exact either way (send). */
+    private static final int KNOB_MS = 22;
+    private float mDrawnX, mDrawnY;
+    private long mDrawnAt;
+    private boolean mKnobLate;
+    private final Runnable mKnobDraw = new Runnable() { @Override public void run() { mKnobLate = false; invalidate(); } };
+    private void knobMoved() {
+        float dx = mKnobX - mDrawnX, dy = mKnobY - mDrawnY, step = 3 * mDensity;
+        if (mKnobLate || dx * dx + dy * dy < step * step) return;
+        long wait = mDrawnAt + KNOB_MS - android.os.SystemClock.uptimeMillis();
+        if (wait <= 0) invalidate();
+        else { mKnobLate = true; postDelayed(mKnobDraw, wait); }
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
         if (mEdit) return !mLaidOut || editTouch(ev);
@@ -567,7 +583,7 @@ final class TouchPad extends View {
                 try { nativeTouchLook(ldx * k, -ldy * k); } catch (Throwable t) { }
             }
             send();
-            if (mStickId >= 0) invalidate();
+            if (mStickId >= 0) knobMoved();
             break;
         }
         case MotionEvent.ACTION_UP:
@@ -610,6 +626,7 @@ final class TouchPad extends View {
     @Override
     protected void onDraw(Canvas c) {
         if (!shown() || !mLaidOut) return;
+        mDrawnX = mKnobX; mDrawnY = mKnobY; mDrawnAt = android.os.SystemClock.uptimeMillis();
         int a = Math.round(255 * mAlpha / 100f);
         float u = u();
         mEdge.setStrokeWidth(2 * u);

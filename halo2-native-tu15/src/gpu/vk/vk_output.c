@@ -43,7 +43,9 @@ static uint64_t s_frames;
 /* ======================================================================== */
 /* the window                                                               */
 /* ======================================================================== */
-#define MAX_SC 8
+/* Android's window queue has 64 places at most. It was 8: a phone whose driver makes more images than asked for
+ * (a Helio G100 at 120 Hz: 11, #62) crashed when it handed out the ninth, whose handle was never read. */
+#define MAX_SC 64
 static pthread_mutex_t s_win_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *s_win_new;             /* set by the app */
 static int s_win_changed;
@@ -233,14 +235,19 @@ static int create_swapchain(void)
         return 0;
     }
     n = MAX_SC;
-    vkGetSwapchainImagesKHR(vkr.dev, s_sc, &n, s_sc_img);
+    if (vkGetSwapchainImagesKHR(vkr.dev, s_sc, &n, s_sc_img) != VK_SUCCESS || !n) {
+        OUT_LOG("cannot read the swapchain's images (%u)\n", n);
+        vkDestroySwapchainKHR(vkr.dev, s_sc, NULL);
+        s_sc = VK_NULL_HANDLE;
+        return 0;
+    }
     s_sc_n = n;
     for (i = 0; i < MAX_SC; i++) {
         vkCreateSemaphore(vkr.dev, &sci, NULL, &s_acquired[i]);
         vkCreateSemaphore(vkr.dev, &sci, NULL, &s_rendered[i]);
     }
-    OUT_LOG("window %ux%u, %u images, format %d, VSync %s\n", s_sc_extent.width, s_sc_extent.height, s_sc_n,
-            (int)s_sc_format, ci.presentMode == VK_PRESENT_MODE_FIFO_KHR ? (s_vsync ? "on" : "on (no other mode here)")
+    OUT_LOG("window %ux%u, %u images (asked %u, screen %u-%u), format %d, VSync %s\n", s_sc_extent.width, s_sc_extent.height,
+            s_sc_n, ci.minImageCount, caps.minImageCount, caps.maxImageCount, (int)s_sc_format, ci.presentMode == VK_PRESENT_MODE_FIFO_KHR ? (s_vsync ? "on" : "on (no other mode here)")
                               : ci.presentMode == VK_PRESENT_MODE_MAILBOX_KHR ? "off (mailbox)" : "off (immediate)");
     return 1;
 }
