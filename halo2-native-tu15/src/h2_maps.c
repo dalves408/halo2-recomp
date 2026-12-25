@@ -20,6 +20,10 @@
  *   G  player -> server: token, package id, file (255: the manifest), n, n piece numbers (32 at most)
  *   D  server -> player: package id, file, 0, piece number, up to 1200 bytes
  *   I  player -> server: token, package id: installed (the server stops skipping its maps)
+ *   V  server -> players, twice a second in a map vote: token, the server's MAC, vote id, seconds left, n, votes for each of
+ *      3, this player's vote (255: none), the winner (254: still running, 255: none), type\0map\0file name\0 of each
+ *   N  server -> players: token, the server's MAC, the name of the lobby's map (48) and its file name (48), when some of them don't have it
+ *   W  player -> server: token, vote id, the player's MAC, choice
  * A game takes the list only of the server whose lobby it is in (the MAC is one of the lobby's members): every server on
  * the network pings the games it hears. The token is made from the player's address, so only a machine that receives there can ask. The manifest lists each
  * file's name, size and SHA-256 and the list's hash covers the manifest, so every byte is checked. A server sends at
@@ -511,6 +515,10 @@ static int s_kind;                      /* the open question */
 static Offer s_get[PKG_MAX];
 static int s_get_n;
 static char s_lack[400];
+static char s_need[48];                 /* the lobby's map, which this game lacks: the disc question is about it */
+static char s_told_leaf[48];
+static char s_told[48];                 /* the server says: this is the lobby's map and not everybody has it (s_cs) */
+static DWORD s_told_at;
 static NvlinkAddr s_from;
 static uint32_t s_token;
 static volatile LONG s_loading, s_refresh;
@@ -579,6 +587,218 @@ static void cl_data(const uint8_t *m, int n)
     }
     LeaveCriticalSection(&s_rx_cs);
 }
+/* ---- the map vote ---- */
+typedef struct { NvlinkAddr a; uint8_t mac[6]; int choice; } Ballot;
+static struct { H2Vote v; Ballot b[16]; int nb; } s_poll;                               /* the server's (s_cs) */
+static struct { H2Vote v; NvlinkAddr from; uint32_t token; DWORD at, end; int told; uint32_t known; } s_vote;     /* the player's (s_cs) */
+static volatile LONG s_lobby;           /* the player's game is in a lobby (h2_maps_frame) */
+
+/* s_cs held: the lobby's machines: the session at *0x535F34, members of 0x10C bytes at +0x58, their MAC at +0xA */
+static void party_read(int lobby)
+{
+    uint32_t s = MEM32(0x535F34), i, k;
+    s_party_n = 0;
+    if (lobby && s && MEM32(s + 0x741C))
+        for (i = 0; i < 16; i++) {
+            uint8_t *q = s_party[s_party_n], any = 0;
+            for (k = 0; k < 6; k++) any |= q[k] = MEM8(s + 0x58 + i * 0x10C + 0xA + k);
+            if (any) s_party_n++;
+        }
+}
+
+void h2_vote_open(int n, char type[][48], char map[][48], char leaf[][48])
+{
+    static uint32_t id;
+    int i;
+    if (!s_ready) return;
+    EnterCriticalSection(&s_cs);
+    memset(&s_poll, 0, sizeof s_poll);
+    id = id ? id + 1 : GetTickCount() | 1u;
+    s_poll.v.id = id;
+    s_poll.v.n = n > H2_VOTE_MAX ? H2_VOTE_MAX : n;
+    for (i = 0; i < s_poll.v.n; i++) {
+        snprintf(s_poll.v.type[i], sizeof s_poll.v.type[i], "%s", type[i]);
+        snprintf(s_poll.v.map[i], sizeof s_poll.v.map[i], "%s", map[i]);
+        snprintf(s_poll.v.leaf[i], sizeof s_poll.v.leaf[i], "%s", leaf[i]);
+    }
+    LeaveCriticalSection(&s_cs);
+}
+/* s_cs held: the votes of the machines still in the lobby */
+static int poll_tally(void)
+{
+    int i, n = 0;
+    party_read(1);
+    memset(s_poll.v.votes, 0, sizeof s_poll.v.votes);
+    for (i = 0; i < s_poll.nb; i++)
+        if (in_party(s_poll.b[i].mac)) { s_poll.v.votes[s_poll.b[i].choice]++; n++; }
+    return n;
+}
+static void vote_out(int secs, int winner)
+{
+    NvlinkAddr to[16];
+    uint8_t b[23 + H2_VOTE_MAX * 150];
+    int np = nvlink_players(to, 16), i, k, o = 23;
+    if (!s_ready || np <= 0) return;
+    EnterCriticalSection(&s_cs);
+    poll_tally();
+    b[0] = 'V'; b[1] = 1;
+    nvlink_own_mac(b + 6);
+    wr32(b + 12, s_poll.v.id);
+    b[16] = (uint8_t)secs; b[17] = (uint8_t)s_poll.v.n; b[22] = (uint8_t)winner;
+    for (i = 0; i < 3; i++) b[18 + i] = (uint8_t)s_poll.v.votes[i];
+    for (i = 0; i < s_poll.v.n; i++) {
+        o += snprintf((char *)b + o, 48, "%s", s_poll.v.type[i]) + 1;
+        o += snprintf((char *)b + o, 48, "%s", s_poll.v.map[i]) + 1;
+        o += snprintf((char *)b + o, 48, "%s", s_poll.v.leaf[i]) + 1;
+    }
+    for (k = 0; k < np; k++) {
+        b[21] = 255;
+        for (i = 0; i < s_poll.nb; i++)
+            if (s_poll.b[i].a.ip == to[k].ip && s_poll.b[i].a.port == to[k].port) b[21] = (uint8_t)s_poll.b[i].choice;
+        wr32(b + 2, token_for(&to[k]));
+        nvlink_map_send(&to[k], b, o);
+    }
+    LeaveCriticalSection(&s_cs);
+}
+void h2_vote_send(int secs) { vote_out(secs < 0 ? 0 : secs > 250 ? 250 : secs, 254); }
+void h2_vote_tell(int winner) { vote_out(0, winner < 0 ? 255 : winner); }
+int h2_vote_count(int *machines)
+{
+    int n;
+    EnterCriticalSection(&s_cs);
+    n = poll_tally();
+    *machines = s_party_n > 0 ? s_party_n - 1 : 0;      /* without the server */
+    LeaveCriticalSection(&s_cs);
+    return n;
+}
+int h2_vote_result(unsigned rnd, int votes[H2_VOTE_MAX])
+{
+    int i, best = 0, ties = 0, w = -1;
+    EnterCriticalSection(&s_cs);
+    poll_tally();
+    for (i = 0; i < H2_VOTE_MAX; i++) {
+        votes[i] = s_poll.v.votes[i];
+        if (votes[i] > best) { best = votes[i]; ties = 0; }
+        if (best && votes[i] == best) ties++;
+    }
+    if (best) for (rnd %= (unsigned)ties, i = 0; i < H2_VOTE_MAX; i++) if (votes[i] == best && rnd-- == 0) { w = i; break; }
+    LeaveCriticalSection(&s_cs);
+    return w;
+}
+/* network thread, the server: a player's vote */
+static void srv_voted(const uint8_t *m, int n, const NvlinkAddr *from)
+{
+    int i;
+    if (n < 17 || rd32(m + 2) != token_for(from)) return;
+    EnterCriticalSection(&s_cs);
+    if (rd32(m + 6) == s_poll.v.id && m[16] < s_poll.v.n) {
+        for (i = 0; i < s_poll.nb; i++)                 /* one vote per machine, by its address and by its MAC */
+            if ((s_poll.b[i].a.ip == from->ip && s_poll.b[i].a.port == from->port) || !memcmp(s_poll.b[i].mac, m + 10, 6)) break;
+        if (i < 16) {
+            if (i == s_poll.nb) s_poll.nb++;
+            s_poll.b[i].a = *from;
+            memcpy(s_poll.b[i].mac, m + 10, 6);
+            s_poll.b[i].choice = m[16];
+        }
+    }
+    LeaveCriticalSection(&s_cs);
+}
+/* s_cs held */
+static void vote_say(void)
+{
+    uint8_t m[17] = { 'W', 1 };
+    if (s_vote.v.mine < 0) return;
+    wr32(m + 2, s_vote.token); wr32(m + 6, s_vote.v.id);
+    nvlink_own_mac(m + 10);
+    m[16] = (uint8_t)s_vote.v.mine;
+    nvlink_map_send(&s_vote.from, m, sizeof m);
+}
+/* network thread, the player: the vote as it stands */
+static void cl_vote(const uint8_t *m, int n, const NvlinkAddr *from)
+{
+    H2Vote v;
+    const char *s = (const char *)m + 23, *end = (const char *)m + n;
+    char t[160] = "";
+    int i;
+    if (n < 25 || m[n - 1] || m[17] < 1 || m[17] > H2_VOTE_MAX) return;
+    memset(&v, 0, sizeof v);
+    v.id = rd32(m + 12); v.n = m[17]; v.secs = m[16]; v.mine = -1;
+    for (i = 0; i < v.n; i++) {
+        v.votes[i] = m[18 + i];
+        if (s >= end) return;
+        snprintf(v.type[i], sizeof v.type[i], "%s", s); s += strlen(s) + 1;
+        if (s >= end) return;
+        snprintf(v.map[i], sizeof v.map[i], "%s", s); s += strlen(s) + 1;
+        if (s >= end) return;
+        snprintf(v.leaf[i], sizeof v.leaf[i], "%s", s); s += strlen(s) + 1;
+        clean(v.type[i]); clean(v.map[i]); clean(v.leaf[i]);
+    }
+    EnterCriticalSection(&s_cs);
+    if (in_party(m + 6)) {
+        int was = s_vote.v.id == v.id;
+        if (m[22] == 254) {
+            s_vote.told = 254;
+            if (was) { v.mine = s_vote.v.mine; v.total = s_vote.v.total; memcpy(v.lacks, s_vote.v.lacks, sizeof v.lacks); }
+            if (v.secs > v.total) v.total = v.secs;
+            s_vote.v = v; s_vote.from = *from; s_vote.token = rd32(m + 2);
+            s_vote.at = GetTickCount(); s_vote.end = s_vote.at + (DWORD)v.secs * 1000u;
+            if (v.mine >= 0 && m[21] != v.mine) vote_say();     /* it did not arrive */
+        } else if (was && s_vote.told != m[22]) {       /* told again when the winner had to change */
+            s_vote.told = m[22];
+            if (m[22] < v.n) snprintf(t, sizeof t, T("Next match: %s on %s"), v.type[m[22]], v.map[m[22]]);
+            s_vote.v.n = 0;
+        }
+    }
+    LeaveCriticalSection(&s_cs);
+    if (t[0]) note(t);
+}
+void h2_maps_need(const char *map, const char *leaf)
+{
+    NvlinkAddr to[16];
+    uint8_t b[108];
+    int np = nvlink_players(to, 16), k;
+    if (!s_ready) return;
+    memset(b, 0, sizeof b);
+    b[0] = 'N'; b[1] = 1;
+    nvlink_own_mac(b + 6);
+    snprintf((char *)b + 12, 48, "%s", map);
+    snprintf((char *)b + 60, 48, "%s", leaf);
+    for (k = 0; k < np; k++) { wr32(b + 2, token_for(&to[k])); nvlink_map_send(&to[k], b, 108); }
+}
+static void cl_need(const uint8_t *m, int n)
+{
+    if (n != 108 || m[59] || m[107]) return;
+    EnterCriticalSection(&s_cs);
+    if (in_party(m + 6)) { snprintf(s_told, sizeof s_told, "%s", (const char *)m + 12); clean(s_told); snprintf(s_told_leaf, sizeof s_told_leaf, "%s", (const char *)m + 60); clean(s_told_leaf); s_told_at = GetTickCount(); }
+    LeaveCriticalSection(&s_cs);
+}
+int h2_vote_get(H2Vote *v)
+{
+    DWORD now = GetTickCount();
+    int on = 0;
+    if (!s_ready || !s_lobby) return 0;
+    EnterCriticalSection(&s_cs);
+    if (s_vote.v.n && now - s_vote.at < 4000 && s_vote.known == s_vote.v.id) {
+        LONG left = (LONG)(s_vote.end - now);
+        *v = s_vote.v;
+        v->secs = left > 0 ? (int)(left + 999) / 1000 : 0;
+        on = 1;
+    }
+    LeaveCriticalSection(&s_cs);
+    return on;
+}
+void h2_vote_cast(int choice)
+{
+    if (!s_ready) return;
+    EnterCriticalSection(&s_cs);
+    if (s_vote.v.n && choice >= 0 && choice < s_vote.v.n) {
+        s_vote.v.mine = choice;
+        vote_say();
+        fprintf(stderr, "[VOTE] voted for %s on %s\n", s_vote.v.type[choice], s_vote.v.map[choice]);
+    }
+    LeaveCriticalSection(&s_cs);
+}
+
 static void heard(const uint8_t *m, int n, const NvlinkAddr *from, int from_server)
 {
     int srv = h2_server_on();
@@ -588,6 +808,9 @@ static void heard(const uint8_t *m, int n, const NvlinkAddr *from, int from_serv
         int i;
         for (i = 0; i < s_npkg; i++) if (s_pkg[i].id == rd32(m + 6)) InterlockedOr(&s_got, 1L << i);
     }
+    else if (m[0] == 'W' && srv) srv_voted(m, n, from);
+    else if (m[0] == 'V' && !srv && from_server) cl_vote(m, n, from);
+    else if (m[0] == 'N' && !srv && from_server) cl_need(m, n);
     else if (m[0] == 'L' && !srv && from_server) cl_list(m, n, from);
     else if (m[0] == 'D' && !srv && from_server && from->ip == s_from.ip && from->port == s_from.port) cl_data(m, n);
 }
@@ -759,14 +982,25 @@ int h2_maps_ask(char *title, size_t tn, char *msg, size_t mn)
         snprintf(title, tn, "%s", T("DOWNLOAD THIS SERVER'S MAPS?"));
         snprintf(msg, mn, T("Community maps you don't have yet: %s. %u MB, from this server."), who, mb);
     } else if (k == H2_MAPS_ASK_DISC) {
+        if (s_need[0]) {
+            snprintf(title, tn, "%s", T("YOU NEED THIS MAP"));
+#if defined(_WIN32)
+            snprintf(msg, mn, T("The next match is on %s, and you don't have it. You leave the lobby when it starts. Get it from Insignia (Xbox Live, content download) or add it from your own disc, then join again."), s_need);
+#elif defined(__ANDROID__)
+            snprintf(msg, mn, T("The next match is on %s, and you don't have it. You leave the lobby when it starts. The Multiplayer Map Pack disc is added when the game is set up."), s_need);
+#else
+            snprintf(msg, mn, T("The next match is on %s, and you don't have it. You leave the lobby when it starts. Add it from your own disc, then join again."), s_need);
+#endif
+        } else {
         snprintf(title, tn, "%s", T("MAPS YOU DON'T HAVE"));
 #if defined(_WIN32)
-        snprintf(msg, mn, T("This server also plays these maps: %s. They are skipped while you're here. Get them from Insignia (Xbox Live, content download) or add them from your own disc."), s_lack);
+        snprintf(msg, mn, T("This server also plays these maps: %s. Get them from Insignia (Xbox Live, content download) or add them from your own disc."), s_lack);
 #elif defined(__ANDROID__)      /* the Map Pack disc is added by the app's first setup */
-        snprintf(msg, mn, T("This server also plays these maps: %s. They are skipped while you're here. The Multiplayer Map Pack disc is added when the game is set up."), s_lack);
+        snprintf(msg, mn, T("This server also plays these maps: %s. The Multiplayer Map Pack disc is added when the game is set up."), s_lack);
 #else       /* the content download is a Windows program so far */
-        snprintf(msg, mn, T("This server also plays these maps: %s. They are skipped while you're here. You can add them from your own disc."), s_lack);
+        snprintf(msg, mn, T("This server also plays these maps: %s. You can add them from your own disc."), s_lack);
 #endif
+        }
     }
     LeaveCriticalSection(&s_cs);
     return k;
@@ -787,7 +1021,7 @@ void h2_maps_answer(int kind, int yes)
             else { free(q); InterlockedExchange(&s_loading, 0); }
         }
     }
-    if (kind == s_kind) s_kind = 0;
+    if (kind == s_kind) { s_kind = 0; s_need[0] = 0; }
     LeaveCriticalSection(&s_cs);
 }
 
@@ -871,6 +1105,125 @@ static void cl_compare(void)
     }
 }
 
+/* ---- the maps' pictures ----
+ * The menu's map list entry names its picture: a bitmap tag (+8), one A8R8G8B8 image of 220x207 with rows of 896 bytes, whose
+ * pixels lie as they are in mainmenu.map at the bitmap's +0x1C. A map from a content package has its list entry in
+ * patch_v3.lvl (8 bytes, then 185344 for each map: 0xC the scenario's path, the last 182160 the picture, rows of 880). */
+static uint8_t s_pic[H2_VOTE_MAX][H2_PIC_W * H2_PIC_H * 4];     /* s_cs */
+static int s_pic_ok[H2_VOTE_MAX];
+#define LVL_ENTRY 185344u
+#define LVL_PIC (H2_PIC_W * H2_PIC_H * 4u)
+
+static int file_part(const char *path, uint32_t at, void *out, uint32_t n)
+{
+    HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    LARGE_INTEGER o;
+    DWORD got = 0;
+    int ok;
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    o.QuadPart = at;
+    ok = SetFilePointerEx(f, o, NULL, FILE_BEGIN) && ReadFile(f, out, n, &got, NULL) && got == n;
+    CloseHandle(f);
+    return ok;
+}
+static const char *leaf_of(const char *p)
+{
+    const char *s = strrchr(p, '\\');
+    return s ? s + 1 : p;
+}
+/* game thread, in the lobby: the map's picture */
+static int map_picture(const char *leaf, uint8_t *out)
+{
+    static uint8_t row[896 * H2_PIC_H];
+    uint32_t ui = MEM32(0x4ECC1C), t, n, e, k, i;
+    char root[MAX_PATH], path[MAX_PATH], p[128];
+    if (!ui || !(t = MEM32(ui + 0x17C))) return 0;
+    n = MEM32(t + 0x10); e = MEM32(t + 0x14);
+    for (k = 0; k < n && n <= 200 && e; k++) {
+        uint32_t a = e + k * 0xC64, id;
+        const char *c;
+        char head[12 + sizeof p];
+        if ((int)MEM32(a) < 0) continue;
+        for (i = 0; i < sizeof p - 1 && MEM8(a + 0xB4C + i); i++) p[i] = (char)MEM8(a + 0xB4C + i);
+        p[i] = 0;
+        if (_stricmp(leaf_of(p), leaf)) continue;
+        if ((c = strstr(p, "4d530064")) != NULL && strlen(c) > 17 && c[16] == '\\') {      /* t:\$c\4d530064<id>\<leaf> */
+            char hex[9];
+            memcpy(hex, c + 8, 8); hex[8] = 0;
+            content_dir((uint32_t)strtoul(hex, NULL, 16), path, sizeof path);
+            strncat(path, "\\patch_v3.lvl", sizeof path - strlen(path) - 1);
+            for (i = 0; i < 16 && file_part(path, 8 + i * LVL_ENTRY, head, sizeof head); i++) {
+                head[sizeof head - 1] = 0;
+                if (!_stricmp(leaf_of(head + 12), leaf)) return file_part(path, 8 + (i + 1) * LVL_ENTRY - LVL_PIC, out, LVL_PIC);
+            }
+            return 0;
+        }
+        id = MEM32(a + 8);
+        if (MEM32(a + 4) != 0x6269746Du || id == 0xFFFFFFFFu || !(t = MEM32(0x4F0414))) return 0;     /* 'bitm' */
+        t += (id & 0xFFFFu) * 16;
+        if (MEM32(t + 4) != id || !(t = MEM32(t + 8)) || MEM32(t + 0x44) < 1 || !(t = MEM32(t + 0x48))) return 0;
+        if (MEM32(t + 4) != ((uint32_t)H2_PIC_H << 16 | H2_PIC_W) || (MEM32(t + 0xC) & 0xFFFF) != 11 || MEM32(t + 0x34) < sizeof row ||
+            MEM32(t + 0x1C) >= 0x80000000u) return 0;       /* the top bits: 0 the map loaded, 1 mainmenu.map */
+        halo2_install_root(root, sizeof root);
+        snprintf(path, sizeof path, "%s\\game_files\\maps\\mainmenu.map", root);
+        if (!file_part(path, MEM32(t + 0x1C) & 0x3FFFFFFFu, row, sizeof row)) return 0;
+        for (i = 0; i < H2_PIC_H; i++) memcpy(out + i * H2_PIC_W * 4, row + i * 896, H2_PIC_W * 4);
+        return 1;
+    }
+    return 0;
+}
+int h2_vote_picture(int i, uint8_t *bgra)
+{
+    int ok;
+    if (!s_ready || i < 0 || i >= H2_VOTE_MAX) return 0;
+    EnterCriticalSection(&s_cs);
+    if ((ok = s_pic_ok[i]) != 0) memcpy(bgra, s_pic[i], sizeof s_pic[i]);
+    LeaveCriticalSection(&s_cs);
+    return ok;
+}
+
+void h2_vote_card(int i, int lit, uint8_t *bgra)
+{
+    int x, y, k, ok = h2_vote_picture(i, bgra);
+    static const int dark[3] = { 40, 18, 5 };           /* blue, green, red */
+    for (y = 0; y < H2_PIC_H; y++) {
+        float t = (y - H2_PIC_H * 0.42f) / (H2_PIC_H * 0.44f), keep;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        t = t * t * (3 - 2 * t);
+        keep = (1 - 0.90f * t) * (lit ? 1.0f : 0.78f);
+        for (x = 0; x < H2_PIC_W; x++) {
+            uint8_t *q = bgra + (y * H2_PIC_W + x) * 4;
+            if (!ok) { q[0] = 74; q[1] = 44; q[2] = 18; }
+            for (k = 0; k < 3; k++) q[k] = (uint8_t)(dark[k] + (q[k] - dark[k]) * keep + 0.5f);
+            q[3] = 255;
+        }
+    }
+}
+
+/* s_cs held, about once a second in the menus: the server's next map is not here: the player is told how to add it */
+static void vote_need(DWORD now)
+{
+    static char asked[48];
+    static DWORD last;
+    int i;
+    if (s_need[0] && have_leaf(s_told_leaf) == 1) { s_need[0] = 0; if (s_kind == H2_MAPS_ASK_DISC) s_kind = 0; }    /* it has it now */
+    if (!s_told[0] || now - s_told_at > 4000) { if (now - last > 30000) asked[0] = 0; return; }
+    last = now;
+    if (s_loading || s_kind == H2_MAPS_ASK_DOWNLOAD || !strcmp(asked, s_told) || have_leaf(s_told_leaf) != 0) return;
+    snprintf(asked, sizeof asked, "%s", s_told);
+    for (i = 0; i < s_srv.no; i++) {            /* a community map: its download is asked about again */
+        char l[164];
+        int k;
+        snprintf(l, sizeof l, " %s ", s_srv.o[i].leafs);
+        if (!strstr(l, s_told_leaf)) continue;
+        for (k = 0; k < s_refused_n; k++) if (s_refused[k] == s_srv.o[i].id) s_refused[k] = 0;
+        return;
+    }
+    snprintf(s_need, sizeof s_need, "%s", s_told);
+    s_kind = H2_MAPS_ASK_DISC;
+    fprintf(stderr, "[MAPS] the next match is on %s, which this game doesn't have\n", s_told);
+}
+
 #ifndef H2_MAPS_NO_TR
 /* once the main menu has been up for a moment: voice files the start has moved out of game_files (h2_tidy.h) */
 static void voices_note(DWORD now)
@@ -902,12 +1255,14 @@ void h2_maps_frame(void)
         if (now - sent >= 5000) { sent = now; srv_list(); }
         return;
     }
-    if (s_kind && (!in_menus() || g_h2_screen_id != 14)) {      /* the lobby is over: asked again in the next one */
+    if (s_kind && (!in_menus() || (g_h2_screen_id != 14 && !s_need[0]))) {      /* the lobby is over: asked again in the next one (s_need: it stays, the player had to leave) */
         EnterCriticalSection(&s_cs);
-        if (s_kind == H2_MAPS_ASK_DISC && s_seen_n) s_seen_n--;
+        if (s_kind == H2_MAPS_ASK_DISC && s_seen_n && !s_need[0]) s_seen_n--;
         s_kind = 0;
+        s_need[0] = 0;
         LeaveCriticalSection(&s_cs);
     }
+    InterlockedExchange(&s_lobby, in_menus() && g_h2_screen_id == 14);
     if (!in_menus()) return;
     if (s_refresh) {
         int i, k;
@@ -920,17 +1275,17 @@ void h2_maps_frame(void)
         }
     }
     EnterCriticalSection(&s_cs);
-    {   /* the lobby's machines: the session at *0x535F34, members of 0x10C bytes at +0x58, their MAC at +0xA */
-        uint32_t s = MEM32(0x535F34), i, k;
-        s_party_n = 0;
-        if (g_h2_screen_id == 14 && s && MEM32(s + 0x741C))
-            for (i = 0; i < 16; i++) {
-                uint8_t *q = s_party[s_party_n], any = 0;
-                for (k = 0; k < 6; k++) any |= q[k] = MEM8(s + 0x58 + i * 0x10C + 0xA + k);
-                if (any) s_party_n++;
-            }
-        if (s_srv.n && !in_party(s_srv.mac)) s_srv.n = 0;
+    party_read(g_h2_screen_id == 14);
+    vote_need(now);
+    if (s_vote.v.n && s_lobby) {                /* the choices this game doesn't have, for the box */
+        int i;
+        for (i = 0; i < s_vote.v.n; i++) {
+            s_vote.v.lacks[i] = have_leaf(s_vote.v.leaf[i]) == 0;
+            if (s_vote.known != s_vote.v.id) s_pic_ok[i] = map_picture(s_vote.v.leaf[i], s_pic[i]);
+        }
+        s_vote.known = s_vote.v.id;
     }
+    if (s_srv.n && !in_party(s_srv.mac)) s_srv.n = 0;
     if (s_srv.n) s_token = s_srv.token;
     if (s_srv.n && now - s_srv.at < 15000 && !s_loading && !s_kind && g_h2_screen_id == 14 && have_leaf("lockout") == 1) cl_compare();
     LeaveCriticalSection(&s_cs);

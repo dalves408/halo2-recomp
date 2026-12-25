@@ -19,7 +19,7 @@
  *   POST /api/playlist list=         playlist lines, "Type | Map | host | score=N | time=M | o<setting>=<value>"
  *   POST /api/server                 min_players, start_delay, countdown, host
  *   POST /api/goto i=  /api/skip  /api/start  /api/end
- *   POST /api/kick slot=  /api/ban slot=  /api/unban i=  /api/lock on= /api/shuffle on=
+ *   POST /api/kick slot=  /api/ban slot=  /api/unban i=  /api/lock on= /api/shuffle on= /api/vote secs= from=
  *   POST /api/say text=              a message on every player's screen (nvlink_say)
  *   GET  /api/log                    the last lines of data\logs\server.log
  *   GET  /api/stats?days=N           the server's history (h2_server_stats.inc), the last N days (0: all)
@@ -242,7 +242,8 @@ static void web_moderate(void)
  * 3 = has it (+0x8C = 100), 1 = doesn't (+0x8C = 0) (2026-12-08 WSL: a client without the Map Pack on Sanctuary
  * = 1, on Lockout = 3; Start Game was refused on Sanctuary). The game's own data, so it works for every client
  * (recomp, xemu, Xbox). Held 3 s (the status changes a moment after the map does), then remembered by the
- * player's identity for as long as they stay in the lobby; the playlist skips the maps someone there lacks. */
+ * player's identity for as long as they stay in the lobby; the playlist skips the maps someone there lacks; a map the
+ * players voted for stays (h2_server.c lack_out). */
 #define MISS_MAX 32
 #define MISS_MAPS 32
 typedef struct { char id[80], name[48]; char map[MISS_MAPS][32]; int n; } WebMiss;
@@ -279,7 +280,8 @@ static void miss_prune(const WebLobbyPlayer *pl, int n)
         else i++;
     }
 }
-/* menu thread, in the lobby with a map set: 1 when a player was found without it (just now) */
+/* menu thread, in the lobby with a map set: 1 when a player was found without it (just now), and for a voted map nobody there has it */
+static int map_missing(const char *want, const WebLobbyPlayer *pl, int n, int nobody);
 static int map_check(void)
 {
     static DWORD since[16];
@@ -313,27 +315,58 @@ static int map_check(void)
         snprintf(m->name, sizeof m->name, "%s", pl[i].name);
         if (!miss_has(m, cur) && m->n < MISS_MAPS) {
             snprintf(m->map[m->n++], sizeof m->map[0], "%s", cur);
-            srv_log("maps: %s doesn't have %s%s: skipping it while they're in the lobby\n", pl[i].name[0] ? pl[i].name : "a player",
+            srv_log("maps: %s doesn't have %s%s\n", pl[i].name[0] ? pl[i].name : "a player",
                     cur, is_pack_map(cur) ? " (Map Pack)" : "");
             hit = 1;
         }
         LeaveCriticalSection(&s_mod_cs);
     }
-    return hit;
+    return hit && map_missing(cur, pl, n, s_vote_win >= 0);     /* a voted map stays while anybody has it */
 }
-/* playlist entry i's map is one a player in the lobby lacks (known from map_check) */
+/* menu thread: how many players in the lobby don't have the map that is set up, by the game's own status (above); their
+ * names; kick: out with them. *known = 0 while a status is not in yet; *all: none of them has it. */
+static int map_lacking(char *who, size_t n, int *known, int *all, int kick)
+{
+    WebLobbyPlayer pl[16];
+    uint32_t s = MEM32(0x535F34), st;
+    int k = lobby_list(pl, 16), i, c = 0, people = 0;
+    who[0] = 0;
+    *known = GetTickCount() - s_setup_t >= 4000;
+    for (i = 0; s && i < k; i++) {
+        if (pl[i].self || pl[i].member < 0 || pl[i].member >= 16) continue;
+        if (pl[i].member == (int)MEM32(s + 0x50)) continue;     /* this machine's bots */
+        people++;
+        st = MEM32(s + 0x58 + (uint32_t)pl[i].member * 0x10C + 0x88);
+        if (st != 1) continue;
+        c++;
+        if (strlen(who) + 60 < n) snprintf(who + strlen(who), n - strlen(who), "%s%s", who[0] ? ", " : "", pl[i].name[0] ? pl[i].name : "a player");
+        if (kick) InterlockedOr(&s_kick_mask, 1 << pl[i].slot);
+    }
+    *all = people && c == people;
+    return c;
+}
+/* is it a map somebody in the lobby lacks (nobody = 0) or nobody there has (nobody = 1), as far as map_check has seen */
+static int map_missing(const char *want, const WebLobbyPlayer *pl, int n, int nobody)
+{
+    char nm[64];
+    int k, r = 0;
+    if (find_map(want, nm, sizeof nm) < 0) snprintf(nm, sizeof nm, "%s", want);
+    EnterCriticalSection(&s_mod_cs);
+    for (k = 0; k < n; k++) {
+        if (pl[k].self || pl[k].member == (int)MEM32(MEM32(0x535F34) + 0x50)) continue;
+        r = miss_has(miss_of(pl[k].id), nm);
+        if (r != nobody) break;             /* nobody: one who has it settles it; else one who lacks it */
+    }
+    LeaveCriticalSection(&s_mod_cs);
+    return r;
+}
 static int entry_missing(int i, const WebLobbyPlayer *pl, int n)
 {
-    char want[48], nm[64];
-    int k, r = 0;
+    char want[48];
     EnterCriticalSection(&s_list_cs);
     snprintf(want, sizeof want, "%s", s_list[i % s_list_n].map);
     LeaveCriticalSection(&s_list_cs);
-    if (find_map(want, nm, sizeof nm) < 0) snprintf(nm, sizeof nm, "%s", want);
-    EnterCriticalSection(&s_mod_cs);
-    for (k = 0; k < n && !r; k++) if (!pl[k].self && miss_has(miss_of(pl[k].id), nm)) r = 1;
-    LeaveCriticalSection(&s_mod_cs);
-    return r;
+    return map_missing(want, pl, n, 0);
 }
 /* the entry to play after the current one, going round maps someone in the lobby lacks (shuffle order kept);
  * none: the plain next one, and *all_missing = 1 */
@@ -355,6 +388,77 @@ static int next_usable(int *all_missing)
     return first;
 }
 
+/* is it in the comma-separated list? */
+static int in_names(const char *list, const char *nm)
+{
+    size_t n = strlen(nm);
+    while (*list) {
+        const char *e;
+        size_t l;
+        while (*list == ' ' || *list == ',') list++;
+        for (e = list; *e && *e != ','; e++) ;
+        for (l = (size_t)(e - list); l && list[l - 1] == ' '; l--) ;
+        if (l == n && !_strnicmp(list, nm, n)) return 1;
+        list = e;
+    }
+    return 0;
+}
+/* The choices: up to three with different maps, not the one just played, none this server lacks, or nobody in the lobby has.
+ * [server] vote_from: playlist = its entries; any = any map with any game type; else game types: any map with one of them. */
+static int vote_pick(void)
+{
+    WebLobbyPlayer pl[16];
+    char type[H2_VOTE_MAX][48], map[H2_VOTE_MAX][48], leaf[H2_VOTE_MAX][48], from[sizeof s_vote_from], nm[64];
+    int ord[200], n = 0, i, k, m = 0, np = lobby_list(pl, 16), any, nt = 0;
+    uint32_t t = 0, e = 0, ty = MEM32(0x52D4A4), ntab = 0, types[200];
+    SrvEntry c;
+    EnterCriticalSection(&s_list_cs);
+    snprintf(from, sizeof from, "%s", s_vote_from);
+    LeaveCriticalSection(&s_list_cs);
+    any = !_stricmp(from, "any");
+    if (_stricmp(from, "playlist") && ty && (ntab = MEM32(ty)) <= 200)
+        for (i = 0; i < (int)ntab; i++) {
+            uint32_t a = ty + 4 + (uint32_t)i * 0x1E4 + 8;
+            wide_to_ascii(a, 32, nm, sizeof nm);
+            if (nm[0] && strlen(nm) < sizeof c.type && (any || in_names(from, nm))) types[nt++] = a;
+        }
+    if (nt && (t = MEM32(0x4ECC1C)) != 0 && (t = MEM32(t + 0x17C)) != 0 && MEM32(t + 0x10) <= 200) { n = (int)MEM32(t + 0x10); e = MEM32(t + 0x14); }
+    if (!e) {
+        if (_stricmp(from, "playlist")) srv_log("vote: none of the game types in vote_from is known here: from the playlist instead\n");
+        nt = 0; n = s_list_n;
+    }
+    for (i = 0; i < n; i++) ord[i] = i;
+    for (i = n - 1; i > 0; i--) { int j = (int)(srv_rand() % (unsigned)(i + 1)), x = ord[i]; ord[i] = ord[j]; ord[j] = x; }
+    for (i = 0; i < n && m < H2_VOTE_MAX; i++) {
+        if (nt) {
+            uint32_t a = e + (uint32_t)ord[i] * 0xC64;
+            if ((int)MEM32(a) < 0) continue;
+            memset(&c, 0, sizeof c);
+            wide_to_ascii(a + 8, 32, nm, sizeof nm);
+            snprintf(c.map, sizeof c.map, "%.47s", nm);
+            wide_to_ascii(types[srv_rand() % (unsigned)nt], 32, nm, sizeof nm);
+            snprintf(c.type, sizeof c.type, "%.47s", nm);
+            snprintf(c.host, sizeof c.host, "%s", s_host_default);
+            c.score = s_score_default; c.minutes = s_minutes_default;
+        } else {
+            EnterCriticalSection(&s_list_cs);
+            c = s_list[ord[i] % s_list_n];
+            LeaveCriticalSection(&s_list_cs);
+        }
+        if (find_map(c.map, nm, sizeof nm) < 0) continue;       /* nm: the game's own name for it */
+        for (k = 0; k < m; k++) if (!_stricmp(map[k], nm)) break;
+        if (k < m || !_stricmp(nm, s_vote_last) || map_missing(c.map, pl, np, 1)) continue;
+        snprintf(type[m], sizeof type[m], "%s", c.type);
+        snprintf(map[m], sizeof map[m], "%.47s", nm);
+        map_file(nm, leaf[m], sizeof leaf[m]);
+        s_vote_at[m] = nt ? -1 : ord[i];
+        s_vote_e[m++] = c;
+    }
+    if (m < 2) return 0;
+    h2_vote_open(m, type, map, leaf);
+    for (i = 0; i < m; i++) srv_log("vote: %d: %s on %s\n", i + 1, type[i], map[i]);
+    return m;
+}
 /* ---- moderation and settings, shared by the web page and the console (who = "web" / "console") ---- */
 /* kick (ban = 0) or ban + kick session player slot; NULL on success, else why not */
 static const char *mod_kick(int slot, int ban, const char *who, char *name_out, int name_n)
@@ -438,6 +542,27 @@ static void srv_set_shuffle(int on, const char *who)
     WritePrivateProfileStringA("server", "shuffle", on ? "1" : "0", s_ini);
     srv_log("%s: playlist shuffle %s\n", who, on ? "on: random order from the next match, every entry once before a new order"
                                                  : "off: top to bottom from the next match");
+}
+/* the map vote after a match: seconds, 0 off, and what it offers (NULL: as it is); saved to [server] vote, vote_from */
+static void srv_set_vote(int secs, const char *from, const char *who)
+{
+    char v[16];
+    secs = vote_clamp(secs);
+    if (secs != s_vote_secs) {
+        s_vote_secs = secs;
+        snprintf(v, sizeof v, "%d", secs);
+        WritePrivateProfileStringA("server", "vote", v, s_ini);
+        if (secs) srv_log("%s: map vote on, %d s after each match\n", who, secs);
+        else srv_log("%s: map vote off\n", who);
+    }
+    if (from && strcmp(from, s_vote_from)) {
+        EnterCriticalSection(&s_list_cs);
+        vote_from_set(from);
+        LeaveCriticalSection(&s_list_cs);
+        WritePrivateProfileStringA("server", "vote_from", s_vote_from, s_ini);
+        srv_log("%s: the map vote offers: %s\n", who, !_stricmp(s_vote_from, "playlist") ? "entries of the playlist"
+                : !_stricmp(s_vote_from, "any") ? "any map, any game type" : s_vote_from);
+    }
 }
 static void srv_settings(int mp, int sd, int cd, const char *host, const char *who)
 {
@@ -987,6 +1112,15 @@ static void api_state(Sb *b)
           * ("starting in 278107722351 s" on the ARM server, 2026-12-22) */
          (long)s_cur_screen, phase_name(s_cur_screen), s_list_n ? s_list_at % s_list_n : 0, (long)s_matches,
          s_locked ? "true" : "false", (long)s_after_at, (long)(s_cur_screen == 14 && !s_start_done ? s_enough_at : -1));
+    sb_f(b, "\"vote\":%d,\"voting\":%d,\"vote_from\":", s_vote_secs, s_vote_st == VOTE_ON);
+    sb_j(b, s_vote_from);
+    sb_s(b, ",");
+    if (s_voted) {                              /* the vote chose something that is not in the playlist */
+        SrvEntry e;
+        entry_now(&e);
+        sb_s(b, "\"now\":{\"type\":"); sb_j(b, e.type);
+        sb_s(b, ",\"map\":"); sb_j(b, e.map); sb_s(b, "},");
+    }
     sb_f(b, "\"tray\":%d,\"shuffle\":%d,\"min_players\":%d,\"start_delay\":%d,\"countdown\":%d,\"bots\":%d,\"bot_limit\":%d,\"bots_now\":%u,\"host\":",
          web_has_tray(), s_shuffle, s_min_players, s_start_delay, s_countdown, s_bots, s_bot_limit, local_players() - 1);
     sb_j(b, s_host_default);
@@ -1451,6 +1585,10 @@ static void handle(SOCKET c, WebReq *q)
         } else if (!strcmp(path, "/api/shuffle")) {
             /* on=1: the playlist in a random order (from the next match on); on=0: top to bottom */
             srv_set_shuffle(form_int(body, "on", 0), "web");
+        } else if (!strcmp(path, "/api/vote")) {
+            char from[sizeof s_vote_from];
+            form_get(body, "from", from, sizeof from);
+            srv_set_vote(form_int(body, "secs", s_vote_secs), from[0] ? from : NULL, "web");
         } else if (!strcmp(path, "/api/signout")) {
             /* i= one device, others=1 every device but this one */
             int i = form_int(body, "i", -1), n = 0;

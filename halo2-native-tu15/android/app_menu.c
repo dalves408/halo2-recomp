@@ -832,6 +832,34 @@ JNIEXPORT jstring JNICALL Java_org_halo2recomp_game_MainActivity_nativeMapsAsk(J
     snprintf(out, sizeof out, "%d\n%s\n%s", k, t, m);
     return (*env)->NewStringUTF(env, out);
 }
+/* the server's map vote: NULL, or "id\nseconds\nmine\n" and "votes\tmap  -  type\t1 when this game lacks it\n" of each */
+JNIEXPORT jstring JNICALL Java_org_halo2recomp_game_MainActivity_nativeVote(JNIEnv *env, jclass cls)
+{
+    H2Vote v;
+    char out[600];
+    int i, o;
+    (void)cls;
+    if (!h2_vote_get(&v)) return NULL;
+    o = snprintf(out, sizeof out, "%u\n%d\n%d", v.id, v.secs, v.mine);
+    for (i = 0; i < v.n; i++) o += snprintf(out + o, sizeof out - (size_t)o, "\n%d\t%s  -  %s\t%d", v.votes[i], v.map[i], v.type[i], v.lacks[i]);
+    return (*env)->NewStringUTF(env, out);
+}
+/* a choice's picture as its card shows it, 220 x 207 ARGB pixels */
+JNIEXPORT jintArray JNICALL Java_org_halo2recomp_game_MainActivity_nativeVoteCard(JNIEnv *env, jclass cls, jint i)
+{
+    static uint8_t px[H2_PIC_W * H2_PIC_H * 4];         /* blue, green, red, alpha: an int's bytes here */
+    jintArray a;
+    (void)cls;
+    if (i < 0 || i >= H2_VOTE_MAX || !(a = (*env)->NewIntArray(env, H2_PIC_W * H2_PIC_H))) return NULL;
+    h2_vote_card(i, 1, px);
+    (*env)->SetIntArrayRegion(env, a, 0, H2_PIC_W * H2_PIC_H, (const jint *)px);
+    return a;
+}
+JNIEXPORT void JNICALL Java_org_halo2recomp_game_MainActivity_nativeVoteCast(JNIEnv *env, jclass cls, jint choice)
+{
+    (void)env; (void)cls;
+    h2_vote_cast(choice);
+}
 JNIEXPORT void JNICALL Java_org_halo2recomp_game_MainActivity_nativeMapsAnswer(JNIEnv *env, jclass cls, jint kind, jboolean yes)
 {
     (void)env; (void)cls;

@@ -693,6 +693,10 @@ static int s_quit_only;         /* the ESC prompt: only "Quit Halo 2?", no setti
 /* s_quit 5: a server's maps this game lacks (h2_maps.c), alone over the game like the ESC prompt */
 static int s_maps_kind;
 static char s_maps_title[120], s_maps_msg[800];
+/* s_quit 6: the server's map vote (h2_maps.h), alone over the game too; it opens by itself once per vote */
+static H2Vote s_vote;
+static uint32_t s_vote_seen;
+static int s_vote_sel, s_hit_vote[H2_VOTE_MAX][4];
 static volatile int s_quitting; /* yes was said: saving the campaign, then the game ends */
 
 /* the Yes/No box (the quit prompt, the firewall question) at bx, by */
@@ -739,10 +743,81 @@ static void draw_prompt_box(int bx, int by, int bw, int bh)
     }
 }
 
+/* three cards: the map's picture (the game's own, from the player's files), its name, the game type, the votes */
+static uint8_t s_vote_pic[H2_VOTE_MAX][2][H2_PIC_W * H2_PIC_H * 4];     /* [1]: selected */
+#define VOTE_CARD 248       /* a card's width, in the menu's units */
+#define VOTE_GAP 16
+#define VOTE_PIC (VOTE_CARD * H2_PIC_H / H2_PIC_W)
+static uint32_t vote_width(int n) { int w = n * VOTE_CARD + (n - 1) * VOTE_GAP + 52; return (uint32_t)(w < 560 ? 560 : w); }
+#define VOTE_HEIGHT (74 + VOTE_PIC + 42)
+static void text_fit(int x, int y, const char *s, float px, int room, uint32_t c)
+{
+    float w = text_w(s, px);
+    if (w > room) { y += (int)(px * (1 - room / w) * 0.6f); px *= room / w; }
+    text(x, y, s, px, c);
+}
+static void vote_picture(int x0, int y0, int w, int h, const uint8_t *p)
+{
+    int x, y, k;
+    for (y = 0; y < h; y++) {
+        float v = (y + 0.5f) * H2_PIC_H / h - 0.5f;
+        int j = v < 0 ? 0 : (int)v, j2 = j + 1 < H2_PIC_H ? j + 1 : j;
+        float b = v < 0 ? 0 : v - j;
+        for (x = 0; x < w; x++) {
+            float u = (x + 0.5f) * H2_PIC_W / w - 0.5f, c[3];
+            int i = u < 0 ? 0 : (int)u, i2 = i + 1 < H2_PIC_W ? i + 1 : i;
+            float a = u < 0 ? 0 : u - i;
+            const uint8_t *q = p + (j * H2_PIC_W + i) * 4, *q2 = p + (j * H2_PIC_W + i2) * 4;
+            const uint8_t *r = p + (j2 * H2_PIC_W + i) * 4, *r2 = p + (j2 * H2_PIC_W + i2) * 4;
+            for (k = 0; k < 3; k++) c[k] = (q[k] * (1 - a) + q2[k] * a) * (1 - b) + (r[k] * (1 - a) + r2[k] * a) * b;
+            put(x0 + x, y0 + y, RGB((int)(c[2] + 0.5f), (int)(c[1] + 0.5f), (int)(c[0] + 0.5f)), 255);
+        }
+    }
+}
+static void draw_vote_box(int bw, int bh)
+{
+    char t[128];
+    const char *m;
+    float px = (float)U(24), tw;
+    int i, k, cw = U(VOTE_CARD), ch = U(VOTE_PIC), top = U(74), total = s_vote.total > 0 ? s_vote.total : 1;
+    int x0 = (bw - s_vote.n * cw - (s_vote.n - 1) * U(VOTE_GAP)) / 2;
+    chamfer(0, 0, bw, bh, U(18), C_PANEL, C_LIT_EDGE, U(2) > 0 ? U(2) : 1);
+    snprintf(t, sizeof t, "%s  %d", T("VOTE FOR THE NEXT MAP"), s_vote.secs);
+    tw = text_w(t, px);
+    if (tw > bw - 2 * U(20)) { px *= (bw - 2 * U(20)) / tw; tw = text_w(t, px); }
+    text((bw - tw) / 2, U(18), t, px, C_WHITE);
+    fill(U(26), U(56), bw - U(26), U(60), RGB(16, 44, 88));             /* the time left */
+    fill(U(26), U(56), U(26) + (bw - 2 * U(26)) * s_vote.secs / total, U(60), s_vote.secs <= 5 ? RGB(247, 148, 29) : RGB(96, 178, 250));
+    for (i = 0; i < s_vote.n; i++, x0 += cw + U(VOTE_GAP)) {
+        int on = i == s_vote_sel, mine = i == s_vote.mine, x1 = x0 + cw, y1 = top + ch, e = mine || on ? U(3) : U(1);
+        uint32_t c = mine ? RGB(247, 200, 60) : on ? RGB(140, 204, 255) : C_EDGE;
+        if (e < 1) e = 1;
+        vote_picture(x0, top, cw, ch, s_vote_pic[i][on]);
+        if (s_vote.lacks[i]) text(x0 + (cw - text_w("?", (float)U(76))) / 2, top + U(42), "?", (float)U(76), RGB(96, 150, 210));
+        fill(x1 - U(46), top + U(8), x1 - U(8), top + U(40), s_vote.votes[i] ? RGB(247, 200, 60) : RGB(8, 28, 60));      /* the votes */
+        snprintf(t, sizeof t, "%d", s_vote.votes[i]);
+        text(x1 - U(27) - text_w(t, (float)U(20)) / 2, top + U(14), t, (float)U(20), s_vote.votes[i] ? RGB(20, 24, 40) : C_TEXT);
+        k = y1 - U(30);                                                 /* the text on the picture's dark foot, from the bottom up */
+        if (s_vote.lacks[i]) { text_fit(x0 + U(14), k, T("You don't have this map"), (float)U(14), cw - U(26), RGB(255, 168, 60)); k -= U(20); }
+        text_fit(x0 + U(14), k, s_vote.type[i], (float)U(15), cw - U(26), RGB(176, 208, 242));
+        text_fit(x0 + U(14), k - U(30), s_vote.map[i], (float)U(24), cw - U(26), mine ? C_YELLOW : C_WHITE);
+        for (k = 0; k < e; k++) {
+            fill(x0 + k, top + k, x1 - k, top + k + 1, c); fill(x0 + k, y1 - k - 1, x1 - k, y1 - k, c);
+            fill(x0 + k, top + k, x0 + k + 1, y1 - k, c); fill(x1 - k - 1, top + k, x1 - k, y1 - k, c);
+        }
+        s_hit_vote[i][0] = x0; s_hit_vote[i][1] = top; s_hit_vote[i][2] = x1; s_hit_vote[i][3] = y1;
+    }
+    m = s_vote.mine >= 0 ? T("Your vote is in. You can change it until the time is up.") : T("The map with the most votes is played next.");
+    px = (float)U(15); tw = text_w(m, px);
+    if (tw > bw - 2 * U(20)) { px *= (bw - 2 * U(20)) / tw; tw = text_w(m, px); }
+    text((bw - tw) / 2, bh - U(29), m, px, C_DIM);
+}
+
 /* the ESC prompt alone: the picture is the box */
 static void draw_quit_only(void)
 {
     memset(s_px, 0, (size_t)s_w * s_h * 4);
+    if (s_quit == 6) { draw_vote_box((int)s_w, (int)s_h); return; }
     draw_prompt_box(0, 0, (int)s_w, (int)s_h);
 }
 
@@ -1492,6 +1567,7 @@ static void press(void)
 {
     if (s_quit == 3) { fw_answer(s_quit_yes); return; }
     if (s_quit == 5) { maps_answer(s_quit_yes); return; }
+    if (s_quit == 6) { h2_vote_cast(s_vote_sel); h2_vote_get(&s_vote); s_dirty = 1; return; }
     if (s_quit == 4) {
         if (s_quit_yes) {
             s_restart_wanted = 1;
@@ -1535,6 +1611,11 @@ static void back(void)
 static void move(int dir)
 {
     if (s_listen) return;
+    if (s_quit == 6) {
+        s_vote_sel = (s_vote_sel + (dir == 2 || dir == 4 ? 1 : s_vote.n - 1)) % s_vote.n;
+        s_dirty = 1;
+        return;
+    }
     if (s_quit) {
         if (dir == 3 || dir == 4) { s_quit_yes = dir == 4; s_dirty = 1; }
         return;
@@ -1669,6 +1750,11 @@ static void menu_mouse(const SDL_Event *e)
     if (e->type == SDL_EVENT_MOUSE_MOTION) {
         if (s_listen || !mouse_at(e->motion.windowID, e->motion.x, e->motion.y, &x, &y)) return;
         s_keyboard_style = 1;
+        if (s_quit == 6) {
+            for (i = 0; i < s_vote.n; i++)
+                if (in_box(x, y, s_hit_vote[i]) && s_vote_sel != i) { s_vote_sel = i; s_dirty = 1; }
+            return;
+        }
         if (s_quit) {
             for (i = 0; i < 2; i++)
                 if (in_box(x, y, s_hit_yes[i]) && s_quit_yes != i) { s_quit_yes = i; s_dirty = 1; }
@@ -1687,6 +1773,11 @@ static void menu_mouse(const SDL_Event *e)
     if (s_listen) { key_bind_vk(xbox_InputSdlButtonToVk(e->button.button)); return; }
     if (!mouse_at(e->button.windowID, e->button.x, e->button.y, &x, &y)) return;
     s_keyboard_style = 1;
+    if (s_quit == 6) {
+        for (i = 0; i < s_vote.n; i++)
+            if (in_box(x, y, s_hit_vote[i])) { s_vote_sel = i; press(); return; }
+        return;
+    }
     if (s_quit) {
         for (i = 0; i < 2; i++)
             if (in_box(x, y, s_hit_yes[i])) { s_quit_yes = i; press(); return; }
@@ -1898,6 +1989,23 @@ int vkr_desktop_overlay(uint32_t sw, uint32_t sh, VkrOverlay *o, int max)
         char t1[120], m1[800];
         if (!h2_maps_ask(t1, sizeof t1, m1, sizeof m1)) close_menu();
     }
+    {
+        H2Vote v;
+        int on = h2_vote_get(&v);
+        if (s_open && s_quit == 6) {
+            if (!on || v.id != s_vote_seen) close_menu();
+            else if (memcmp(&v, &s_vote, sizeof v)) { s_vote = v; s_dirty = 1; }
+        } else if (on && v.id != s_vote_seen && !s_open && !s_releasing && !s_bld_showing && !s_quitting) {
+            s_vote_seen = v.id;
+            s_vote = v;
+            s_vote_sel = 0;
+            for (int i = 0; i < v.n * 2; i++) h2_vote_card(i / 2, i & 1, s_vote_pic[i / 2][i & 1]);
+            open_menu();
+            s_quit = 6;
+            s_quit_only = 1;
+            fprintf(stderr, "[MENU] map vote: %s, %s, %s\n", v.map[0], v.n > 1 ? v.map[1] : "-", v.n > 2 ? v.map[2] : "-");
+        }
+    }
     if (!s_open && !s_releasing && !s_bld_showing && !s_quitting) {      /* a server's maps this game lacks */
         static uint64_t at;
         if (SDL_GetTicks() - at > 1000) {
@@ -1922,8 +2030,8 @@ int vkr_desktop_overlay(uint32_t sw, uint32_t sh, VkrOverlay *o, int max)
         if (pw < 300 || ph < 200) { pw = sw; ph = sh; }
         u = ph / 600.0f;
         if (s_quit_only) {      /* the ESC prompt: only its box, over the game */
-            pw = (uint32_t)lroundf((s_quit == 5 ? 640 : 440) * u);
-            ph = (uint32_t)lroundf((s_quit == 5 ? 300 : 170) * u);
+            pw = (uint32_t)lroundf((s_quit == 6 ? vote_width(s_vote.n) : s_quit == 5 ? 640 : 440) * u);
+            ph = (uint32_t)lroundf((s_quit == 6 ? VOTE_HEIGHT : s_quit == 5 ? 300 : 170) * u);
         }
         if (pw != s_w || ph != s_h || !s_px) {
             free(s_px);

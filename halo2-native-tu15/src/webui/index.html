@@ -128,10 +128,13 @@ td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
       <button id="bSavePl" class="primary">Save playlist</button>
       <button id="bRevert">Undo changes</button>
       <label title="Play the entries in a random order. Every entry is played once before a new order is drawn, and nothing comes twice in a row. Takes effect from the next match."><input id="sShuffle" type="checkbox"> Shuffle</label>
+      <label title="After a match the players in the lobby vote between three random maps of this playlist, never the one just played. The most votes win, a tie is drawn. If nobody votes the playlist goes on as usual. Voting needs game version 1.2.7 or later; older versions and real Xbox consoles just get the winning map. A few seconds less if everybody has voted. 0 turns it off.">Map vote <input id="sVote" type="number" min="0" max="60" style="width:60px"> s (0 = off)</label>
+      <label title="What the players choose between. Playlist entries: with their own score and time, so a Slayer playlist offers only Slayer. Chosen game types: any map this server has, with one of the game types you tick. Anything: any map with any game type.">offers <select id="sVoteFrom"><option value="playlist">playlist entries</option><option value="types">any map, chosen game types</option><option value="any">anything (random)</option></select></label>
+      <span id="voteTypes" style="display:none"></span>
       <span class="muted">Empty score or time: the game type's own. Saved to server.ini; the running match keeps its settings.</span>
     </div>
     <div id="community" class="muted" style="margin-top:6px;display:none"></div>
-    <div id="packNote" class="muted" style="margin-top:6px;display:none">Maps marked Map Pack need the Halo 2 Multiplayer Map Pack. A player without it doesn't hold the server up: the game won't start those maps with them in the lobby, so the playlist skips them while they stay. Players see this playlist without the password on this page's sign-in screen.</div>
+    <div id="packNote" class="muted" style="margin-top:6px;display:none">Maps marked Map Pack need the Halo 2 Multiplayer Map Pack. A player without it doesn't hold the server up: the playlist skips those maps while they're in the lobby. When the players vote for such a map it is played: whoever lacks it is told how to add it and leaves the lobby as it starts. Players see this playlist without the password on this page's sign-in screen.</div>
   </section>
 
   <section class="card">
@@ -337,10 +340,10 @@ function renderPlaylist() {
   const tb = $("playlist"); tb.textContent = "";
   pl.forEach((e, i) => {
     const tr = document.createElement("tr");
-    if (S && i === S.entry && !plDirty) tr.className = "cur";
+    if (S && i === S.entry && !S.now && !plDirty) tr.className = "cur";
     const td = c => { const d = document.createElement("td"); if (c instanceof Node) d.appendChild(c); else d.textContent = c; tr.appendChild(d); return d; };
     const n = td(String(i + 1));
-    if (S && i === S.entry && !plDirty) n.innerHTML += '<span class="tag">now</span>';
+    if (S && i === S.entry && !S.now && !plDirty) n.innerHTML += '<span class="tag">now</span>';
     if (S && S.after === i && !plDirty) n.innerHTML += '<span class="tag">next</span>';
     td(sel(tables.types.map(t => t.name), e.type, v => { e.type = v; setDirty(true); }));
     {
@@ -440,8 +443,8 @@ $("mClear").onclick = () => { if (editing >= 0) { pl[editing].opts = {}; setDirt
 const PH = { lobby: "Lobby", match: "In a match", postgame: "Post-game", starting: "Starting up" };
 function renderState() {
   const p = $("phase"); p.className = "pill " + S.phase; p.textContent = PH[S.phase] || S.phase;
-  const cur = S.playlist[S.entry] ? parseLine(S.playlist[S.entry]) : null;
-  let t = cur ? `Entry ${S.entry + 1}/${S.playlist.length}: ${cur.type} on ${cur.map}` : "";
+  const cur = S.now || (S.playlist[S.entry] ? parseLine(S.playlist[S.entry]) : null);
+  let t = cur ? (S.now ? "Voted: " : `Entry ${S.entry + 1}/${S.playlist.length}: `) + `${cur.type} on ${cur.map}` : "";
   if (S.phase === "lobby" && S.start_in >= 0) t += ` · starting in ${Math.ceil(S.start_in / 1000)} s`;
   t += ` · ${S.matches} match${S.matches === 1 ? "" : "es"} played`;
   $("now").textContent = t;
@@ -708,10 +711,12 @@ function renderRest() {
   }
   $("sBot4").value = S.name || ""; $("sBot4").placeholder = "server's name";
   $("sShuffle").checked = !!S.shuffle;
+  if (document.activeElement !== $("sVote")) $("sVote").value = S.vote;
+  renderVote();
   $("qrHint2").textContent = S.tray ? " To sign in a phone without the password, scan the tray icon's QR Code." : "";
   $("sNameNow").textContent = S.name_now && S.name && S.name_now.toLowerCase() !== S.name.toLowerCase() ? "playing as " + S.name_now + " until the next start" : "";
   // the playlist is redrawn only while nobody is editing it (a redraw would take the focus away)
-  const fresh = JSON.stringify([S.playlist, S.entry, S.after]);
+  const fresh = JSON.stringify([S.playlist, S.entry, S.after, S.now]);
   if (!plDirty && fresh !== renderState.last && $("modal").style.display !== "block") {
     renderState.last = fresh; pl = S.playlist.map(parseLine); renderPlaylist();
   }
@@ -728,6 +733,38 @@ $("sShuffle").onchange = async () => {
   const on = $("sShuffle").checked;
   try { await api("/api/shuffle", { on: on ? 1 : 0 }); toast(on ? "Shuffle on: random order from the next match" : "Shuffle off: top to bottom from the next match"); refresh(); }
   catch (x) { $("sShuffle").checked = !on; toast(x.message, true); }
+};
+// what the map vote offers: "playlist", "any", or game types with commas between
+let voteTypesShown = false;
+function renderVote() {
+  const from = S.vote_from || "playlist", kind = /^(playlist|any)$/i.test(from) ? from.toLowerCase() : "types";
+  if (kind === "types") voteTypesShown = false;
+  if (document.activeElement !== $("sVoteFrom")) $("sVoteFrom").value = voteTypesShown ? "types" : kind;
+  const box = $("voteTypes"), show = $("sVoteFrom").value === "types";
+  box.style.display = show ? "" : "none";
+  const key = JSON.stringify([from, tables.types.length]);
+  if (!show || box.dataset.key === key) return;
+  box.dataset.key = key; box.textContent = "";
+  const on = kind === "types" ? from.split(",").map(x => x.trim().toLowerCase()) : [];
+  for (const t of tables.types) {
+    const l = document.createElement("label"), c = document.createElement("input");
+    c.type = "checkbox"; c.checked = on.includes(t.name.toLowerCase()); c.dataset.name = t.name;
+    c.onchange = () => saveVoteFrom([...box.querySelectorAll("input:checked")].map(x => x.dataset.name).join(", "));
+    l.append(c, " " + t.name); l.style.marginRight = "10px"; l.style.whiteSpace = "nowrap"; box.append(l, " ");
+  }
+}
+async function saveVoteFrom(v) {
+  if (!v) { toast("Tick at least one game type", true); return; }
+  try { await api("/api/vote", { secs: S.vote, from: v }); await refresh(); toast(v === "playlist" ? "The vote offers playlist entries" : v === "any" ? "The vote offers any map and game type" : "The vote offers any map with: " + v); }
+  catch (x) { toast(x.message, true); }
+}
+$("sVoteFrom").onchange = () => {
+  const v = $("sVoteFrom").value; $("sVoteFrom").blur();
+  if (v === "types") { voteTypesShown = true; renderVote(); } else { voteTypesShown = false; saveVoteFrom(v); }
+};
+$("sVote").onchange = async () => {
+  try { await api("/api/vote", { secs: $("sVote").value || 0 }); $("sVote").blur(); await refresh(); toast(S.vote ? "Map vote: " + S.vote + " seconds after each match" : "Map vote off"); }
+  catch (x) { toast(x.message, true); }
 };
 $("bServer").onclick = async () => {
   try {

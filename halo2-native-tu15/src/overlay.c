@@ -60,7 +60,7 @@ static int syslink_shown(void)
         v = xbox_ConsoleIdentityVerified() ? 1 : 0;
     return v;
 }
-enum { MODE_NONE, MODE_QUIT, MODE_SET, MODE_BUILD };
+enum { MODE_NONE, MODE_QUIT, MODE_SET, MODE_BUILD, MODE_VOTE };   /* VOTE: the server's map vote (h2_maps.h) */
 
 /* gpu/d3d11_backend.c: the first-start shader build (rc_prebuild_scan). */
 int halo2_shader_build_status(int *done, int *total);
@@ -958,6 +958,11 @@ static int s_maps_kind;
 static char s_maps_title[120], s_maps_msg[800];
 #ifndef H2_DOWNLOADER
 #include "h2_maps.h"
+/* The map vote between two matches: opens by itself in the lobby, once per vote; B or Esc puts it away (the vote stays). */
+static H2Vote s_vote;
+static uint32_t s_vote_seen;            /* the vote it has opened for */
+static int s_vote_sel;
+static RECT s_vote_r[H2_VOTE_MAX];
 #endif
 
 static void close_overlay(void)
@@ -1204,6 +1209,32 @@ static void open_restart(void)
     layout_overlay(s_game);
     fprintf(stderr, "[OVERLAY] restart prompt (language %d, running %d)\n", s_edit.language, s_lang_running);
 }
+
+#ifndef H2_DOWNLOADER
+static void vote_pictures(void);
+/* a few times a second */
+static void vote_tick(void)
+{
+    H2Vote v;
+    int on = h2_vote_get(&v);
+    if (s_mode == MODE_VOTE) {
+        if (!on || v.id != s_vote_seen) { close_overlay(); return; }
+        if (memcmp(&v, &s_vote, sizeof v)) { s_vote = v; if (s_hwnd) paint(); }
+        return;
+    }
+    if (!on || v.id == s_vote_seen || s_mode != MODE_NONE || !s_game) return;
+    s_vote_seen = v.id;
+    s_vote = v;
+    s_vote_sel = 0;
+    vote_pictures();
+    pause_on();
+    InterlockedExchange(&s_listen, 0);
+    InterlockedExchange(&s_mode, MODE_VOTE);
+    pointer_to_menu();
+    layout_overlay(s_game);
+    fprintf(stderr, "[OVERLAY] map vote: %s, %s, %s\n", v.map[0], v.n > 1 ? v.map[1] : "-", v.n > 2 ? v.map[2] : "-");
+}
+#endif
 
 /* YES on either prompt. RESTART: the frame (h2_frame.c) is told to start the game again once this process has
  * ended; without a frame (H2_NO_FRAME) a new copy is started now. */
@@ -1714,6 +1745,101 @@ static void draw_quit(HDC hdc, int w, int h, RECT *box)
     ui_fonts_free(&f);
 }
 
+#ifndef H2_DOWNLOADER
+/* three cards: the map's picture (the game's own, from the player's files), its name, the game type, the votes */
+static uint8_t s_vote_pic[H2_VOTE_MAX][2][H2_PIC_W * H2_PIC_H * 4];     /* [1]: selected */
+static void vote_pictures(void)
+{
+    int i;
+    for (i = 0; i < s_vote.n * 2; i++) h2_vote_card(i / 2, i & 1, s_vote_pic[i / 2][i & 1]);
+}
+static void vote_frame(HDC hdc, const RECT *r, int t, COLORREF c)
+{
+    HBRUSH b = CreateSolidBrush(c);
+    RECT x;
+    SetRect(&x, r->left, r->top, r->right, r->top + t); FillRect(hdc, &x, b);
+    SetRect(&x, r->left, r->bottom - t, r->right, r->bottom); FillRect(hdc, &x, b);
+    SetRect(&x, r->left, r->top, r->left + t, r->bottom); FillRect(hdc, &x, b);
+    SetRect(&x, r->right - t, r->top, r->right, r->bottom); FillRect(hdc, &x, b);
+    DeleteObject(b);
+}
+static void vote_fill(HDC hdc, int x0, int y0, int x1, int y1, COLORREF c)
+{
+    RECT r;
+    HBRUSH b = CreateSolidBrush(c);
+    SetRect(&r, x0, y0, x1, y1);
+    FillRect(hdc, &r, b);
+    DeleteObject(b);
+}
+static void draw_vote(HDC hdc, int w, int h, RECT *box)
+{
+    UiFonts f;
+    RECT band, r, t, p;
+    float sc = (float)w / 960.0f;
+    int bw, bh, i, cw, ch, x, top, total = s_vote.total > 0 ? s_vote.total : 1;
+    char line[128];
+
+    if ((float)h / 640.0f < sc) sc = (float)h / 640.0f;
+    ui_fonts_make(&f, sc);
+    cw = ui_px(&f, 256);
+    ch = MulDiv(cw, H2_PIC_H, H2_PIC_W);
+    bw = s_vote.n * cw + (s_vote.n - 1) * ui_px(&f, 18) + 2 * ui_px(&f, 28);
+    if (bw < ui_px(&f, 560)) bw = ui_px(&f, 560);
+    bh = ui_px(&f, 128) + ch;
+    SetRect(box, (w - bw) / 2, (h - bh) / 2, (w - bw) / 2 + bw, (h - bh) / 2 + bh);
+    ui_chamfer(hdc, box, ui_px(&f, 22), RGB(6, 24, 54), RGB(70, 140, 214));
+    SetRect(&band, box->left + ui_px(&f, 10), box->top + ui_px(&f, 10), box->right - ui_px(&f, 10), box->top + ui_px(&f, 62));
+    snprintf(line, sizeof line, "%s  %d", T("VOTE FOR THE NEXT MAP"), s_vote.secs);
+    ui_header(hdc, &f, &band, line, NULL, 0, 0, 0, 0, NULL);
+    /* the time left */
+    x = band.right - band.left - ui_px(&f, 36);
+    vote_fill(hdc, band.left + ui_px(&f, 18), band.bottom + ui_px(&f, 4), band.left + ui_px(&f, 18) + x, band.bottom + ui_px(&f, 8), RGB(16, 44, 88));
+    vote_fill(hdc, band.left + ui_px(&f, 18), band.bottom + ui_px(&f, 4), band.left + ui_px(&f, 18) + MulDiv(x, s_vote.secs, total), band.bottom + ui_px(&f, 8),
+              s_vote.secs <= 5 ? RGB(247, 148, 29) : RGB(96, 178, 250));
+    top = band.bottom + ui_px(&f, 18);
+    x = (box->left + box->right - s_vote.n * cw - (s_vote.n - 1) * ui_px(&f, 18)) / 2;
+    for (i = 0; i < s_vote.n; i++, x += cw + ui_px(&f, 18)) {
+        int on = i == s_vote_sel, mine = i == s_vote.mine;
+        SetRect(&r, x, top, x + cw, top + ch);
+        s_vote_r[i] = r;
+        p = r;
+        {
+            BITMAPINFO bi;
+            memset(&bi, 0, sizeof bi);
+            bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+            bi.bmiHeader.biWidth = H2_PIC_W; bi.bmiHeader.biHeight = -H2_PIC_H;
+            bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+            SetStretchBltMode(hdc, HALFTONE);
+            SetBrushOrgEx(hdc, 0, 0, NULL);
+            StretchDIBits(hdc, p.left, p.top, p.right - p.left, p.bottom - p.top, 0, 0, H2_PIC_W, H2_PIC_H, s_vote_pic[i][on], &bi, DIB_RGB_COLORS, SRCCOPY);
+        }
+        if (s_vote.lacks[i]) {
+            SetRect(&t, p.left, p.top + ui_px(&f, 30), p.right, p.top + (p.bottom - p.top) * 55 / 100);
+            ui_text(hdc, f.title, RGB(96, 150, 210), &t, "?", DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+        /* the votes, in the picture's corner */
+        SetRect(&t, p.right - ui_px(&f, 46), p.top + ui_px(&f, 8), p.right - ui_px(&f, 8), p.top + ui_px(&f, 40));
+        vote_fill(hdc, t.left, t.top, t.right, t.bottom, s_vote.votes[i] ? RGB(247, 200, 60) : RGB(8, 28, 60));
+        snprintf(line, sizeof line, "%d", s_vote.votes[i]);
+        ui_text(hdc, f.body, s_vote.votes[i] ? RGB(20, 24, 40) : RGB(170, 196, 226), &t, line, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        /* the text on the picture's dark foot, from the bottom up */
+        SetRect(&t, r.left + ui_px(&f, 14), r.bottom - ui_px(&f, 34), r.right - ui_px(&f, 10), r.bottom - ui_px(&f, 10));
+        if (s_vote.lacks[i]) {
+            ui_text(hdc, f.fine, RGB(255, 168, 60), &t, "You don't have this map", DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            OffsetRect(&t, 0, -ui_px(&f, 22));
+        }
+        ui_text(hdc, f.fine, RGB(176, 208, 242), &t, s_vote.type[i], DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        t.bottom = t.top + ui_px(&f, 2); t.top = t.bottom - ui_px(&f, 34);
+        ui_text(hdc, f.title, mine ? RGB(255, 224, 120) : RGB(255, 255, 255), &t, s_vote.map[i], DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        vote_frame(hdc, &r, ui_px(&f, mine || on ? 3 : 1), mine ? RGB(247, 200, 60) : on ? RGB(140, 204, 255) : RGB(40, 90, 150));
+    }
+    SetRect(&t, box->left + ui_px(&f, 28), top + ch + ui_px(&f, 4), box->right - ui_px(&f, 28), box->bottom - ui_px(&f, 8));
+    ui_text(hdc, f.fine, RGB(150, 178, 210), &t, s_vote.mine >= 0 ? "Your vote is in. You can change it until the time is up." : "The map with the most votes is played next.",
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    ui_fonts_free(&f);
+}
+#endif
+
 /* "PREPARING SHADERS": the game waits while the shaders it will need are
  * built (a first start, or the first after a release added to the starter
  * list). It closes by itself when they are done; Esc, B, Start, Enter or a
@@ -1784,7 +1910,7 @@ static void paint(void)
         return;
     hdc = GetDC(s_hwnd);
     mem = CreateCompatibleDC(hdc);
-    if (s_mode == MODE_QUIT || s_mode == MODE_BUILD) {
+    if (s_mode == MODE_QUIT || s_mode == MODE_BUILD || s_mode == MODE_VOTE) {
         /* Per-pixel alpha: the panel solid, the game around it dimmed. */
         BITMAPINFO bi;
         unsigned int *px = NULL;
@@ -1808,6 +1934,9 @@ static void paint(void)
         if (s_mode == MODE_BUILD)
             draw_build(mem, w, h, &box);
         else
+#ifndef H2_DOWNLOADER
+            if (s_mode == MODE_VOTE) draw_vote(mem, w, h, &box); else
+#endif
             draw_quit(mem, w, h, &box);
         GdiFlush();
         for (y = 0; y < h; y++)
@@ -1943,6 +2072,19 @@ static void on_key(WPARAM w)
         }
         return;
     }
+#ifndef H2_DOWNLOADER
+    if (mode == MODE_VOTE) {
+        if (w == VK_LEFT || w == VK_UP) s_vote_sel = (s_vote_sel + s_vote.n - 1) % s_vote.n;
+        else if (w == VK_RIGHT || w == VK_DOWN || w == VK_TAB) s_vote_sel = (s_vote_sel + 1) % s_vote.n;
+        else if (w == 'A' || w == 'W') s_vote_sel = (s_vote_sel + s_vote.n - 1) % s_vote.n;
+        else if (w == 'D' || w == 'S') s_vote_sel = (s_vote_sel + 1) % s_vote.n;
+        else if (w >= '1' && w < (WPARAM)('1' + s_vote.n)) { s_vote_sel = (int)(w - '1'); h2_vote_cast(s_vote_sel); }
+        else if (w == VK_RETURN || w == VK_SPACE) h2_vote_cast(s_vote_sel);
+        else return;
+        h2_vote_get(&s_vote);
+        return;
+    }
+#endif
     if (mode != MODE_SET)
         return;
     if (w == VK_UP) move_row(-1);
@@ -2039,7 +2181,7 @@ static void poll_pad(void)
      * button is up, so the START still held does not act in the menu; the
      * game never sees that START (overrides/xinput_device.c hides START
      * while BACK is held). */
-    if (combo && !s_listen && mode != MODE_QUIT && mode != MODE_BUILD) {
+    if (combo && !s_listen && mode != MODE_QUIT && mode != MODE_BUILD && mode != MODE_VOTE) {
         if (mode == MODE_SET)
             close_overlay();
         else
@@ -2152,6 +2294,16 @@ static int on_mouse(UINT m, WPARAM w, LPARAM l)
         return 1;
     }
 
+#ifndef H2_DOWNLOADER
+    if (mode == MODE_VOTE) {
+        for (i = 0; i < s_vote.n; i++)
+            if (PtInRect(&s_vote_r[i], p)) {
+                s_vote_sel = i;
+                if (left) { h2_vote_cast(i); h2_vote_get(&s_vote); }
+            }
+        return 1;
+    }
+#endif
     /* the settings */
     if (left && PtInRect(&s_upd_r, p)) {
         start_update();
@@ -2310,6 +2462,7 @@ static LRESULT CALLBACK overlay_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         video_sound_tick();
         tex_job_watch();
         maps_tick();
+        vote_tick();
 #endif
         fps_tick();
         note_tick();

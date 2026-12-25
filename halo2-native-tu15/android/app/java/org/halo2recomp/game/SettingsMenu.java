@@ -619,7 +619,7 @@ final class SettingsMenu extends Dialog {
     /* The controller also goes on to SDL while the menu has the focus, so the game's controller state stays true:
      * the game reads a neutral pad until everything is let go (app_menu.c); a button let go here and never seen
      * by SDL would stay pressed for it. */
-    private static void toSdl(KeyEvent ev) {
+    static void toSdl(KeyEvent ev) {
         int dev = ev.getDeviceId();
         if (!fromPad(ev.getSource())) return;
         try {

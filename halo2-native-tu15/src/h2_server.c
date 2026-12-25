@@ -88,6 +88,29 @@ static unsigned srv_rand(void)
     s_rng ^= s_rng << 13; s_rng ^= s_rng >> 17; s_rng ^= s_rng << 5;
     return s_rng;
 }
+/* [server] vote (user, 2026-12-24: "at the end of a map ... 3 options random maps to load up next and by vote"): seconds the
+ * players have to vote between three playlist entries after a match; 0: off */
+static int s_vote_secs = 15;
+static char s_vote_from[512] = "playlist";      /* what it offers (vote_pick; s_list_cs) */
+static void vote_from_set(const char *v)
+{
+    size_t o = 0;
+    while (*v == ' ') v++;
+    for (; *v && o < sizeof s_vote_from - 1; v++) if ((unsigned char)*v >= ' ') s_vote_from[o++] = *v;
+    while (o && s_vote_from[o - 1] == ' ') o--;
+    s_vote_from[o] = 0;
+    if (!o) snprintf(s_vote_from, sizeof s_vote_from, "playlist");
+}
+/* the vote chose something that is not in the playlist: it is played in place of s_list[s_list_at] (s_list_cs) */
+static volatile LONG s_voted;
+static SrvEntry s_voted_e;
+static void entry_now(SrvEntry *e)
+{
+    EnterCriticalSection(&s_list_cs);
+    *e = s_voted ? s_voted_e : s_list[s_list_at % (s_list_n ? s_list_n : 1)];
+    LeaveCriticalSection(&s_list_cs);
+}
+static int vote_clamp(int v) { return v <= 0 ? 0 : v < 5 ? 5 : v > 60 ? 60 : v; }
 static void srv_reshuffle(int avoid)
 {
     int i, n = s_list_n;
@@ -206,6 +229,20 @@ static int find_map(const char *want, char *name_out, int name_n)
     }
     return -1;
 }
+/* a map's file name ("lockout"), from its name there */
+static void map_file(const char *want, char *out, int outn)
+{
+    uint32_t ui = MEM32(0x4ECC1C), t, n, e, k;
+    char nm[64];
+    out[0] = 0;
+    if (!ui || !(t = MEM32(ui + 0x17C))) return;
+    n = MEM32(t + 0x10); e = MEM32(t + 0x14);
+    for (k = 0; k < n && n <= 200 && e; k++) {
+        if ((int)MEM32(e + k * 0xC64) < 0) continue;
+        wide_to_ascii(e + k * 0xC64 + 8, 32, nm, sizeof nm);
+        if (!_stricmp(nm, want)) { path_leaf(e + k * 0xC64 + 0xB4C, out, outn); return; }
+    }
+}
 /* the guest address of a built-in or saved game type by name ("Team Slayer"); 0 if none */
 static uint32_t find_type(const char *want)
 {
@@ -276,6 +313,10 @@ static const SrvIniKey s_ini_keys[] = {
     { "server", "bots", "0", "Bot players on this machine, 0-4 (with 4 the server's own player is a bot too)." },
     { "server", "bot_limit", "16", "No more bots join once the lobby has this many players (2-16)." },
     { "server", "shuffle", "0", "1: play the playlist in a random order." },
+    { "server", "vote", "15", "After a match the players vote between three maps of the playlist for this many seconds\n"
+                              "; (5-60). 0: no vote, the playlist goes on by itself. Players need 1.2.7 or later to vote." },
+    { "server", "vote_from", "playlist", "What the vote offers. playlist: entries of the playlist. any: any map with any game\n"
+                                         "; type. Or game types, comma-separated (Slayer, Team Slayer): any map with one of them." },
     { "server", "score", "-1", "Score to win, for playlist entries without score= (-1: the game type's own)." },
     { "server", "time", "-1", "Time limit in minutes, for entries without time= (-1: the game type's own, 0: none)." },
     { "server", "peers", "", "Players' addresses over a VPN (Tailscale, ZeroTier, NetBird), which does not carry\n"
@@ -411,6 +452,14 @@ static void load_config(void)
     s_min_players = GetPrivateProfileIntA("server", "min_players", 1, s_ini);
     s_shuffle = GetPrivateProfileIntA("server", "shuffle", 0, s_ini) ? 1 : 0;
     s_start_delay = GetPrivateProfileIntA("server", "start_delay", 15, s_ini);
+    s_vote_secs = vote_clamp(GetPrivateProfileIntA("server", "vote", 15, s_ini));
+    {
+        char v[sizeof s_vote_from];
+        GetPrivateProfileStringA("server", "vote_from", "playlist", v, sizeof v, s_ini);
+        EnterCriticalSection(&s_list_cs);
+        vote_from_set(v);
+        LeaveCriticalSection(&s_list_cs);
+    }
     s_countdown = GetPrivateProfileIntA("server", "countdown", 10, s_ini);
     s_score_default = GetPrivateProfileIntA("server", "score", -1, s_ini);
     s_minutes_default = GetPrivateProfileIntA("server", "time", -1, s_ini);
@@ -955,9 +1004,7 @@ static void do_setup(void)
     int map;
     uint32_t var, a[1], r1 = 0, r2 = 0;
     static int listed;
-    EnterCriticalSection(&s_list_cs);
-    ent = s_list[s_list_at % s_list_n];
-    LeaveCriticalSection(&s_list_cs);
+    entry_now(&ent);
     map = find_map(e->map, mapname, sizeof mapname);
     {   /* a map this install doesn't have (the default playlist's Map Pack maps without the Map Pack): the next entry */
         int tries;
@@ -993,7 +1040,8 @@ static void do_setup(void)
     snprintf(s_cur_map, sizeof s_cur_map, "%s", map >= 0 && r2 ? mapname : "");
     LeaveCriticalSection(&s_list_cs);
     s_setup_t = GetTickCount();
-    srv_log("playlist %d/%d%s: %s on %s (host %s, score %d, time %d min, %d option(s)): game type %s, map %s (id %d)\n",
+    srv_log(s_voted ? "voted (after playlist %d/%d%s): %s on %s (host %s, score %d, time %d min, %d option(s)): game type %s, map %s (id %d)\n" :
+            "playlist %d/%d%s: %s on %s (host %s, score %d, time %d min, %d option(s)): game type %s, map %s (id %d)\n",
             s_list_at % s_list_n + 1, s_list_n, s_shuffle ? " (shuffle)" : "", e->type, e->map, e->host,
             e->score >= 0 ? e->score : var ? (int)MEM32(var + 0x50) : -1,
             e->minutes >= 0 ? e->minutes : var ? (int)MEM32(var + 0x54) / 60 : -1, e->opt_n,
@@ -1174,6 +1222,115 @@ static void bot_cmd(const char *fmt, int n)
 }
 
 /* ---- the menu walk and the lobby rules (own thread) ---- */
+/* ---- the map vote ----
+ * Back in the lobby after a match the next entry of the playlist is set up as always, and once enough players are there
+ * they are offered three others for s_vote_secs. The start waits for it. Nobody votes (an older game, a real Xbox): the
+ * entry that is set up is played. */
+enum { VOTE_NO, VOTE_WAIT, VOTE_ON, VOTE_SAY };
+static volatile LONG s_vote_st;
+static SrvEntry s_vote_e[H2_VOTE_MAX];                  /* the choices */
+static int s_vote_at[H2_VOTE_MAX];                      /* their places in the playlist, -1: not from it */
+static int s_vote_n, s_vote_win = -1;                   /* s_vote_win: the choice that is set up now, -1: none */
+static char s_vote_last[64];                            /* the map just played */
+static DWORD s_vote_end, s_vote_sent;
+
+static int vote_pick(void);              /* the choices (h2_server_web.inc) */
+static int map_lacking(char *who, size_t n, int *known, int *all, int kick);
+int nvlink_say(const char *text);
+/* set choice i up */
+static void vote_use(int i)
+{
+    s_vote_win = i;
+    EnterCriticalSection(&s_list_cs);
+    if (s_vote_at[i] >= 0) { s_list_at = s_vote_at[i]; s_voted = 0; }
+    else { s_voted_e = s_vote_e[i]; s_voted = 1; }
+    LeaveCriticalSection(&s_list_cs);
+    InterlockedExchange(&s_setup_done, 0); InterlockedExchange(&s_want_setup, 1);
+}
+/* A map the players voted for is only passed over when nobody in the lobby has it (the user, 2026-12-25; the normal rotation
+ * goes round maps somebody lacks). The game starts a map for nobody while one player lacks it, so those who do are told, and leave the lobby as the countdown would start. Their game shows how to
+ * add the map (h2_maps.c), and they can join again.
+ * lack_tell: every pass in the lobby; lack_out: the start is due: 1 while it has to wait for them to be gone */
+static void lack_tell(DWORD now)
+{
+    static DWORD sent, setup;
+    char who[300], t[400], leaf[48];
+    int known, all, n;
+    if (s_vote_win < 0 || now - sent < 1000) return;
+    sent = now;
+    n = map_lacking(who, sizeof who, &known, &all, 0);
+    if (!known || !n || all) return;
+    map_file(s_cur_map, leaf, sizeof leaf);
+    h2_maps_need(s_cur_map, leaf);
+    if (setup == s_setup_t) return;
+    setup = s_setup_t;
+    snprintf(t, sizeof t, "%s: you need %s for the next match", who, s_cur_map);
+    nvlink_say(t);
+    srv_log("maps: %s: no %s: they leave the lobby when it starts\n", who, s_cur_map);
+}
+static int lack_out(DWORD now)
+{
+    static DWORD kicked;
+    char who[300], t[400], leaf[48];
+    int known, all, n;
+    if (s_vote_win < 0) return 0;
+    if (now - kicked < 2500) return 1;
+    n = map_lacking(who, sizeof who, &known, &all, 0);
+    if (!known) return 1;
+    if (!n || all) return 0;
+    kicked = now;
+    map_file(s_cur_map, leaf, sizeof leaf);
+    h2_maps_need(s_cur_map, leaf);
+    map_lacking(who, sizeof who, &known, &all, 1);
+    snprintf(t, sizeof t, "%s left the lobby: no %s", who, s_cur_map);
+    nvlink_say(t);
+    srv_log("maps: %s removed from the lobby: no %s\n", who, s_cur_map);
+    return 1;
+}
+static void vote_off(const char *why)
+{
+    if (s_vote_st == VOTE_ON) { h2_vote_tell(-1); srv_log("vote: off (%s)\n", why); }
+    InterlockedExchange(&s_vote_st, VOTE_NO);
+}
+/* srv_thread, in the lobby: 1 while the start has to wait for the vote; *since: when enough players were in (reset when a
+ * new entry is set up, so that the players' map check has the time it needs) */
+static int vote_tick(DWORD now, int people, DWORD *since)
+{
+    int v[H2_VOTE_MAX], in, all;
+    if (s_vote_st == VOTE_WAIT) {
+        if (people < s_min_players || people < 1) return 0;
+        if (!s_vote_secs || !(s_vote_n = vote_pick())) { InterlockedExchange(&s_vote_st, VOTE_NO); return 0; }
+        s_vote_end = now + (DWORD)s_vote_secs * 1000u;
+        s_vote_sent = now - 1000;
+        InterlockedExchange(&s_vote_st, VOTE_ON);
+        srv_log("vote: %d s for the next map\n", s_vote_secs);
+    }
+    if (s_vote_st == VOTE_SAY) {                /* the result, for a second and a half (datagrams get lost) */
+        if (now - s_vote_sent >= 500) { s_vote_sent = now; h2_vote_tell(s_vote_win); }
+        if ((LONG)(now - s_vote_end) >= 1500) InterlockedExchange(&s_vote_st, VOTE_NO);
+        return 0;
+    }
+    if (s_vote_st != VOTE_ON) return 0;
+    in = h2_vote_count(&all);
+    if (all && in >= all && (LONG)(s_vote_end - now) > 3000) s_vote_end = now + 3000;    /* everybody has: 3 s to change it */
+    if ((LONG)(now - s_vote_end) < 0) {
+        if (now - s_vote_sent >= 500) { s_vote_sent = now; h2_vote_send((int)((s_vote_end - now + 999) / 1000)); }
+        return 1;
+    }
+    s_vote_win = h2_vote_result(srv_rand(), v);
+    h2_vote_tell(s_vote_win);
+    s_vote_sent = s_vote_end = now;
+    InterlockedExchange(&s_vote_st, VOTE_SAY);
+    if (s_vote_win < 0) srv_log("vote: nobody voted: the playlist goes on\n");
+    else {
+        srv_log("vote: %d %d %d: %s on %s is next\n", v[0], v[1], v[2], s_vote_e[s_vote_win].type, s_vote_e[s_vote_win].map);
+        vote_use(s_vote_win);
+    }
+    /* the vote was the wait; 8 s stay for the map check */
+    *since = now - (DWORD)(s_start_delay > 8 ? s_start_delay - 8 : 0) * 1000u;
+    return 1;
+}
+
 static DWORD WINAPI srv_thread(void *arg)
 {
     /* cur: the screen we believe is on top. The game only reports screens as they open, so after a B that closes
@@ -1269,6 +1426,10 @@ static DWORD WINAPI srv_thread(void *arg)
             } else if (id == 14 && !lobby_add && !s_join && (prev == 13 || s_start_done || ever_lobby)) {
                 /* System Link's lobby (first time, or back from a match): set up the next entry */
                 if (s_start_done) {
+                    snprintf(s_vote_last, sizeof s_vote_last, "%s", s_cur_map);
+                    s_vote_win = -1;
+                    s_voted = 0;
+                    InterlockedExchange(&s_vote_st, s_vote_secs && s_after_at < 0 ? VOTE_WAIT : VOTE_NO);   /* not over a map picked by hand */
                     if (s_after_at >= 0) { s_list_at = s_after_at; InterlockedExchange(&s_after_at, -1); }
                     else s_list_at = next_usable(NULL);
                     matches++;
@@ -1283,9 +1444,11 @@ static DWORD WINAPI srv_thread(void *arg)
         s_cur_screen = cur; s_matches = matches;
         if (s_cmd_goto >= 0) {
             LONG want = InterlockedExchange(&s_cmd_goto, -1);
+            vote_off("a map was chosen by hand");
             if (cur == 14 && ever_lobby && !s_start_done && !s_want_start) {
                 /* in the lobby: set the chosen entry up now */
                 s_list_at = want;
+                s_voted = 0; s_vote_win = -1;
                 InterlockedExchange(&s_setup_done, 0); InterlockedExchange(&s_want_setup, 1);
                 enough_since = 0;
                 srv_log("web: playlist entry %ld next\n", want + 1);
@@ -1296,7 +1459,9 @@ static DWORD WINAPI srv_thread(void *arg)
         }
         if (s_cmd_start) {
             InterlockedExchange(&s_cmd_start, 0);
-            if (cur == 14 && s_setup_done && !s_want_start) {
+            if (s_vote_st == VOTE_ON) { s_vote_end = now; srv_log("web: start now: the vote ends\n"); }
+            else if (cur == 14 && s_setup_done && !s_want_start && lack_out(now)) InterlockedExchange(&s_cmd_start, 1);
+            else if (cur == 14 && s_setup_done && !s_want_start) {
                 srv_log("web: start now (%u player(s) in the lobby)\n", lobby_players());
                 InterlockedExchange(&s_want_start, 1);
             }
@@ -1508,20 +1673,24 @@ static DWORD WINAPI srv_thread(void *arg)
         }
         if (cur == 14 && s_setup_done && !s_want_start) {
             uint32_t pl = lobby_players(), mine = local_players(), others = pl > mine ? pl - mine : 0;   /* bots don't count */
+            if (s_vote_st != VOTE_ON) lack_tell(now);
             if (pl != last_players) { srv_log("lobby: %u player(s), %u joined, %u on this PC\n", pl, others, mine); last_players = pl; }
             s_enough_at = enough_since ? (LONG)(enough_since + s_start_delay * 1000 - now) : -1;
-            if ((int)others >= s_min_players) {
+            if (vote_tick(now, (int)others, &enough_since)) s_enough_at = (LONG)(s_vote_end - now) + 8000;
+            else if ((int)others >= s_min_players) {
                 if (!enough_since) { enough_since = now; srv_log("enough players: starting in %d s\n", s_start_delay); }
-                else if ((LONG)(now - enough_since) >= s_start_delay * 1000) InterlockedExchange(&s_want_start, 1);
+                else if ((LONG)(now - enough_since) >= s_start_delay * 1000 && !lack_out(now)) InterlockedExchange(&s_want_start, 1);
             } else if (enough_since) { enough_since = 0; srv_log("not enough players any more: waiting\n"); }
         }
         /* a player in the lobby without this map (no Map Pack, 2026-12-08: the user asked for maps players don't
          * have to be skipped): the game won't start it for anyone, so on to the next entry everyone has. The maps a
-         * player lacks are remembered while they stay (h2_server_web.inc), so the playlist goes round them. */
+         * player lacks are remembered while they stay (h2_server_web.inc), so the playlist goes round them. A map they
+         * voted for stays while anybody has it (lack_out). */
         if (ever_lobby && cur == 14 && !lobby_add && s_setup_done && !s_want_start && !s_start_done && map_check()) {
             int all_missing = 0, nx = next_usable(&all_missing);
             if (all_missing) srv_log("maps: no playlist map that everyone in the lobby has: staying on this one\n");
             else {
+                s_voted = 0; s_vote_win = -1;
                 s_list_at = nx;
                 InterlockedExchange(&s_setup_done, 0); InterlockedExchange(&s_want_setup, 1);
                 enough_since = 0;

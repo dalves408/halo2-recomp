@@ -79,8 +79,8 @@ static void cmd_status(Sb *o)
     }
     EnterCriticalSection(&s_list_cs);
     if (s_list_n)
-        sb_f(o, "%s: %s on %s (playlist %d/%d), %d match(es) played\n", phase_name(s_cur_screen), s_list[at].type,
-             s_list[at].map, at + 1, s_list_n, (int)s_matches);
+        sb_f(o, "%s: %s on %s (playlist %d/%d), %d match(es) played\n", phase_name(s_cur_screen), s_voted ? s_voted_e.type : s_list[at].type,
+             s_voted ? s_voted_e.map : s_list[at].map, at + 1, s_list_n, (int)s_matches);
     if (s_after_at >= 0 && s_after_at < s_list_n)
         sb_f(o, "next: %s on %s (entry %ld)\n", s_list[s_after_at].type, s_list[s_after_at].map, s_after_at + 1);
     LeaveCriticalSection(&s_list_cs);
@@ -123,7 +123,8 @@ static void cmd_help(Sb *o)
         "  playlist            the playlist\n"
         "  goto <n>            play entry n (now in the lobby, else after this match)\n"
         "  skip                play the next entry (now in the lobby, else after this match)\n"
-        "  set <name> <value>  min_players, start_delay, countdown, host, bots (0-4), bot_limit (2-16), shuffle (on/off)\n"
+        "  set <name> <value>  min_players, start_delay, countdown, host, bots (0-4), bot_limit (2-16), shuffle (on/off), vote (0-60),\n"
+        "                      vote_from (playlist, any, or game types: Slayer, Team Slayer)\n"
         "  devices             the devices signed in to the web page\n"
         "  signout <n>         sign device n out (signout all: every device)\n"
         "  reload              read " SRV_INI_TXT " again (playlist and settings)\n"
@@ -248,10 +249,10 @@ static void cmd_run(char *line, Sb *o)
         return;
     }
     if (!strcmp(cmd, "set")) {
-        static const char *names[] = { "min_players", "start_delay", "countdown", "host", "bots", "name", "bot1", "bot2", "bot3", "bot_limit", "shuffle" };
+        static const char *names[] = { "min_players", "start_delay", "countdown", "host", "bots", "name", "bot1", "bot2", "bot3", "bot_limit", "shuffle", "vote", "vote_from" };
         int k = -1, v;
-        if (a1) { if (cmd_num(a1) >= 1 && cmd_num(a1) <= 11) k = cmd_num(a1) - 1;
-                  else for (i = 0; i < 11; i++) if (!_stricmp(a1, names[i])) k = i; }
+        if (a1) { if (cmd_num(a1) >= 1 && cmd_num(a1) <= 13) k = cmd_num(a1) - 1;
+                  else for (i = 0; i < 13; i++) if (!_stricmp(a1, names[i])) k = i; }
         if (k < 0) {
             sb_f(o, "  1  min_players   %-10d  players needed besides the server (1-15)\n", s_min_players);
             sb_f(o, "  2  start_delay   %-10d  seconds to wait once enough have joined (0-600)\n", s_start_delay);
@@ -271,6 +272,8 @@ static void cmd_run(char *line, Sb *o)
                 sb_s(o, "     (bot 4 is the server's own player: it plays under the server's name)\n");
                 sb_f(o, " 10  bot_limit     %-10d  bots never fill the lobby past this many players: they leave to make room (2-16)\n", s_bot_limit);
                 sb_f(o, " 11  shuffle       %-10s  the playlist in a random order, every entry once before a new order (on or off)\n", s_shuffle ? "on" : "off");
+                sb_f(o, " 12  vote          %-10d  after a match the players vote between three maps for this many seconds (5-60, 0: off)\n", s_vote_secs);
+                sb_f(o, " 13  vote_from     %-10s  what the vote offers: playlist, any (any map, any game type) or game types (any map)\n", s_vote_from);
             }
             cmd_ask(o, "set ", "Change which setting? (number or name, Enter to cancel)");
             return;
@@ -278,7 +281,7 @@ static void cmd_run(char *line, Sb *o)
         if (!a2) {
             char pre[48], q[96];
             snprintf(pre, sizeof pre, "set %s ", names[k]);
-            snprintf(q, sizeof q, k == 3 ? "New value for %s? (spectator or bot)" : k == 4 ? "New value for %s? (0-4)" : k == 9 ? "New value for %s? (2-16)" : k == 10 ? "New value for %s? (on or off)" : "New value for %s?", names[k]);
+            snprintf(q, sizeof q, k == 3 ? "New value for %s? (spectator or bot)" : k == 4 ? "New value for %s? (0-4)" : k == 9 ? "New value for %s? (2-16)" : k == 10 ? "New value for %s? (on or off)" : k == 11 ? "New value for %s? (5-60 seconds, 0: off)" : k == 12 ? "New value for %s? (playlist, any, or game types with commas between)" : "New value for %s?", names[k]);
             cmd_ask(o, pre, q);
             return;
         }
@@ -287,6 +290,20 @@ static void cmd_run(char *line, Sb *o)
             if (v < 0) { sb_s(o, "shuffle is on or off.\n"); return; }
             srv_set_shuffle(v, "console");
             sb_f(o, "Saved: shuffle %s, from the next match.\n", s_shuffle ? "on (random order)" : "off (top to bottom)");
+            return;
+        }
+        if (k == 12) {
+            srv_set_vote(s_vote_secs, a2, "console");
+            sb_f(o, "Saved: the vote offers %s.\n", !_stricmp(s_vote_from, "playlist") ? "entries of the playlist"
+                 : !_stricmp(s_vote_from, "any") ? "any map with any game type" : s_vote_from);
+            return;
+        }
+        if (k == 11) {
+            v = cmd_num(a2);
+            if (v < 0) { sb_s(o, "vote is 0 (off) or 5 to 60 seconds.\n"); return; }
+            srv_set_vote(v, NULL, "console");
+            if (s_vote_secs) sb_f(o, "Saved: %d seconds to vote after each match.\n", s_vote_secs);
+            else sb_s(o, "Saved: no map vote.\n");
             return;
         }
         if (k == 9) {
@@ -443,7 +460,7 @@ int h2_server_lcd_info(H2LcdInfo *o)
     snprintf(o->phase, sizeof o->phase, "%s", phase_name(s_cur_screen));
     EnterCriticalSection(&s_list_cs);
     if (s_list_n) {
-        const SrvEntry *e = &s_list[s_list_at % s_list_n];
+        const SrvEntry *e = s_voted ? &s_voted_e : &s_list[s_list_at % s_list_n];
         snprintf(o->type, sizeof o->type, "%s", e->type);
         snprintf(o->map, sizeof o->map, "%s", e->map);
     }

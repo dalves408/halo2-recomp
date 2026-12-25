@@ -45,6 +45,9 @@ public class MainActivity extends SDLActivity {
     static native String nativeMapsAsk();
     static native void nativeMapsAnswer(int kind, boolean yes);
     static native String nativeMapsNote();
+    static native String nativeVote();
+    static native void nativeVoteCast(int choice);
+    static native int[] nativeVoteCard(int choice);
     static native int nativeFrameCount();
     static native int nativeShaderBuild();
     static native void nativeShaderSkip();
@@ -285,6 +288,7 @@ public class MainActivity extends SDLActivity {
             @Override public void run() {
                 int on, frames;
                 mapsTick();
+                voteTick();
                 try { on = nativeSettingValue("show_fps"); frames = nativeFrameCount(); }
                 catch (Throwable t) { on = 0; frames = 0; }
                 long now = android.os.SystemClock.uptimeMillis();
@@ -308,7 +312,7 @@ public class MainActivity extends SDLActivity {
      * let go, sound paused). The game keeps running under the menu instead (app_menu.c pauses a campaign itself). */
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
-        if (!hasFocus && ((mMenu != null && mMenu.isShowing()) || mEditor != null)) return;     /* or the editor's lists */
+        if (!hasFocus && ((mMenu != null && mMenu.isShowing()) || mEditor != null || mVote != null || mMapsAsking != null)) return;     /* or the editor's lists */
         super.onWindowFocusChanged(hasFocus);
     }
 
@@ -423,6 +427,194 @@ public class MainActivity extends SDLActivity {
         d.show();
         if (d.getButton(android.app.AlertDialog.BUTTON_POSITIVE) != null)
             d.getButton(android.app.AlertDialog.BUTTON_POSITIVE).requestFocus();
+    }
+
+    private android.app.Dialog mVote;
+    private android.view.View[] mVoteCards;
+    private TextView[] mVoteCounts, mVoteNames;
+    private TextView mVoteTitle, mVoteHint;
+    private int mVoteMine = -1, mVoteSel;
+    private long mVoteStick;
+    private String mVoteSeen = "";
+
+    private int dip(float v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
+    private TextView voteText(float size, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_DIP, size);
+        t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        return t;
+    }
+    /* a card's frame: gold for the player's own vote, light blue for the selected one */
+    private void voteFrame(int i) {
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        boolean on = i == mVoteSel, mine = i == mVoteMine;
+        g.setColor(Color.TRANSPARENT);
+        g.setStroke(dip(on || mine ? 3 : 1), mine ? 0xFFF7C83C : on ? 0xFF8CCCFF : 0xFF285A96);
+        mVoteCards[i].setForeground(g);
+        mVoteCards[i].setAlpha(on || mine ? 1.0f : 0.85f);
+    }
+    private void voteMove(int d) {
+        if (d == 0 || mVote == null) return;
+        mVoteSel = (mVoteSel + d + mVoteCards.length) % mVoteCards.length;
+        for (int i = 0; i < mVoteCards.length; i++) voteFrame(i);
+    }
+    /* the server's map vote between two matches (h2_maps.h): the maps' own pictures with their names on them. It opens by itself
+     * once per vote; Back puts it away (the vote stays) */
+    private void voteTick() {
+        String v;
+        try { v = nativeVote(); } catch (Throwable t) { return; }
+        String[] s = v == null ? null : v.split("\n");
+        if (s == null || s.length < 4) {
+            if (mVote != null) mVote.dismiss();
+            return;
+        }
+        int n = s.length - 3;
+        if (mVote == null) {
+            if (s[0].equals(mVoteSeen) || mMapsAsking != null || (mMenu != null && mMenu.isShowing())) return;
+            mVoteSeen = s[0];
+            android.util.DisplayMetrics m = getResources().getDisplayMetrics();
+            int gap = dip(12), w = Math.min(dip(230), (int) ((m.widthPixels * 0.92f - 2 * dip(18) - (n - 1) * gap) / n));
+            w = Math.min(w, (int) (m.heightPixels * 0.62f * 220 / 207));
+            LinearLayout box = new LinearLayout(this), row = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(dip(18), dip(12), dip(18), dip(12));
+            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+            bg.setColor(0xF2061836); bg.setStroke(dip(2), 0xFF468CD6); bg.setCornerRadius(dip(10));
+            box.setBackground(bg);
+            mVoteTitle = voteText(20, Color.WHITE, true);
+            mVoteTitle.setGravity(Gravity.CENTER_HORIZONTAL);
+            mVoteTitle.setPadding(0, 0, 0, dip(10));
+            box.addView(mVoteTitle, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            row.setGravity(Gravity.CENTER_HORIZONTAL);
+            mVoteCards = new android.view.View[n];
+            mVoteCounts = new TextView[n];
+            mVoteNames = new TextView[n];
+            for (int i = 0; i < n; i++) {
+                final int choice = i;
+                String[] c = s[i + 3].split("\t");
+                String[] name = (c.length > 1 ? c[1] : "").split("  -  ", 2);
+                android.widget.FrameLayout card = new android.widget.FrameLayout(this);
+                android.widget.ImageView pic = new android.widget.ImageView(this);
+                int[] px = nativeVoteCard(i);
+                if (px != null) pic.setImageBitmap(android.graphics.Bitmap.createBitmap(px, 220, 207, android.graphics.Bitmap.Config.ARGB_8888));
+                pic.setScaleType(android.widget.ImageView.ScaleType.FIT_XY);
+                card.addView(pic, new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                boolean lacks = c.length > 2 && c[2].equals("1");
+                if (lacks) {
+                    TextView q = voteText(56, 0xFF6096D2, true);
+                    q.setText("?");
+                    android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+                    lp.topMargin = dip(24);
+                    card.addView(q, lp);
+                }
+                LinearLayout foot = new LinearLayout(this);
+                foot.setOrientation(LinearLayout.VERTICAL);
+                foot.setPadding(dip(12), 0, dip(10), dip(10));
+                mVoteNames[i] = voteText(21, Color.WHITE, true);
+                mVoteNames[i].setText(name[0]);
+                TextView type = voteText(14, 0xFFB0D0F2, false);
+                type.setText(name.length > 1 ? name[1] : "");
+                foot.addView(mVoteNames[i]);
+                foot.addView(type);
+                if (lacks) {
+                    TextView no = voteText(13, 0xFFFFA83C, true);
+                    no.setText(tr("You don't have this map"));
+                    foot.addView(no);
+                }
+                card.addView(foot, new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+                mVoteCounts[i] = voteText(18, Color.WHITE, true);
+                mVoteCounts[i].setGravity(Gravity.CENTER);
+                android.widget.FrameLayout.LayoutParams cp = new android.widget.FrameLayout.LayoutParams(dip(34), dip(30), Gravity.TOP | Gravity.END);
+                cp.topMargin = cp.rightMargin = dip(8);
+                card.addView(mVoteCounts[i], cp);
+                card.setClickable(true);                    /* touch and mouse */
+                card.setFocusable(false);                   /* or Android eats the first direction press after a touch */
+                card.setContentDescription(name[0]);
+                card.setOnClickListener(x -> { mVoteSel = choice; nativeVoteCast(choice); voteTick(); });
+                card.setOnHoverListener((x, e) -> {
+                    if (e.getAction() == android.view.MotionEvent.ACTION_HOVER_ENTER) voteMove(choice - mVoteSel);
+                    return false;
+                });
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(w, w * 207 / 220);
+                if (i > 0) lp.leftMargin = gap;
+                row.addView(card, lp);
+                mVoteCards[i] = card;
+            }
+            box.addView(row);
+            mVoteHint = voteText(13, 0xFF96B2D2, false);
+            mVoteHint.setGravity(Gravity.CENTER_HORIZONTAL);
+            mVoteHint.setPadding(0, dip(10), 0, 0);
+            box.addView(mVoteHint, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            mVote = new android.app.Dialog(this) {
+                /* a controller (buttons, D-pad, left stick) or a keyboard. A button held from before is let go for the
+                 * game too, as in SettingsMenu */
+                @Override
+                public boolean dispatchKeyEvent(KeyEvent ev) {
+                    if (ev.getAction() != KeyEvent.ACTION_DOWN) { SettingsMenu.toSdl(ev); return true; }
+                    switch (ev.getKeyCode()) {
+                    case KeyEvent.KEYCODE_DPAD_LEFT: case KeyEvent.KEYCODE_DPAD_UP: case KeyEvent.KEYCODE_BUTTON_L1:
+                        voteMove(-1); return true;
+                    case KeyEvent.KEYCODE_DPAD_RIGHT: case KeyEvent.KEYCODE_DPAD_DOWN: case KeyEvent.KEYCODE_BUTTON_R1: case KeyEvent.KEYCODE_TAB:
+                        voteMove(1); return true;
+                    case KeyEvent.KEYCODE_BUTTON_A: case KeyEvent.KEYCODE_DPAD_CENTER: case KeyEvent.KEYCODE_ENTER:
+                    case KeyEvent.KEYCODE_NUMPAD_ENTER: case KeyEvent.KEYCODE_SPACE: case KeyEvent.KEYCODE_Z:
+                        if (ev.getRepeatCount() == 0) { nativeVoteCast(mVoteSel); voteTick(); }
+                        return true;
+                    case KeyEvent.KEYCODE_BUTTON_B: case KeyEvent.KEYCODE_BACK: case KeyEvent.KEYCODE_BUTTON_START:
+                    case KeyEvent.KEYCODE_ESCAPE: case KeyEvent.KEYCODE_X:
+                        if (ev.getRepeatCount() == 0) dismiss();
+                        return true;
+                    }
+                    return super.dispatchKeyEvent(ev);
+                }
+                @Override
+                public boolean dispatchGenericMotionEvent(android.view.MotionEvent ev) {
+                    if (!padSource(ev.getSource())) return super.dispatchGenericMotionEvent(ev);
+                    float x = ev.getAxisValue(android.view.MotionEvent.AXIS_HAT_X);
+                    if (Math.abs(x) < 0.5f) x = ev.getAxisValue(android.view.MotionEvent.AXIS_X);
+                    long now = android.os.SystemClock.uptimeMillis();
+                    if (Math.abs(x) < 0.5f) {
+                        mVoteStick = 0;
+                        try { org.libsdl.app.SDLControllerManager.handleJoystickMotionEvent(ev); } catch (Throwable t) { }
+                    } else if (mVoteStick == 0 || now - mVoteStick > 300) { mVoteStick = now; voteMove(x > 0 ? 1 : -1); }
+                    return true;
+                }
+            };
+            mVote.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+            mVote.setContentView(box);
+            mVote.setCanceledOnTouchOutside(false);
+            mVote.setOnDismissListener(x -> mVote = null);
+            if (mVote.getWindow() != null) {
+                mVote.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+                mVote.getWindow().setLayout(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            }
+            mVoteMine = -1;
+            mVoteSel = 0;
+            Window vw = mVote.getWindow();      /* the system bars stay hidden, as for the settings menu */
+            if (vw != null) vw.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+            mVote.show();
+            if (vw != null) {
+                vw.getDecorView().setSystemUiVisibility(getWindow().getDecorView().getSystemUiVisibility());
+                vw.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+            }
+        }
+        if (n != mVoteCards.length) return;
+        mVoteTitle.setText(tr("VOTE FOR THE NEXT MAP") + "  " + s[1]);
+        mVoteMine = Integer.parseInt(s[2]);
+        for (int i = 0; i < n; i++) {
+            String count = s[i + 3].split("\t")[0];
+            boolean some = !count.equals("0");
+            mVoteCounts[i].setText(count);
+            mVoteCounts[i].setTextColor(some ? 0xFF141828 : 0xFFAAC4E2);
+            mVoteCounts[i].setBackgroundColor(some ? 0xFFF7C83C : 0xC0081C3C);
+            mVoteNames[i].setTextColor(i == mVoteMine ? 0xFFFFE078 : Color.WHITE);
+            voteFrame(i);
+        }
+        mVoteHint.setText(tr(mVoteMine >= 0 ? "Your vote is in. You can change it until the time is up." : "The map with the most votes is played next."));
     }
 
     private void askRestart() {

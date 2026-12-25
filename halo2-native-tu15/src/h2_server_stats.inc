@@ -193,7 +193,7 @@ static void stats_frame(void)
         s_stm.start = now;
         EnterCriticalSection(&s_list_cs);
         if (s_list_n) {
-            const SrvEntry *e = &s_list[s_list_at % s_list_n];
+            const SrvEntry *e = s_voted ? &s_voted_e : &s_list[s_list_at % s_list_n];
             snprintf(s_stm.type, sizeof s_stm.type, "%s", e->type);
             snprintf(s_stm.map, sizeof s_stm.map, "%s", e->map);
         }
