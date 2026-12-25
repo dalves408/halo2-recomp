@@ -13,7 +13,7 @@ import java.util.ArrayList;
  * turns the view by dragging (as a mouse would, not a stick), Fire under the right thumb (dragging on it aims too;
  * issue #54), Jump, Melee, Reload, Switch, Grenade, Zoom in a tight arc around it, Crouch by the stick,
  * grenade swap, flashlight, Pause and Score along the top; menus and cutscenes: a D-pad, A, B, X, Y,
- * Start and Back. Face buttons show their Xbox letter so the game's "Press X" prompts match.
+ * Start and Back. In both a gear beside Start opens the settings menu, as Android's own Back does. Face buttons show their Xbox letter so the game's "Press X" prompts match.
  * Settings (the settings menu, app_menu.c): Touch controls on/off, opacity, size, look speed, and double tap to fire
  * (off by default: a double tap on the aiming side = one shot, held = the trigger held, still aiming). While they are on, a
  * controller in use puts them away (nothing drawn, the pad's input alone) until the screen is touched again.
@@ -46,8 +46,10 @@ final class TouchPad extends View {
         boolean stick() { return key.equals("STICK"); }
     }
 
+    private static final String GEAR = "GEAR";      /* the settings menu */
+
     /* what a control can be, in the Add list's order; the move stick is for playing only */
-    private static final String[] KEYS = { "RT", "A", "B", "X", "Y", "LT", "RS", "LS", "BLACK", "WHITE", "START", "BACK",
+    private static final String[] KEYS = { "RT", "A", "B", "X", "Y", "LT", "RS", "LS", "BLACK", "WHITE", "START", "BACK", GEAR,
             "UP", "DOWN", "LEFT", "RIGHT", "STICK" };
 
     private static Btn make(String key, boolean play) {
@@ -68,6 +70,7 @@ final class TouchPad extends View {
         case "DOWN": return new Btn(key, "\u25BC", "", DPAD_DOWN, 0, false);
         case "LEFT": return new Btn(key, "\u25C0", "", DPAD_LEFT, 0, false);
         case "RIGHT": return new Btn(key, "\u25B6", "", DPAD_RIGHT, 0, false);
+        case GEAR: return new Btn(key, "", "", 0, 0, false);
         case "STICK": return play ? new Btn(key, "", "", 0, 0, false) : null;
         default: return null;
         }
@@ -153,6 +156,7 @@ final class TouchPad extends View {
             put(l, true, "WHITE", 160, 34, 24, true, true, false);
             put(l, true, "START", 36, 30, 20, false, true, true);
             put(l, true, "BACK", -36, 30, 20, false, true, true);
+            put(l, true, GEAR, 108, 30, 20, false, true, true);
         } else {
             /* a D-pad on the left, A B X Y on the right */
             put(l, false, "UP", 130, 204, 30, false, false, false);
@@ -165,6 +169,7 @@ final class TouchPad extends View {
             put(l, false, "Y", 118, 204, 32, true, false, false);
             put(l, false, "START", 36, 30, 20, false, true, true);
             put(l, false, "BACK", -36, 30, 20, false, true, true);
+            put(l, false, GEAR, 108, 30, 20, false, true, true);
         }
     }
 
@@ -178,9 +183,9 @@ final class TouchPad extends View {
 
     /* ---- the player's layout: "[play]" and "[menu]", then a line a control:
      * key, left|right|middle, bottom|top, how far from there (dp), radius (dp). A layout not in the file, or a file that
-     * cannot be read, is the app's own. ---- */
+     * cannot be read, is the app's own. "[gear]" first: saved since there is a gear; without it one is put in. ---- */
     String layoutText() {
-        StringBuilder t = new StringBuilder();
+        StringBuilder t = new StringBuilder("[gear]\n");
         for (int k = 0; k < 2; k++) {
             t.append(k == 0 ? "[play]\n" : "[menu]\n");
             for (Btn b : k == 0 ? mPlay : mMenu)
@@ -204,6 +209,10 @@ final class TouchPad extends View {
                 put(cur, cur == play, f[0], ax, ay, Math.max(8, Math.min(r, 200)), f[1].equals("right"), f[2].equals("top"),
                     f[1].equals("middle"));
             } catch (NumberFormatException e) { }
+        }
+        if (!text.contains("[gear]")) {
+            if (play != null) put(play, true, GEAR, 108, 30, 20, false, true, true);
+            if (menu != null) put(menu, false, GEAR, 108, 30, 20, false, true, true);
         }
         releaseAll();
         if (play != null) { mPlay.clear(); mPlay.addAll(play); } else defaults(mPlay, true);
@@ -303,6 +312,7 @@ final class TouchPad extends View {
         case "LEFT": return MainActivity.tr("D-pad left");
         case "RIGHT": return MainActivity.tr("D-pad right");
         case "STICK": return MainActivity.tr("Move stick");
+        case GEAR: return MainActivity.tr("Settings menu");
         case "RT": n = "Fire"; break;
         case "A": n = "Jump"; break;
         case "B": n = "Melee"; break;
@@ -568,6 +578,9 @@ final class TouchPad extends View {
                 int id = ev.getPointerId(i);
                 if (id >= mKind.length) continue;
                 if (mKind[id] == F_BTN && mOn[id] != null && mOn[id].held > 0) mOn[id].held--;
+                if (mKind[id] == F_BTN && mOn[id] != null && mOn[id].key.equals(GEAR) && act != MotionEvent.ACTION_CANCEL
+                        && hit(ev.getX(i), ev.getY(i)) == mOn[id])       /* let go on it */
+                    MainActivity.openMenu();
                 if (mKind[id] == F_STICK) { mStickId = -1; mLx = mLy = 0; }
                 if (mKind[id] == F_LOOK && act != MotionEvent.ACTION_CANCEL) {
                     long now = android.os.SystemClock.uptimeMillis();
@@ -631,6 +644,7 @@ final class TouchPad extends View {
             c.drawCircle(b.cx, b.cy, b.pr, mEdge);
             mText.setColor(0xFFFFFF); mText.setAlpha(Math.min(255, a * 3 / 2));
             mSmall.setColor(0xFFFFFF); mSmall.setAlpha(Math.min(255, a * 3 / 2));
+            if (b.key.equals(GEAR)) { gear(c, b.cx, b.cy, b.pr * 0.58f, mText); continue; }
             String letter = face(b.letter), label = face(b.label);
             if (!letter.isEmpty() && !label.isEmpty()) {
                 mText.setTextSize(b.pr * 0.62f);
@@ -645,6 +659,23 @@ final class TouchPad extends View {
                 c.drawText(t, b.cx, b.cy - (fm.ascent + fm.descent) / 2, p);
             }
         }
+    }
+
+    /* a gear of eight teeth with a hole in the middle, r to the teeth's tips */
+    private final android.graphics.Path mGear = new android.graphics.Path();
+    private void gear(Canvas c, float x, float y, float r, Paint p) {
+        mGear.rewind();
+        mGear.setFillType(android.graphics.Path.FillType.EVEN_ODD);
+        for (int i = 0; i < 32; i++) {
+            /* each tooth: up its side, along its top, down, along the ring */
+            double at = Math.PI / 4 * (i / 4 + new double[] { -0.29, -0.17, 0.17, 0.29 }[i % 4]);
+            float q = i % 4 == 1 || i % 4 == 2 ? r : r * 0.74f;
+            float px = x + (float) (q * Math.sin(at)), py = y - (float) (q * Math.cos(at));
+            if (i == 0) mGear.moveTo(px, py); else mGear.lineTo(px, py);
+        }
+        mGear.close();
+        mGear.addCircle(x, y, r * 0.34f, android.graphics.Path.Direction.CW);
+        c.drawPath(mGear, p);
     }
 
     /* a button's Xbox name in the prompts' style (h2_buttons.c's icons, issue #53): PlayStation's shapes and L2/R2,
