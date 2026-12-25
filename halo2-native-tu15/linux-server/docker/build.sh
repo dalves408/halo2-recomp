@@ -28,8 +28,9 @@ for pair in "amd64:$AMD" "arm64:$ARM"; do
 done
 [ -n "$PLATFORMS" ] || { echo "no server build in $AMD or $ARM"; exit 1; }
 # the disc importers' TU 1.5 patches, the web page, the profile template, the entry point
-mkdir -p "$CTX/patches" "$CTX/webui" "$CTX/profile-template"
+mkdir -p "$CTX/patches" "$CTX/webui" "$CTX/profile-template" "$CTX/bot_starter"
 cp "$SRC"/installer/patches/*.tu15.h2p "$CTX/patches/"
+cp "$SRC"/installer/bot_starter/*.txt "$CTX/bot_starter/"      # what the bots start with (src/h2_bot.c)
 cp "$SRC/src/webui/index.html" "$CTX/webui/index.html"
 cp "$HERE/Dockerfile" "$HERE/docker-entrypoint.sh" "$CTX/"
 cp "$HERE/profile-template/profile" "$CTX/profile-template/profile"   # settings + name only: no save data

@@ -157,6 +157,36 @@ static void *game_thread(void *arg)
     return NULL;
 }
 
+/* a file of the APK's assets copied to ext/<to> when missing or changed */
+static void asset_out(const char *from, const char *ext, const char *to)
+{
+    char path[1024];
+    SDL_RWops *in = SDL_RWFromFile(from, "rb");
+    Sint64 n;
+    struct stat sb;
+    if (!in) return;
+    snprintf(path, sizeof path, "%s/%s", ext, to);
+    n = SDL_RWsize(in);
+    if (n > 0 && n < (256 << 20) && !(stat(path, &sb) == 0 && sb.st_size == n)) {
+        char *buf = (char *)malloc((size_t)n);
+        if (buf && SDL_RWread(in, buf, 1, (size_t)n) == (size_t)n) {
+            char tmpp[1100];
+            FILE *f;
+            snprintf(tmpp, sizeof tmpp, "%s.tmp", path);
+            if ((f = fopen(tmpp, "wb")) != NULL) {
+                int ok = fwrite(buf, 1, (size_t)n, f) == (size_t)n;
+                ok = !fclose(f) && ok;
+                if (ok && !rename(tmpp, path))
+                    fprintf(stderr, "[APP] %s: %lld bytes from the APK\n", to, (long long)n);
+                else
+                    remove(tmpp);
+            }
+        }
+        free(buf);
+    }
+    SDL_RWclose(in);
+}
+
 int SDL_main(int argc, char **argv)
 {
     const char *ext, *internal;
@@ -249,34 +279,28 @@ int SDL_main(int argc, char **argv)
      * (rc_prebuild_start), copied when missing or changed. The APK names differ ("apk_" first): SDL_RWFromFile
      * opens a file of that name in the app's own folder before the APK's asset, so with one name the first copy
      * would be found again and a newer list in the APK never copied. */
-    for (int asset = 0; asset < 3; asset++) {
+    {
         static const char *const names[3] = { "shader_keys.bin", "shader_vs_pack.bin", "vk_pipes_pack.bin" };
-        char path[1024], from[64];
-        SDL_RWops *in;
-        snprintf(from, sizeof from, "apk_%s", names[asset]);
-        in = SDL_RWFromFile(from, "rb");
-        snprintf(path, sizeof path, "%s/%s", ext, names[asset]);
+        for (int asset = 0; asset < 3; asset++) {
+            char from[64];
+            snprintf(from, sizeof from, "apk_%s", names[asset]);
+            asset_out(from, ext, names[asset]);
+        }
+    }
+    {   /* the bots' starter memory (h2_bot.c starter_file), one file per map */
+        char list[4096], dir[1024], from[128], to[128], *n, *save = NULL;
+        SDL_RWops *in = SDL_RWFromFile("apk_bot_starter/list.txt", "rb");
         if (in) {
-            Sint64 n = SDL_RWsize(in);
-            struct stat sb;
-            if (n > 0 && n < (256 << 20) && !(stat(path, &sb) == 0 && sb.st_size == n)) {
-                char *buf = (char *)malloc((size_t)n);
-                if (buf && SDL_RWread(in, buf, 1, (size_t)n) == (size_t)n) {
-                    char tmpp[1100];
-                    FILE *f;
-                    snprintf(tmpp, sizeof tmpp, "%s.tmp", path);
-                    if ((f = fopen(tmpp, "wb")) != NULL) {
-                        int ok = fwrite(buf, 1, (size_t)n, f) == (size_t)n;
-                        ok = !fclose(f) && ok;
-                        if (ok && !rename(tmpp, path))
-                            fprintf(stderr, "[APP] %s: %lld bytes from the APK\n", names[asset], (long long)n);
-                        else
-                            remove(tmpp);
-                    }
-                }
-                free(buf);
-            }
+            size_t got = SDL_RWread(in, list, 1, sizeof list - 1);
             SDL_RWclose(in);
+            list[got] = 0;
+            snprintf(dir, sizeof dir, "%s/bot_starter", ext);
+            mkdir(dir, 0777);
+            for (n = strtok_r(list, "\r\n", &save); n; n = strtok_r(NULL, "\r\n", &save)) {
+                snprintf(from, sizeof from, "apk_bot_starter/%s", n);
+                snprintf(to, sizeof to, "bot_starter/%s", n);
+                asset_out(from, ext, to);
+            }
         }
     }
 

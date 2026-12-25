@@ -172,7 +172,7 @@ else
     rm -rf "${OPT:?}/usr"     # an AppImage install before
 fi
 install -m 755 "$SRC/service/h2server-service" "$OPT/h2server-service"
-for d in patches webui profile-template; do [ -d "$SRC/$d" ] && { rm -rf "${OPT:?}/$d"; cp -r "$SRC/$d" "$OPT/$d"; }; done
+for d in patches webui profile-template bot_starter; do [ -d "$SRC/$d" ] && { rm -rf "${OPT:?}/$d"; cp -r "$SRC/$d" "$OPT/$d"; }; done
 ln -sf "$OPT/h2server" /usr/local/bin/h2server
 
 # the user and the install folder

@@ -34,6 +34,8 @@ mkdir -p "$A/usr/bin/patches" "$A/usr/lib" "$A/usr/share/halo2-server/webui" "$A
 cp "$B/h2server" "$B/halo2_import" "$B/halo2_mappack" "$B/halo2_vista" "$B/lcd-hub" "$A/usr/bin/"
 "$STRIP" "$A/usr/bin/h2server" "$A/usr/bin/halo2_import" "$A/usr/bin/halo2_mappack" "$A/usr/bin/halo2_vista" "$A/usr/bin/lcd-hub"
 cp "$SRC"/installer/patches/*.tu15.h2p "$A/usr/bin/patches/"
+# the bots' starter memory (src/h2_bot.c starter_file: beside the program)
+mkdir -p "$A/usr/bin/bot_starter"; cp "$SRC"/installer/bot_starter/*.txt "$A/usr/bin/bot_starter/"
 cp -L "$SYSROOT/usr/lib/aarch64-linux-gnu/libcrypto.so.3" "$A/usr/lib/"
 for f in h2server halo2_import halo2_mappack halo2_vista; do "$PATCHELF" --set-rpath '$ORIGIN/../lib' "$A/usr/bin/$f"; done
 

@@ -24,6 +24,7 @@ RUN apt-get update \
 ARG TARGETARCH
 COPY bin/${TARGETARCH}/h2server bin/${TARGETARCH}/halo2_import bin/${TARGETARCH}/halo2_mappack bin/${TARGETARCH}/halo2_vista /opt/h2server/
 COPY patches/ /opt/h2server/patches/
+COPY bot_starter/ /opt/h2server/bot_starter/
 COPY webui/index.html /opt/h2server/webui/index.html
 COPY profile-template/profile /opt/h2server/profile-template/profile
 COPY docker-entrypoint.sh /opt/h2server/docker-entrypoint.sh

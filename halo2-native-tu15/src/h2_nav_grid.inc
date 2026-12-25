@@ -118,8 +118,11 @@ static void ng_extras(uint32_t d)
         for (i = 0; i < sizeof known / sizeof *known; i++)
             if (!strcmp(known[i].map, g_h2_ng_map)) { const float *v = known[i].v; ng_extra(v3(v[0], v[1], v[2]), v3(v[3], v[4], v[5]), 4); li++; }
     }
-    ng_lift_file(path, sizeof path);
-    if ((f = fopen(path, "r")) != NULL) {
+    for (i = 0; i < 2; i++) {       /* the ones that came with the game, then this PC's own */
+        char nm[96];
+        snprintf(nm, sizeof nm, "%s_lifts.txt", g_h2_ng_map);
+        if (i) ng_lift_file(path, sizeof path); else if (!starter_file(path, sizeof path, nm)) continue;
+        if (!(f = fopen(path, "r"))) continue;
         while (fgets(line, sizeof line, f)) {
             V3 a, b;
             if (sscanf(line, "lift %f %f %f %f %f %f", &a.x, &a.y, &a.z, &b.x, &b.y, &b.z) == 6) { ng_extra(a, b, 4); li++; }

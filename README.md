@@ -279,6 +279,9 @@ The offline launcher has no network; the System Link launcher's internet router 
   makes the icon) and compiles `installer\halo2.iss` with Inno Setup 6.6 or newer (found by
   itself, or `--iscc`).
 - **ZIP:** it writes the RecompLauncher ZIP (`scripts\recomplauncher_manifest.py`).
+- **Bot starter memory:** `installer\bot_starter` goes into every package. Refresh it before a
+  release with `scripts\update_bot_starter.py <bot_memory folder> ...` (or `--hub`): it takes each
+  map's most experienced copy and leaves out all names and player records.
 - **Shader starter list:** `installer\shader_keys.bin`, when present, goes into the Setup and
   the ZIP beside the game. At the first start (or the first after a release adds 20 or more)
   the game pauses behind a "PREPARING SHADERS" panel while every core builds them, then goes
@@ -423,8 +426,9 @@ every map including the Map Pack), local or over System Link.
   their own memory of the map and the scoreboard. They do not see through walls.
 - They learn as they play and keep it in `data\bot_memory` (one file per map): routes and
   where they get stuck, weapon and vehicle records, power weapon spots and respawn times,
-  where people fight and ambush. The install comes with a starter set learned over many
-  matches on 23 maps, which a map's file replaces once your bots have their own.
+  where people fight and ambush. Every version (Windows, Linux, Android and the servers) comes
+  with a starter set learned over many matches on 25 maps. When an update brings a newer one,
+  it is added once to what your own bots have learned; nothing of theirs is lost.
 - They get harder as you beat them: each bot has a skill level that rises while human players
   out-score it (faster reactions and turns, more strafing and grenades, better aim with
   precision weapons) and eases back when it is far ahead.

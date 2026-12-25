@@ -1726,7 +1726,7 @@ static void fire_trial(uint32_t tag, int role, uint32_t tobj, int alone, DWORD n
 /* ---- shot speed per weapon (on foot: the weapon's tag; in a vehicle: the vehicle's), learned by watching its own
  * shots: just after it fires, a new fast object near its eye going the way it aims is the shot; its speed (+0x88,
  * units per tick) is kept. Aiming then leads a moving target by distance / speed ticks. A weapon with no shot seen
- * (an instant hit) gets no lead. Saved as "wspeed" lines and shared. 2026-12-05: aim trailed moving targets. ---- */
+ * (an instant hit) gets no lead. Saved as "wspd30" lines and shared. 2026-12-05: aim trailed moving targets. ---- */
 #define WSPD_MAX 32
 /* the miss, learned with the speed (2026-12-05: Captain shot over enemies close by and hit far ones): each of its
  * shots seen while it has a target is followed to where it passes the target; how far above / right of the aim
@@ -1765,6 +1765,15 @@ static WSpeed *wspd_get(uint32_t key, int add)
     s_wspd[s_wspd_n].key = key;
     return &s_wspd[s_wspd_n++];
 }
+/* an object's velocity in units per TICK. The game keeps it per second (measured 2026-12-23: players 1.5-1.9, a bullet
+ * 400 and 13.3 a tick); read as per tick, every bot aimed 30 times too far ahead of a moving target, and real bullets
+ * were left out as too fast, so the learned shot speeds were wrong too (saved again under new names: wspd30, wmi30) */
+static V3 vel_at(uint32_t obj)
+{
+    V3 v = v3_at(obj + 0x88);
+    v.x /= 30.0f; v.y /= 30.0f; v.z /= 30.0f;
+    return v;
+}
 static void proj_watch(V3 eye, V3 dir, DWORD now)
 {
     uint32_t size, hw, data, i;
@@ -1780,7 +1789,7 @@ static void proj_watch(V3 eye, V3 dir, DWORD now)
         if (!MEM16(e) || !(obj = MEM32(e + 8))) continue;
         t = MEM8(e + 3);
         if (t == 0 || t == s_vehicle_type || t == s_weapon_type || t == 7 || (s_proj_type >= 0 && t != s_proj_type)) continue;
-        v = v3_at(obj + 0x88);
+        v = vel_at(obj);
         sp = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
         if (sp < 0.2f || sp > 60.0f) continue;
         at = v3_at(obj + 0x64);
@@ -1956,22 +1965,63 @@ static uint32_t s_mtry_unit;
 static int s_mtry;
 /* the starter memory (2026-12-07, the user: ship what the bots learned on our PCs): bot_starter\<name> next to the
  * exe (installer and ZIP), copied to data\bot_memory the first time this PC has no file of that name. A map this PC
- * already learned is never touched; from then on the bots learn on top of the copy. */
-static void mem_seed(const char *path, const char *name)
+ * already learned keeps its file; a release with a newer starter is merged into it once (mem_starter, 2026-12-24, the
+ * user: "the latest and best bot learn to be included with releases"). */
+static int starter_file(char *src, size_t n, const char *name)
 {
-    char exe[MAX_PATH], src[MAX_PATH], *slash;
-    if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) return;
+    char exe[MAX_PATH], *slash;
     GetModuleFileNameA(NULL, exe, MAX_PATH);
     slash = strrchr(exe, '\\');
     if (slash) slash[1] = 0;
-    snprintf(src, sizeof src, "%sbot_starter\\%s", exe, name);
-    if (GetFileAttributesA(src) == INVALID_FILE_ATTRIBUTES) return;
+    snprintf(src, n, "%sbot_starter\\%s", exe, name);
+    if (GetFileAttributesA(src) != INVALID_FILE_ATTRIBUTES) return 1;
+#ifdef __linux__
+    {   /* an AppImage, a container, a service: the program is not in the install folder (H2_DIR), its files are beside it */
+        ssize_t l = readlink("/proc/self/exe", exe, sizeof exe - 1);
+        if (l > 0) {
+            exe[l] = 0;
+            if ((slash = strrchr(exe, '/')) != NULL) slash[1] = 0;
+            snprintf(src, n, "%sbot_starter/%s", exe, name);
+            if (GetFileAttributesA(src) != INVALID_FILE_ATTRIBUTES) return 1;
+        }
+    }
+#endif
+    return 0;
+}
+/* a starter this PC has not had yet? its mark (a hash of the file) goes to data\\bot_memory\\_starter.txt */
+static int starter_new(const char *src, const char *name)
+{
+    char path[MAX_PATH], line[128], nm[64], mark[128];
+    unsigned h = 2166136261u, was;
+    int c, have = 0;
+    FILE *f = fopen(src, "rb");
+    if (!f) return 0;
+    while ((c = getc(f)) != EOF) h = (h ^ (unsigned)c) * 16777619u;
+    fclose(f);
+    bot_path(path, sizeof path, "bot_memory\\_starter.txt");
+    if ((f = fopen(path, "r")) != NULL) {     /* the last line for a name counts */
+        while (fgets(line, sizeof line, f)) if (sscanf(line, "%63s %x", nm, &was) == 2 && !strcmp(nm, name)) have = was == h;
+        fclose(f);
+    }
+    if (have) return 0;
+    snprintf(mark, sizeof mark, "%s %08X\n", name, h);
+    if ((f = fopen(path, "a")) == NULL) return 0;
+    fputs(mark, f);
+    fclose(f);
+    return 1;
+}
+static void mem_seed(const char *path, const char *name)
+{
+    char src[MAX_PATH];
+    if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES || !starter_file(src, sizeof src, name)) return;
     if (CopyFileA(src, path, TRUE)) {
+        starter_new(src, name);
         SetFileAttributesA(path, FILE_ATTRIBUTE_NORMAL);   /* a read-only starter would stop the saves */
         bot_log("[BOT] memory: started from the shipped starter memory (%s)\n", name);
     }
 }
 static void hub_push(const char *name, const char *path);   /* the bot hub (below) */
+static void fight_merge(const char *path);
 static void hub_pull(const char *name);
 static void fight_file(char *out, size_t n)
 {
@@ -2004,6 +2054,8 @@ static void fight_load(void)
     }
     fclose(f);
     bot_log("[BOT] fight: melee distances loaded for %d enemy + weapon pairs\n", s_mk_n);
+    /* every time: the record with more tries stays, and only player 1's bot saves the file */
+    if (LEARN_ON && starter_file(path, sizeof path, "_fight.txt")) fight_merge(path);
 }
 static void fight_save(void)
 {
@@ -2178,9 +2230,9 @@ static void mem_save(void)
     for (i = 0; i < s_drove_n; i++) fprintf(f, "vdrove %08X\n", s_drove[i]);
     for (i = 0; i < s_vseat_n; i++) fprintf(f, "vseat %08X %d %d\n", s_vseat[i].tag, s_vseat[i].seat, s_vseat[i].role);
     for (i = 0; i < s_vtold_n; i++) fprintf(f, "vtold %08X %X\n", s_vtold[i].tag, s_vtold[i].mask);
-    for (i = 0; i < s_wspd_n; i++) if (s_wspd[i].n >= 3) fprintf(f, "wspeed %08X %.3f %d\n", s_wspd[i].key, s_wspd[i].speed, s_wspd[i].n);
+    for (i = 0; i < s_wspd_n; i++) if (s_wspd[i].n >= 3) fprintf(f, "wspd30 %08X %.3f %d\n", s_wspd[i].key, s_wspd[i].speed, s_wspd[i].n);
     for (i = 0; i < s_wspd_n; i++) if (s_wspd[i].cn[0] + s_wspd[i].cn[1] + s_wspd[i].cn[2] > 0)
-        fprintf(f, "wmiss %08X %.3f %.3f %d %.3f %.3f %d %.3f %.3f %d\n", s_wspd[i].key, s_wspd[i].cu[0], s_wspd[i].cr[0], s_wspd[i].cn[0],
+        fprintf(f, "wmi30 %08X %.3f %.3f %d %.3f %.3f %d %.3f %.3f %d\n", s_wspd[i].key, s_wspd[i].cu[0], s_wspd[i].cr[0], s_wspd[i].cn[0],
                 s_wspd[i].cu[1], s_wspd[i].cr[1], s_wspd[i].cn[1], s_wspd[i].cu[2], s_wspd[i].cr[2], s_wspd[i].cn[2]);
     chal_write(f);
     for (i = 0; i < s_nav_n; i++) fprintf(f, "node %.2f %.2f %.2f\n", s_nav[i].x, s_nav[i].y, s_nav[i].z);
@@ -2288,11 +2340,11 @@ static void mem_load(const char *map)
                 unsigned k; float dm, sc; VVal *v;
                 if (sscanf(line + 7, "%x %f %f", &k, &dm, &sc) == 3 && (v = vval_get(k, 1)) && v->secs < sc) { v->dmg = dm; v->secs = sc; }
             }
-            else if (!strncmp(line, "wspeed ", 7)) {
+            else if (!strncmp(line, "wspd30 ", 7)) {
                 unsigned k; float sp; int n; WSpeed *w;
                 if (sscanf(line + 7, "%x %f %d", &k, &sp, &n) == 3 && (w = wspd_get(k, 1)) && w->n < n) { w->speed = sp; w->n = n; }
             }
-            else if (!strncmp(line, "wmiss ", 6)) {
+            else if (!strncmp(line, "wmi30 ", 6)) {
                 unsigned k; float a[6]; int c[3]; WSpeed *w;
                 if (sscanf(line + 6, "%x %f %f %d %f %f %d %f %f %d", &k, &a[0], &a[1], &c[0], &a[2], &a[3], &c[1], &a[4], &a[5], &c[2]) == 10 &&
                     (w = wspd_get(k, 1)) && w->cn[0] + w->cn[1] + w->cn[2] < c[0] + c[1] + c[2]) {
@@ -2320,6 +2372,15 @@ static void mem_load(const char *map)
     }
     peer_file(path, sizeof path, map);   /* what the other bot learned here */
     if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) mem_merge(path);
+    {
+        char name[96];
+        snprintf(name, sizeof name, "%s.txt", map);
+        if (LEARN_ON && starter_file(path, sizeof path, name) && starter_new(path, name)) {
+            bot_log("[BOT] memory: a newer starter memory for %s came with this version: adding it to what is known here\n", map);
+            mem_merge(path);
+            mem_save();
+        }
+    }
 #if BOT_PAD == 0
     hub_pull(map);   /* what every other machine learned here (merged in hub_poll once it comes in) */
 #endif
@@ -5625,14 +5686,14 @@ static void mem_merge(const char *path)
         } else if (!strncmp(line, "vvalue ", 7)) {
             unsigned k; float dm, sc; VVal *v;
             if (sscanf(line + 7, "%x %f %f", &k, &dm, &sc) == 3 && (v = vval_get(k, 1)) && v->secs < sc) { v->dmg = dm; v->secs = sc; counts++; }
-        } else if (!strncmp(line, "wmiss ", 6)) {
+        } else if (!strncmp(line, "wmi30 ", 6)) {
             unsigned k; float a[6]; int c[3]; WSpeed *w;
                 if (sscanf(line + 6, "%x %f %f %d %f %f %d %f %f %d", &k, &a[0], &a[1], &c[0], &a[2], &a[3], &c[1], &a[4], &a[5], &c[2]) == 10 &&
                     (w = wspd_get(k, 1)) && w->cn[0] + w->cn[1] + w->cn[2] < c[0] + c[1] + c[2]) {
                     int j; for (j = 0; j < 3; j++) { w->cu[j] = a[j * 2]; w->cr[j] = a[j * 2 + 1]; w->cn[j] = c[j]; }
                 counts++;
             }
-        } else if (!strncmp(line, "wspeed ", 7)) {
+        } else if (!strncmp(line, "wspd30 ", 7)) {
             unsigned k; float sp; int n; WSpeed *w;
             if (sscanf(line + 7, "%x %f %d", &k, &sp, &n) == 3 && (w = wspd_get(k, 1)) && w->n < n) { w->speed = sp; w->n = n; counts++; }
         } else if (!strncmp(line, "vside ", 6)) {
@@ -7479,7 +7540,7 @@ static void bot_step(DWORD now)
     /* ---- facing ---- */
     if (target && !bus && !steer_only && (mode != BOT_REGROUP || target->d < 5.0f)) {
         /* lead: where the target will be when the shot gets there, from both velocities (units per tick) */
-        V3 tv = v3_at(target->obj + 0x88), mv = v3_at((in_vehicle ? object_ptr(vehicle) : mine) + 0x88), at = target->at;
+        V3 tv = vel_at(target->obj), mv = vel_at(in_vehicle ? object_ptr(vehicle) : mine), at = target->at;
         float lt = SET(S_LEAD) * target->d;
         WSpeed *ws;
         { uint32_t wi, w = in_vehicle ? 0 : current_weapon(mine, &wi);

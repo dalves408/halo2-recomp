@@ -33,6 +33,8 @@ cp "$B/h2server" "$B/halo2_import" "$B/halo2_mappack" "$B/halo2_vista" "$B/lcd-h
 strip --strip-debug "$A/usr/bin/h2server"
 strip "$A/usr/bin/halo2_import" "$A/usr/bin/halo2_mappack" "$A/usr/bin/halo2_vista" "$A/usr/bin/lcd-hub"
 cp "$SRC"/installer/patches/*.tu15.h2p "$A/usr/bin/patches/"
+# the bots' starter memory (src/h2_bot.c starter_file: beside the program)
+mkdir -p "$A/usr/bin/bot_starter"; cp "$SRC"/installer/bot_starter/*.txt "$A/usr/bin/bot_starter/"
 for l in libSDL2-2.0.so.0 libepoxy.so.0 libcrypto.so.3 libXinerama.so.1 libXxf86vm.so.1 libXss.so.1 libdecor-0.so.0; do
     p=$(ls "$LIBROOT"/usr/lib/x86_64-linux-gnu/$l "$LIBROOT"/lib/x86_64-linux-gnu/$l 2>/dev/null | head -n 1)
     [ -n "$p" ] || { echo "library not found: $l"; exit 1; }

@@ -46,6 +46,8 @@ cp "$B/halo2" "$B/halo2_import" "$B/halo2_mappack" "$B/halo2_voices" "$B/halo2_v
 strip --strip-debug "$A/usr/bin/halo2"
 strip "$A/usr/bin/halo2_import" "$A/usr/bin/halo2_mappack" "$A/usr/bin/halo2_voices" "$A/usr/bin/halo2_vista" "$A/usr/bin/halo2_texunpack" "$A/usr/bin/halo2_videos" "$A/usr/bin/h2_console_link"
 cp "$PATCHES"/*.tu15.h2p "$A/usr/bin/patches/"
+# the bots' starter memory (src/h2_bot.c starter_file: beside the program)
+mkdir -p "$A/usr/bin/bot_starter"; cp "$SRC"/installer/bot_starter/*.txt "$A/usr/bin/bot_starter/"
 # the starter shader lists the Vulkan renderer reads from the install folder at launch (part1.c rc_prebuild_start):
 # recorded on Android, the same renderer (SPIR-V, any GPU). AppRun copies them in when missing or changed.
 mkdir -p "$A/usr/share/halo2-recomp"

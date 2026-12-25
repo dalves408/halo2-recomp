@@ -42,6 +42,12 @@ with zipfile.ZipFile(f"{o}/unsigned.apk", "a", zipfile.ZIP_DEFLATED) as z:
     if os.path.exists(keys):
         z.write(keys, "assets/apk_shader_keys.bin")   # app_android.c: "apk_" + the name it is copied to
     # compiled vertex shaders recorded on Android (scripts/android_shaders.py), unpacked into the cache at launch
+    # the bots' starter memory: unpacked beside the game files at launch (app_android.c), found there by h2_bot.c
+    bots = os.path.join(here, "../../installer/bot_starter")
+    names = sorted(n for n in os.listdir(bots) if n.endswith(".txt"))
+    z.writestr("assets/apk_bot_starter/list.txt", "".join(n + "\n" for n in names))
+    for n in names:
+        z.write(os.path.join(bots, n), "assets/apk_bot_starter/" + n)
     # title update 1.5 made from the player's disc (halo2_import's patches/, unpacked by SetupActivity)
     # (git-ignored: H2_PATCHES, else this tree's installer/patches, else the Windows work tree's)
     import glob
