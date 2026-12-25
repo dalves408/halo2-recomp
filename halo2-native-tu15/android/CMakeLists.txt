@@ -63,6 +63,13 @@ if(H2_TLS_LD AND NOT H2_TLS_IE)
     string(APPEND CMAKE_CXX_FLAGS " -ftls-model=local-dynamic -mllvm -aarch64-elf-ldtls-generation=1")
     string(APPEND CMAKE_SHARED_LINKER_FLAGS " -Wl,-Bsymbolic")
 endif()
+# H2_REGS_STRUCT: all guest registers of a thread in one structure (recomp_regs.h): one loader call a function instead
+# of one a register. Cairo Station's opening on a Helio G99: 42.2 -> 46.3 fps (2026-12-25).
+option(H2_REGS_STRUCT "guest registers in one thread-local structure" ON)
+if(H2_REGS_STRUCT)
+    string(APPEND CMAKE_C_FLAGS " -include ${XBOXRECOMP_DIR}/include/xbox/recomp_regs.h -mllvm -tls-load-hoist")
+    string(APPEND CMAKE_CXX_FLAGS " -include ${XBOXRECOMP_DIR}/include/xbox/recomp_regs.h -mllvm -tls-load-hoist")
+endif()
 # Calls between this library's own functions bind inside it: every function is exported (default visibility), so
 # a call from one source file to another went through a PLT stub and the GOT (3-5% of each busy thread on the X55,
 # 2026-12-14). Nothing outside libmain.so replaces its functions.

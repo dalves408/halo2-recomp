@@ -51,9 +51,11 @@ extern recomp_func_t recomp_lookup(uint32_t xbox_va);
 extern int  xbox_worker_stack_alloc(void);
 extern void xbox_worker_stack_free(int slot);
 extern uint32_t xbox_GetConnectedInterrupt(uint32_t vector);
+#ifndef RECOMP_REGS_STRUCT
 extern NVNET_TLS uint32_t g_eax, g_ecx, g_edx, g_esp;
 extern NVNET_TLS uint32_t g_ebx, g_esi, g_edi;
 extern NVNET_TLS uint32_t g_fs_base;
+#endif
 extern uint32_t xbox_AllocThreadTib(void);
 
 #define NIC_BASE    0xFEF00000u

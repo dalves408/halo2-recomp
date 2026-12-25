@@ -35,8 +35,10 @@
 #include <kernel/nvnet.h>
 #include "h2_layout.h"
 
+#ifndef RECOMP_REGS_STRUCT
 extern RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_esp;
 extern RECOMP_TLS uint32_t g_ebx, g_esi, g_edi;
+#endif
 extern ptrdiff_t g_xbox_mem_offset;
 extern void xbe_entry_point(void);
 int recomp_dispatch_init(void);     /* gen/recomp_dispatch.c */

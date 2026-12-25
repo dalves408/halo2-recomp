@@ -47,7 +47,9 @@ typedef void (*recomp_func_t)(void);
 
 /* ── Register state (defined in xbox_memory_layout.c) ──────── */
 
+#ifndef RECOMP_REGS_STRUCT
 extern uint32_t g_eax;
+#endif
 extern ptrdiff_t g_xbox_mem_offset;
 
 /* ── Manual function overrides ─────────────────────────────── */
@@ -117,9 +119,11 @@ extern ptrdiff_t g_xbox_mem_offset;
 #else
 #  define MANUAL_TLS __thread
 #endif
+#ifndef RECOMP_REGS_STRUCT
 extern MANUAL_TLS double g_fp_stack[8];
 extern MANUAL_TLS int g_fp_top;
 extern MANUAL_TLS uint32_t g_esp;
+#endif
 
 static void crt_x87_sinh(void) { g_fp_stack[g_fp_top & 7] = sinh(g_fp_stack[g_fp_top & 7]); g_esp += 4; }
 static void crt_x87_cosh(void) { g_fp_stack[g_fp_top & 7] = cosh(g_fp_stack[g_fp_top & 7]); g_esp += 4; }

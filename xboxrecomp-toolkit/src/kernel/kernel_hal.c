@@ -53,7 +53,9 @@ static XBOX_THREAD_LOCAL KIRQL g_current_irql = PASSIVE_LEVEL;
  * critical section, blocked against the thread that held it, and the title
  * froze with IRQL raised on the blocked thread. Every change of
  * g_current_irql is published here. */
+#ifndef RECOMP_REGS_STRUCT
 extern RECOMP_TLS uint32_t g_fs_base;
+#endif
 /* The offset lifted code adds to every guest address; host code that reads
  * guest memory on its behalf uses the same one. */
 extern ptrdiff_t g_xbox_mem_offset;
@@ -134,7 +136,9 @@ static struct {
     void *ra;
     uint32_t guest_ra, guest_esp;   /* the host ra only ever names the bridge */
 } s_holders[IRQL_HOLDERS];
+#ifndef RECOMP_REGS_STRUCT
 extern RECOMP_TLS uint32_t g_esp;
+#endif
 
 static void irql_holder_add(void *ra)
 {
@@ -483,6 +487,7 @@ static void irq_note_wait(int line, uint64_t posted_ns)
  * keeps in these across a call is put back. g_fs_base stays: the
  * routine runs on the holder's TIB, as on the console's one CPU (a device
  * model's thread as holder: see irq_release_point). */
+#ifndef RECOMP_REGS_STRUCT
 extern RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_ebx, g_esi, g_edi, g_ebp;
 extern RECOMP_TLS uint32_t g_seh_ebp, g_eflags;
 extern RECOMP_TLS int g_df, g_fp_top, g_fp_cmp;
@@ -492,6 +497,7 @@ extern RECOMP_TLS RecompXmm g_xmm0, g_xmm1, g_xmm2, g_xmm3;
 extern RECOMP_TLS RecompXmm g_xmm4, g_xmm5, g_xmm6, g_xmm7;
 extern RECOMP_TLS RecompMmx g_mm0, g_mm1, g_mm2, g_mm3;
 extern RECOMP_TLS RecompMmx g_mm4, g_mm5, g_mm6, g_mm7;
+#endif
 
 typedef struct {
     uint32_t eax, ecx, edx, ebx, esi, edi, ebp, esp, seh_ebp, eflags;
