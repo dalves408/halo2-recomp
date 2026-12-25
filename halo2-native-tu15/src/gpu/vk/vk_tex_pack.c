@@ -5,7 +5,9 @@
  *   - GPUs without BC textures (Android's): the loader threads decode BC1-5/BC7 to RGBA8, 4x (BC7) to 8x (BC1)
  *     the memory, so the size is capped: RECOMP_TEX_PACK_MAX_SCALE (default 2 on those GPUs, no cap with native
  *     BC) is the largest multiple of the game's own size a replacement is loaded at; larger files start at the
- *     first mip level that fits (a 4x pack loads at 2x, a quarter of the memory). 0 = no cap.
+ *     first mip level that fits (a 4x pack loads at 2x, a quarter of the memory). 0 = no cap. Android: by the
+ *     memory too (texpack_scale; the pack's installer asks it as well).
+ *   - Memory: the images nothing uses any more go once all of them pass a share of the memory (trim).
  *   - Two loader threads read, check and decode the file; the render thread only creates the image and copies the
  *     levels in, ~3 ms of that in any 16 ms; the game's own texture is drawn until then ("pending").
  * The pack's sRGB variants load as UNORM, as on PC (the game's shaders expect the stored values). */
@@ -17,6 +19,7 @@
 #include <dirent.h>
 #include <pthread.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <time.h>
 
 #include "vk_core.h"
@@ -24,6 +27,7 @@
 #include "vk_bc.h"
 
 int vkr_has_bc(void);   /* vk_core.c */
+int vkr_has_etc2(void);   /* vk_core.c */
 
 typedef struct {
     uint64_t hash;
@@ -45,7 +49,27 @@ typedef struct {
     VkFormat fmt;               /* the image's format */
     VkrImage *im;
     unsigned levels, w, h, cube, faces;
+    uint32_t bytes;             /* of the image */
+    double used;                /* when it was last looked up (ms) */
 } PackFile;
+
+/* the largest size textures are kept and loaded at, in multiples of the game's own: 0 = the pack's own (4x) */
+unsigned texpack_scale(void)
+{
+    const char *e = getenv("RECOMP_TEX_PACK_MAX_SCALE");
+    if (e && *e) return (unsigned)atoi(e);
+#ifdef __ANDROID__      /* the memory is everyone's. trim() keeps the textures in bounds: held to 300 MB of them at full size, Outskirts
+                         * still ran at 60 fps on an Adreno 740 (2026-12-25), so 4 GB will do (one sold with 4 shows 3.6 to 3.9).
+                         * A GPU without BC needs them converted first (ETC2): up to 360 MB for a moment for the largest, so 8 GB. */
+    {
+        double mem = (double)sysconf(_SC_PHYS_PAGES) * (double)sysconf(_SC_PAGE_SIZE);
+        return mem >= (vkr_has_bc() ? 3.3e9 : vkr_has_etc2() ? 7.0e9 : 1e30) ? 0 : 2;
+    }
+#else
+    if (!vkr_has_bc()) return 2;
+    return 0;
+#endif
+}
 
 static int s_init, s_enabled;
 static volatile int s_active = 1;
@@ -59,7 +83,6 @@ static unsigned s_hits, s_loaded;
 static char s_dir[1024];
 static volatile int s_etc = -1;    /* ETC2 (below): -1 not decided yet */
 static char s_etc_dir[1100];
-int vkr_has_etc2(void);   /* vk_core.c */
 
 static int key_cmp(const void *a, const void *b)
 {
@@ -224,8 +247,7 @@ static void texpack_init(void)
     if (stat(s_dir, &sb) != 0 || !S_ISDIR(sb.st_mode)) return;
     e = getenv("RECOMP_TEX_PACK_LOG");
     s_log = e && e[0] == '1';
-    e = getenv("RECOMP_TEX_PACK_MAX_SCALE");
-    s_max_scale = e && *e ? (unsigned)atoi(e) : (vkr_has_bc() ? 0u : 2u);
+    s_max_scale = texpack_scale();
     e = getenv("RECOMP_TEX_PACK_ETC");
     if (s_etc < 0) s_etc = !vkr_has_bc() && vkr_has_etc2() && !(e && e[0] == '0');
     snprintf(s_etc_dir, sizeof s_etc_dir, "%s.etc2", s_dir);
@@ -239,13 +261,100 @@ static void texpack_init(void)
     fflush(stderr);
 }
 
+static double now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
+/* ---- how much stays in memory (render thread) ---- */
+static uint64_t s_live;                 /* bytes of the images made */
+static void drop(PackFile *pf)
+{
+    vkr_image_release(pf->im);
+    pf->im = NULL;
+    s_live -= pf->bytes;
+    pf->state = 0;
+}
+/* Over the limit: the images not drawn for some 10 s go; read again when they are. RECOMP_TEX_PACK_MB sets the limit, 0: none. */
+void tex_pack_let_go(unsigned frames);      /* port/part3.c */
+/* what the system can still give out, in bytes; 0: not known */
+static uint64_t mem_available(void)
+{
+    char l[128];
+    unsigned long long kb = 0;
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (!f) return 0;
+    while (fgets(l, sizeof l, f)) if (sscanf(l, "MemAvailable: %llu", &kb) == 1) break;
+    fclose(f);
+    return (uint64_t)kb << 10;
+}
+static void trim(void)
+{
+    static uint64_t share = 1;
+    static double at, told;
+    static int fixed;
+    double now = now_ms();
+    uint64_t most;
+    int i, n = 0;
+    if (share == 1) {
+        const char *e = getenv("RECOMP_TEX_PACK_MB");
+        uint64_t mem = 0;
+#ifdef __ANDROID__
+        mem = (uint64_t)sysconf(_SC_PHYS_PAGES) * (uint64_t)sysconf(_SC_PAGE_SIZE) / 4;
+#else
+        uint32_t k;
+        for (k = 0; k < vkr.mem.memoryHeapCount; k++)
+            if ((vkr.mem.memoryHeaps[k].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && vkr.mem.memoryHeaps[k].size / 2 > mem)
+                mem = vkr.mem.memoryHeaps[k].size / 2;
+#endif
+        if (mem < (512u << 20)) mem = 512u << 20;
+        fixed = e && *e;
+        share = fixed ? (uint64_t)atoi(e) << 20 : mem;
+        fprintf(stderr, "[TEXPACK] those not drawn go once all take over %u MB\n", (unsigned)(share >> 20));
+    }
+    if (!share || now - at < 1000.0) return;
+    at = now;
+    most = share;
+#ifdef __ANDROID__
+    if (!fixed) {           /* the memory is everyone's: leave the system 700 MB, or Android closes the game */
+        uint64_t avail = mem_available(), room = s_live + avail;
+        room = room > (700u << 20) ? room - (700u << 20) : 0;
+        if (avail && room < most) most = room;
+        if (most < (128u << 20)) most = 128u << 20;
+    }
+#else
+    (void)mem_available;
+#endif
+    if (s_live <= most) return;
+    tex_pack_let_go(600);
+    for (i = 0; i < s_nfiles && s_live > most - most / 5; i++) {
+        PackFile *pf = &s_files[i];
+        if (pf->state == 1 && pf->im && pf->im->refs == 1 && now - pf->used > 5000.0) { drop(pf); n++; }
+    }
+    if (n && now - told > 10000.0) {
+        told = now;
+        fprintf(stderr, "[TEXPACK] %d no longer used let go: %u MB left (limit %u)\n", n, (unsigned)(s_live >> 20), (unsigned)(most >> 20));
+    }
+}
+
 static volatile int s_rescan;
 void texpack_rescan(void) { __atomic_store_n(&s_rescan, 1, __ATOMIC_SEQ_CST); }
 
 int texpack_enabled(void)
 {
     if (!s_active) return 0;
-    if (s_rescan && __atomic_exchange_n(&s_rescan, 0, __ATOMIC_SEQ_CST) && s_init && !s_nfiles) texpack_init();
+    if (s_rescan && __atomic_exchange_n(&s_rescan, 0, __ATOMIC_SEQ_CST) && s_init) {
+        int i;
+        tex_pack_let_go(0);
+        if (!s_nfiles) texpack_init();
+        else for (i = 0; i < s_nfiles; i++) {       /* the same pack at another size: read again as they are needed */
+            int st = __atomic_load_n(&s_files[i].state, __ATOMIC_ACQUIRE);
+            if (st == 1) drop(&s_files[i]);
+            else if (st == -1) s_files[i].state = 0;
+        }
+    }
     if (!s_init) texpack_init();
     return s_enabled;
 }
@@ -265,11 +374,7 @@ void texpack_set_etc(int on)
     int i;
     s_etc = on;
     for (i = 0; i < s_nfiles; i++)
-        if (s_files[i].state == 1) {
-            vkr_image_release(s_files[i].im);
-            s_files[i].im = NULL;
-            s_files[i].state = 0;
-        }
+        if (s_files[i].state == 1) drop(&s_files[i]);
 }
 
 static int is_bump(const char *path)
@@ -318,6 +423,9 @@ static void etc_cache_store(const PackFile *pf, VkFormat fmt, const PackLevel *l
     char path[1400], tmp[1410];
     EtcHead hd;
     FILE *f;
+    struct statvfs room;
+    /* the copies of a full-size pack come to ~8 GB: the last 1.5 GB of the storage is for the saves and the device */
+    if (statvfs(s_dir, &room) == 0 && (double)room.f_bavail * (double)room.f_frsize < 1.5e9 + (double)at) return;
     memset(&hd, 0, sizeof hd);
     hd.magic = ETC_MAGIC; hd.version = 1; hd.src_size = src_size;
     hd.fmt = fmt;
@@ -580,6 +688,7 @@ static const char *create_dds(PackFile *pf)
 {
     const char *err = NULL;
     uint32_t face, level;
+    pf->bytes = 0;
     pf->im = vkr_image_create(pf->w, pf->h, pf->levels, pf->faces, pf->fmt, VKR_IMG_SAMPLED | (pf->cube ? VKR_IMG_CUBE : 0), 1);
     if (!pf->im) err = "image creation failed";
     else
@@ -587,6 +696,7 @@ static const char *create_dds(PackFile *pf)
             for (level = 0; level < pf->levels; level++) {
                 const PackLevel *l = &pf->lv[face * pf->levels + level];
                 vkr_image_upload(pf->im, level, face, 0, 0, l->w, l->h, pf->data + l->off, l->pitch);
+                pf->bytes += (uint32_t)l->bytes;
             }
     free(pf->data);
     free(pf->lv);
@@ -600,15 +710,8 @@ static const char *create_dds(PackFile *pf)
 static int s_async = -1;
 static pthread_mutex_t s_q_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t s_q_cv = PTHREAD_COND_INITIALIZER;
-static int *s_q, s_q_head, s_q_tail;
+static int *s_q, s_q_head, s_q_tail;            /* a ring of s_nfiles + 1: a file waits in it once at most (state 2) */
 static double s_budget_start, s_budget_spent;
-
-static double now_ms(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
-}
 
 static void *loader_thread(void *arg)
 {
@@ -618,9 +721,14 @@ static void *loader_thread(void *arg)
         const char *err;
         pthread_mutex_lock(&s_q_lock);
         while (s_q_head == s_q_tail) pthread_cond_wait(&s_q_cv, &s_q_lock);
-        pf = &s_files[s_q[s_q_head++]];
+        pf = &s_files[s_q[s_q_head]];
+        s_q_head = (s_q_head + 1) % (s_nfiles + 1);
         pthread_mutex_unlock(&s_q_lock);
-        err = parse_dds(pf);
+        {
+            double t0 = now_ms();
+            err = parse_dds(pf);
+            if (s_log) fprintf(stderr, "[TEXPACK] read %s in %.1f ms\n", pf->path, now_ms() - t0);
+        }
         if (err) fprintf(stderr, "[TEXPACK] %s: %s; the original texture stays\n", pf->path, err);
         __atomic_store_n(&pf->state, err ? -1 : 3, __ATOMIC_RELEASE);
     }
@@ -633,7 +741,7 @@ static int async_on(void)
         const char *e = getenv("RECOMP_TEX_PACK_ASYNC");
         int i;
         s_async = !(e && e[0] == '0') && s_nfiles > 0;
-        if (s_async && !(s_q = (int *)malloc(sizeof *s_q * (size_t)s_nfiles))) s_async = 0;
+        if (s_async && !(s_q = (int *)malloc(sizeof *s_q * (size_t)(s_nfiles + 1)))) s_async = 0;
         for (i = 0; s_async && i < 2; i++) {
             pthread_t t;
             if (pthread_create(&t, NULL, loader_thread, NULL) == 0) pthread_detach(t);
@@ -645,7 +753,8 @@ static int async_on(void)
 static void enqueue(int file)
 {
     pthread_mutex_lock(&s_q_lock);
-    if (s_q_tail < s_nfiles) s_q[s_q_tail++] = file;
+    s_q[s_q_tail] = file;
+    s_q_tail = (s_q_tail + 1) % (s_nfiles + 1);
     pthread_mutex_unlock(&s_q_lock);
     pthread_cond_signal(&s_q_cv);
 }
@@ -675,6 +784,7 @@ int vkr_texpack_lookup(uint64_t hash, unsigned width, unsigned height, int cube,
     if (lod_extra) *lod_extra = 0;
     if (!texpack_enabled() || !(k = find_key(hash, width, height))) return 0;
     pf = &s_files[k->file];
+    pf->used = now_ms();
     st = __atomic_load_n(&pf->state, __ATOMIC_ACQUIRE);
     if (st == 0 && async_on()) {
         pf->state = 2;
@@ -692,10 +802,12 @@ int vkr_texpack_lookup(uint64_t hash, unsigned width, unsigned height, int cube,
         if (err) fprintf(stderr, "[TEXPACK] %s: %s; the original texture stays\n", pf->path, err);
         else {
             s_loaded++;
+            s_live += pf->bytes;
+            trim();
             if (s_log)
                 fprintf(stderr, "[TEXPACK] loaded %s (%ux%u, %u levels%s) in %.2f ms\n", pf->path, pf->w, pf->h,
                         pf->levels, pf->cube ? ", cube" : "", t1 - t0);
-            if ((s_loaded & 255) == 0) fprintf(stderr, "[TEXPACK] %u loaded\n", s_loaded);
+            if ((s_loaded & 255) == 0) fprintf(stderr, "[TEXPACK] %u loaded, %u MB in memory\n", s_loaded, (unsigned)(s_live >> 20));
         }
     }
     if (pf->state != 1 || !pf->im) return 0;

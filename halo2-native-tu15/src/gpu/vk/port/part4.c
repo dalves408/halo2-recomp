@@ -810,6 +810,7 @@ static VkImageView get_texture(const Nv2aTexture *t, int cube, unsigned stage,
             e->orig_srv = e->srv;
             e->orig_levels = e->uploaded_levels ? e->uploaded_levels : 1;
             e->tex = ptex;
+            e->pack_tex = ptex;
             e->srv = psrv;
             e->hires = 1;
             e->lod_extra = (uint8_t)pextra;

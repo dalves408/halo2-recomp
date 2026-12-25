@@ -249,7 +249,10 @@ final class SettingsMenu extends Dialog {
                 "The campaign's voices in another language, from your own Halo 2 disc of that region (its .iso; about "
                 + "3.5 GB each). The Language setting then uses them.");
         addAction("texture_pack", "Hi-res texture pack",
-                "Downloads the hi-res texture pack from GitHub (the PC's pack, made smaller for this device as it "
+                TexturePackJob.scale() == 4
+                ? "Downloads the hi-res texture pack from GitHub: the PC's full 4x pack, which this device can show; about "
+                + "7.5 GB once installed. You can keep playing; it resumes if stopped."
+                : "Downloads the hi-res texture pack from GitHub (the PC's pack, made smaller for this device as it "
                 + "unpacks; about 1.7 GB once installed). You can keep playing; it resumes if stopped.");
         ArrayList<Row> sorted = new ArrayList<>();
         for (int p = 0; p < ROWS.length; p++)
@@ -564,7 +567,7 @@ final class SettingsMenu extends Dialog {
                 if (!mPackAsk) { mPackAsk = true; return; }
                 mPackAsk = false;
                 TexturePackJob.requestStop();
-            } else if (TexturePackJob.state != TexturePackJob.DONE && !TexturePackJob.installed())
+            } else if (!TexturePackJob.installed())
                 TexturePackJob.start();
         }
     }

@@ -12,8 +12,8 @@ import java.util.Locale;
 
 /* The hi-res texture pack installer (the PC's F1 menu / config.exe download, halo2_texture_download.exe --install):
  * downloads the official pack's parts from GitHub (the list the PC installers use, app_texpack.c), resumes a part
- * that was cut off, checks each part's pinned size and SHA-256, unpacks them (app_texpack.c: each texture made
- * smaller for Android GPUs as it is written), and moves the result into <install>/textures. Run from the settings
+ * that was cut off, checks each part's pinned size and SHA-256, unpacks them (app_texpack.c: whole, 4x, on a device
+ * that can show it, else each texture made smaller, 2x, as it is written), and moves the result into <install>/textures. Run from the settings
  * menu; one at a time; the downloaded parts are deleted once the pack is in place. */
 final class TexturePackJob implements Runnable {
     static final int IDLE = 0, RUNNING = 1, DONE = 2, FAILED = 3, STOPPED = 4;
@@ -49,17 +49,24 @@ final class TexturePackJob implements Runnable {
     private static File dir() { return new File(MainActivity.nativeInstallDir()); }
     private static File marker() { return new File(dir(), "textures/.android_pack"); }
 
-    /* the official pack, this revision, put there by this installer */
-    static boolean installed() {
+    /* the size the official pack, this revision, was put there at by this installer: 4 or 2; 0: it is not there. The
+     * marker's text: the revision, and since 1.2.7 " 4x" when it is whole. */
+    static int installedScale() {
         loadParts();
         try (FileInputStream in = new FileInputStream(marker())) {
             byte[] b = new byte[32];
             int n = in.read(b);
-            return n > 0 && new String(b, 0, n, "UTF-8").trim().equals(sVersion);
+            String[] w = n > 0 ? new String(b, 0, n, "UTF-8").trim().split(" ") : new String[] { "" };
+            return !w[0].equals(sVersion) ? 0 : w.length > 1 && w[1].equals("4x") ? 4 : 2;
         } catch (Exception e) {
-            return false;
+            return 0;
         }
     }
+    static int scale() {
+        try { return MainActivity.nativeTexScale(); } catch (Throwable t) { return 2; }
+    }
+    /* nothing better to download for this device */
+    static boolean installed() { return installedScale() >= scale(); }
 
     static String version() { loadParts(); return sVersion; }
 
@@ -98,8 +105,9 @@ final class TexturePackJob implements Runnable {
         }
         if (s == FAILED) return "Failed: " + error;
         if (s == STOPPED) return "Stopped: choose to resume";
-        if (s == DONE || installed()) return "Installed (revision " + version() + ")";
-        return String.format(Locale.US, "Download (%.1f GB)", downloadBytes() / 1e9);
+        int have = installedScale();
+        if (s == DONE || have >= scale()) return "Installed (" + version() + ", " + have + "x)";
+        return String.format(Locale.US, have > 0 ? "Get the 4x textures (%.1f GB)" : "Download (%.1f GB)", downloadBytes() / 1e9);
     }
 
     private static void deleteTree(File f) {
@@ -183,8 +191,9 @@ final class TexturePackJob implements Runnable {
             phase = P_CHECK;
             total = downloadBytes();
             got = 0;
-            /* room for what is left to download and the unpacked (smaller) pack, with some to spare */
-            long need = 2_500_000_000L;
+            final int size = scale();
+            /* room for what is left to download and the unpacked pack, with some to spare */
+            long need = size == 4 ? sExtracted + 700_000_000L : 2_500_000_000L;
             for (String p : sParts) {
                 String[] f = p.split(" ");
                 File cache = new File(downloads, f[1]);
@@ -235,7 +244,7 @@ final class TexturePackJob implements Runnable {
             File staged = new File(stage, "textures"), pack = new File(home, "textures");
             if (!staged.isDirectory()) throw new Fail("the unpacked pack has no textures folder");
             try (OutputStream m = new FileOutputStream(new File(staged, ".android_pack"))) {
-                m.write((sVersion + "\n").getBytes("UTF-8"));
+                m.write((sVersion + (size == 4 ? " 4x" : "") + "\n").getBytes("UTF-8"));
             }
             File old = new File(home, "textures.previous");
             deleteTree(old);

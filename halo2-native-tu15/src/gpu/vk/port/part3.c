@@ -875,6 +875,7 @@ typedef struct {
     const uint8_t *sv_snap;         /* the snapshot those counts are about */
     uint64_t pack_hash;             /* hi-res pack key while its replacement loads */
     uint8_t pack_pending;           /* the replacement was still loading: ask again on use */
+    VkrImage *pack_tex;             /* tex, when it is the pack's (tex_pack_let_go) */
     uint64_t content_key;           /* exact content of the upload (tex_content_key), 0: none */
     size_t content_bytes;           /* its guest size, for the parked-texture budget */
     const uint8_t *vsnap;
@@ -1635,6 +1636,7 @@ static int park_take(uint64_t key, VkrImage **tex, VkImageView *srv)
 static void release_tex(Tex *e)
 {
     /* the game's own texture: orig_* when a hi-res or sharp-text copy was swapped in */
+    e->pack_tex = NULL;
     if (e->content_key && (e->orig_tex ? e->orig_srv != NULL : e->srv != NULL) &&
         park_put(e->content_key, e->orig_tex ? e->orig_tex : e->tex,
                  e->orig_tex ? e->orig_srv : e->srv, e->content_bytes)) {
@@ -2739,11 +2741,32 @@ static void tex_pack_retry(Tex *e)
     e->orig_srv = e->srv;
     e->orig_levels = e->uploaded_levels ? e->uploaded_levels : 1;
     e->tex = ptex;
+    e->pack_tex = ptex;
     e->srv = psrv;
     e->hires = 1;
     e->lod_extra = (uint8_t)pextra;
     e->view_levels = plevels;
     s_st.tex_hires++;
+}
+
+/* The pack is over its memory limit, or was read anew (vk_tex_pack.c trim, texpack_enabled): the cached textures not
+ * drawn for `frames` go back to the game's own, and ask for the replacement again when they are drawn. */
+void tex_pack_let_go(unsigned frames)
+{
+    int i;
+    for (i = 0; i < s_ntex; i++) {
+        Tex *e = &s_tex[i];
+        if (!e->hires || !e->pack_tex || e->pack_tex != e->tex || !e->orig_tex || s_gen - e->last_use < frames)
+            continue;
+        vkr_image_release(e->tex);
+        e->tex = e->orig_tex;
+        e->srv = e->orig_srv;
+        e->orig_tex = NULL;
+        e->orig_srv = VK_NULL_HANDLE;
+        e->pack_tex = NULL;
+        e->hires = e->lod_extra = 0;
+        e->pack_pending = 1;
+    }
 }
 
 /* 1 when get_texture() returned a depth view of a GPU depth surface for a depth-format stage: the draw

@@ -61,6 +61,7 @@ public class MainActivity extends SDLActivity {
     }
     /* app_texpack.c: the hi-res texture pack installer (TexturePackJob) */
     static native String nativeTexPackParts();
+    static native int nativeTexScale();
     static native String nativeInstallDir();
     static native String nativeTexUnpack(String archive, String dest);
     static native long nativeTexUnpacked(boolean reset);

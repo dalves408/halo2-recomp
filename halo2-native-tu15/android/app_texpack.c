@@ -4,10 +4,11 @@
  *
  * Here: the pack's parts (installer/texture_payload.iss, the same list the PC installers use, made into
  * texture_payload_app.h by android/CMakeLists.txt), and the unpacking: installer/texture_unpack.c's streaming 7z
- * reader on POSIX files (only the decoder's dictionary in memory; each file's CRC checked as it is written). Every
- * DDS is made smaller the moment it is written and checked: Android GPUs have no BC textures, so the game loads at
- * most 2x the game's own size (vk_tex_pack.c), and the levels above that are dropped (scripts/android_texpack.py
- * does the same on a PC). The 6.8 GB pack ends up ~1.7 GB on the device and never sits there whole. */
+ * reader on POSIX files (only the decoder's dictionary in memory; each file's CRC checked as it is written). A device
+ * that can show it keeps the pack as it is, 4x and 8x (texpack_scale in vk_tex_pack.c; the user, 2026-12-25). For the
+ * others every DDS is made smaller the moment it is written and checked: the game loads at most 2x its own size there,
+ * so the levels above that are dropped (scripts/android_texpack.py
+ * does the same on a PC). The 7.5 GB pack then ends up ~1.7 GB on the device and never sits there whole. */
 #include <jni.h>
 #include <errno.h>
 #include <stdint.h>
@@ -33,7 +34,8 @@
 #define IN_BUF (1 << 20)
 #define OUT_BUF (4 << 20)
 #define PATH_CAP 1024
-#define MAX_SCALE 2u
+unsigned texpack_scale(void);           /* vk_tex_pack.c: 0 = as it is (4x), else the most it is kept at */
+static unsigned s_scale = 2;            /* for the unpacking that runs */
 
 static const ISzAlloc g_alloc = { SzAlloc, SzFree };
 static const ISzAlloc g_alloc_temp = { SzAllocTemp, SzFreeTemp };
@@ -52,7 +54,7 @@ static size_t level_bytes(int unit, uint32_t w, uint32_t h)
     return unit == 4 ? (size_t)w * h * 4 : (size_t)((w + 3) / 4) * ((h + 3) / 4) * (size_t)unit;
 }
 
-/* Rewrites path without the levels above MAX_SCALE x the size in its name; anything it does not understand stays
+/* Rewrites path without the levels above s_scale x the size in its name; anything it does not understand stays
  * as it is (the game's loader checks it again). 0 only when the file could not be written. */
 static int shrink_dds(const char *path)
 {
@@ -91,7 +93,7 @@ static int shrink_dds(const char *path)
     }
     for (m = w > h ? w : h; m > 1; m >>= 1) full++;
     if (mips > full) mips = full;
-    while (skip + 1 < mips && (w >> skip) > base_w * MAX_SCALE) skip++;
+    while (skip + 1 < mips && (w >> skip) > base_w * s_scale) skip++;
     if (!skip) { free(d); return 1; }
     out = (uint8_t *)malloc((size_t)n);
     if (!out) { free(d); return 1; }
@@ -203,7 +205,7 @@ static int close_file(Writer *w)
         *w->err = "A texture file failed its check while unpacking.";
         return 0;
     }
-    if (n > 4 && !strcasecmp(w->path + n - 4, ".dds") && !shrink_dds(w->path)) {
+    if (n > 4 && s_scale && !strcasecmp(w->path + n - 4, ".dds") && !shrink_dds(w->path)) {
         *w->err = "A texture file could not be written (is the storage full?).";
         return 0;
     }
@@ -376,6 +378,14 @@ JNIEXPORT jstring JNICALL Java_org_halo2recomp_game_MainActivity_nativeInstallDi
     return (*env)->NewStringUTF(env, getenv("H2_DIR") ? getenv("H2_DIR") : "");
 }
 
+/* the size this device gets the pack at: 4 or 2 times the game's own */
+JNIEXPORT jint JNICALL Java_org_halo2recomp_game_MainActivity_nativeTexScale(JNIEnv *env, jclass c)
+{
+    unsigned s = texpack_scale();
+    (void)env; (void)c;
+    return s == 0 || s >= 4 ? 4 : 2;
+}
+
 /* Unpacks one part into dest; NULL when done, else why not. */
 JNIEXPORT jstring JNICALL Java_org_halo2recomp_game_MainActivity_nativeTexUnpack(JNIEnv *env, jclass c, jstring archive,
                                                                               jstring dest)
@@ -385,8 +395,9 @@ JNIEXPORT jstring JNICALL Java_org_halo2recomp_game_MainActivity_nativeTexUnpack
     int ok;
     (void)c;
     __atomic_store_n(&s_stop, 0, __ATOMIC_RELAXED);
+    s_scale = texpack_scale();
     ok = a && d && tex_unpack(a, d, &err);
-    fprintf(stderr, "[TEXPACK] unpacked %s: %s\n", a ? a : "?", ok ? "ok" : (err ? err : "failed"));
+    fprintf(stderr, "[TEXPACK] unpacked %s (%s): %s\n", a ? a : "?", s_scale ? "made smaller" : "full size", ok ? "ok" : (err ? err : "failed"));
     if (a) (*env)->ReleaseStringUTFChars(env, archive, a);
     if (d) (*env)->ReleaseStringUTFChars(env, dest, d);
     return ok ? NULL : (*env)->NewStringUTF(env, err ? err : "The texture pack could not be unpacked.");
