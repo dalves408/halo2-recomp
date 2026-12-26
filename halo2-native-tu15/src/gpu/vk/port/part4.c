@@ -2322,7 +2322,7 @@ static void d3d_xdraw_impl(const Nv2aSurface *s, const Nv2aXBatch *b)
 
 /* ---- vertex programs on the GPU (draw_vsh) ----------------------------------- */
 
-#define MAX_VSH 1024
+#define MAX_VSH 2048
 #define VSH_MAX_INSTR 136
 #define VSH_RAW_IL 8
 /* A raw-stream vertex layout: `il` is the layout itself (its elements are what a lookup compares),

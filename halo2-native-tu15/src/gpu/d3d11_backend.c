@@ -714,14 +714,14 @@ static ID3D11RasterizerState *s_rs_cull[2][2];  /* [cull back][front counter-clo
  * RECOMP_GPU_DECAL_BIAS_FILE=<path> applies it only while that file exists. */
 static ID3D11RasterizerState *s_rs_bias, *s_rs_cull_bias[2][2];
 
-#define MAX_PS 1024
+#define MAX_PS 4096     /* past this a new material is not drawn; the shipped list alone has over 1,100 keys */
 typedef struct { GpuRcKey key; ID3D11PixelShader *ps; } PsEntry;
 static PsEntry *s_ps;
 static int s_nps;
 /* Hash index over s_ps (open addressing, 0 = empty, else index + 1). Every
  * draw looks its combiner shader up; a linear memcmp over hundreds of keys
  * cost about 3 ms a frame in Halo 2 gameplay. */
-#define PS_INDEX_SIZE 4096
+#define PS_INDEX_SIZE 16384
 static uint16_t s_ps_index[PS_INDEX_SIZE];
 
 static uint32_t rc_key_hash(const GpuRcKey *k)

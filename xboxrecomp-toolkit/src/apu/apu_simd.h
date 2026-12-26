@@ -17,7 +17,7 @@ static inline ApuV4 v4_set(float a) { return vdupq_n_f32(a); }
 static inline ApuV4 v4_add(ApuV4 a, ApuV4 b) { return vaddq_f32(a, b); }
 static inline ApuV4 v4_sub(ApuV4 a, ApuV4 b) { return vsubq_f32(a, b); }
 static inline ApuV4 v4_mul(ApuV4 a, ApuV4 b) { return vmulq_f32(a, b); }
-static inline ApuV4 v4_rev(ApuV4 a) { a = vrev64q_f32(a); return vextq_f32(a, a, 2); }     /* 3 2 1 0 */
+static inline ApuV4 v4_mla(ApuV4 a, ApuV4 b, ApuV4 c) { return vfmaq_f32(a, b, c); }        /* a + b * c */
 static inline ApuV4 v4_lo2(ApuV4 a) { return vzip1q_f32(a, a); }                             /* 0 0 1 1 */
 static inline ApuV4 v4_hi2(ApuV4 a) { return vzip2q_f32(a, a); }                             /* 2 2 3 3 */
 static inline int   v4_differ(ApuV4 a, ApuV4 b) { return vminvq_u32(vceqq_f32(a, b)) == 0; }
@@ -33,7 +33,7 @@ static inline ApuV4 v4_set(float a) { return _mm_set1_ps(a); }
 static inline ApuV4 v4_add(ApuV4 a, ApuV4 b) { return _mm_add_ps(a, b); }
 static inline ApuV4 v4_sub(ApuV4 a, ApuV4 b) { return _mm_sub_ps(a, b); }
 static inline ApuV4 v4_mul(ApuV4 a, ApuV4 b) { return _mm_mul_ps(a, b); }
-static inline ApuV4 v4_rev(ApuV4 a) { return _mm_shuffle_ps(a, a, _MM_SHUFFLE(0, 1, 2, 3)); }
+static inline ApuV4 v4_mla(ApuV4 a, ApuV4 b, ApuV4 c) { return _mm_add_ps(a, _mm_mul_ps(b, c)); }
 static inline ApuV4 v4_lo2(ApuV4 a) { return _mm_unpacklo_ps(a, a); }
 static inline ApuV4 v4_hi2(ApuV4 a) { return _mm_unpackhi_ps(a, a); }
 static inline int   v4_differ(ApuV4 a, ApuV4 b) { return _mm_movemask_ps(_mm_cmpneq_ps(a, b)) != 0; }
@@ -51,7 +51,7 @@ static inline ApuV4 v4_set(float a) { ApuV4 r = { { a, a, a, a } }; return r; }
 static inline ApuV4 v4_add(ApuV4 a, ApuV4 b) { for (int i = 0; i < 4; i++) a.f[i] += b.f[i]; return a; }
 static inline ApuV4 v4_sub(ApuV4 a, ApuV4 b) { for (int i = 0; i < 4; i++) a.f[i] -= b.f[i]; return a; }
 static inline ApuV4 v4_mul(ApuV4 a, ApuV4 b) { for (int i = 0; i < 4; i++) a.f[i] *= b.f[i]; return a; }
-static inline ApuV4 v4_rev(ApuV4 a) { ApuV4 r = { { a.f[3], a.f[2], a.f[1], a.f[0] } }; return r; }
+static inline ApuV4 v4_mla(ApuV4 a, ApuV4 b, ApuV4 c) { for (int i = 0; i < 4; i++) a.f[i] += b.f[i] * c.f[i]; return a; }
 static inline ApuV4 v4_lo2(ApuV4 a) { ApuV4 r = { { a.f[0], a.f[0], a.f[1], a.f[1] } }; return r; }
 static inline ApuV4 v4_hi2(ApuV4 a) { ApuV4 r = { { a.f[2], a.f[2], a.f[3], a.f[3] } }; return r; }
 static inline int   v4_differ(ApuV4 a, ApuV4 b) { int d = 0; for (int i = 0; i < 4; i++) d |= a.f[i] != b.f[i]; return d; }

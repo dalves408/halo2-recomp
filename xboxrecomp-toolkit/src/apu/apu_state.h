@@ -204,19 +204,15 @@ static inline float run_svf(sv_filter *sv, float in) {
 #define HRTF_PARAM_SMOOTH_ALPHA 0.01f
 
 typedef struct {
-    int buf_pos;
     struct {
-        /* the history twice over (buf[i] == buf[i + HRTF_BUFLEN]): the taps
-         * read straight down from idx + HRTF_BUFLEN with no wrap test */
-        float buf[2 * HRTF_BUFLEN];
+        float hist[HRTF_BUFLEN];            /* the last samples of the frames before, oldest first */
         float hrir_coeff_cur[HRTF_NUM_TAPS];
         float hrir_coeff_tar[HRTF_NUM_TAPS];
     } ch[2];
     float itd_cur;
     float itd_tar;
-    /* 1 once a smoothing step changed nothing: the coefficients sit where the
-     * float steps end, and every later step would leave them the same until
-     * new targets come (hrtf_filter_set_target_params clears it) */
+    /* 1 once the smoothing has arrived: cur is tar until new targets come
+     * (hrtf_filter_set_target_params clears it) */
     int settled;
 } HrtfFilter;
 
@@ -225,9 +221,8 @@ static inline void hrtf_filter_init(HrtfFilter *f) {
 }
 
 static inline void hrtf_filter_clear_history(HrtfFilter *f) {
-    f->buf_pos = 0;
-    memset(f->ch[0].buf, 0, sizeof(f->ch[0].buf));
-    memset(f->ch[1].buf, 0, sizeof(f->ch[1].buf));
+    memset(f->ch[0].hist, 0, sizeof(f->ch[0].hist));
+    memset(f->ch[1].hist, 0, sizeof(f->ch[1].hist));
 }
 
 static inline void
@@ -250,86 +245,99 @@ hrtf_filter_set_target_params(HrtfFilter *f, float hrir_coeff[2][HRTF_NUM_TAPS],
     }
 }
 
-static inline float hrtf_filter_smooth_param(float cur, float tar) {
-    return cur + HRTF_PARAM_SMOOTH_ALPHA * (tar - cur);
-}
-
-static inline void hrtf_filter_step_parameters(HrtfFilter *f) {
-    int moved = 0;
-    float it;
-    if (f->settled) return;
-    for (int ch = 0; ch < 2; ch++) {
-        float *cc = f->ch[ch].hrir_coeff_cur;
-        float *ct = f->ch[ch].hrir_coeff_tar;
-        const ApuV4 al = v4_set(HRTF_PARAM_SMOOTH_ALPHA);
-        int k = 0;
-        for (; k + 4 <= HRTF_NUM_TAPS; k += 4) {
-            ApuV4 c = v4_load(cc + k), nv = v4_add(c, v4_mul(al, v4_sub(v4_load(ct + k), c)));
-            moved |= v4_differ(nv, c);
-            v4_store(cc + k, nv);
+/* out[i] = sum over the taps of c[k] * x[i - k], for n outputs (n a multiple of 4) */
+static inline void hrtf_fir(const float *c, const float *x, float *out, int n)
+{
+    int i = 0, k;
+    for (; i + 16 <= n; i += 16) {
+        ApuV4 a0 = v4_set(0.0f), a1 = a0, a2 = a0, a3 = a0;
+        for (k = 0; k < HRTF_NUM_TAPS; k++) {
+            const float *p = x + i - k;
+            const ApuV4 w = v4_set(c[k]);
+            a0 = v4_mla(a0, w, v4_load(p));
+            a1 = v4_mla(a1, w, v4_load(p + 4));
+            a2 = v4_mla(a2, w, v4_load(p + 8));
+            a3 = v4_mla(a3, w, v4_load(p + 12));
         }
-        for (; k < HRTF_NUM_TAPS; k++) {
-            float nv = hrtf_filter_smooth_param(cc[k], ct[k]);
-            moved |= nv != cc[k];
-            cc[k] = nv;
-        }
+        v4_store(out + i, a0); v4_store(out + i + 4, a1);
+        v4_store(out + i + 8, a2); v4_store(out + i + 12, a3);
     }
-    it = hrtf_filter_smooth_param(f->itd_cur, f->itd_tar);
-    moved |= it != f->itd_cur;
-    f->itd_cur = it;
-    if (!moved) f->settled = 1;
+    for (; i < n; i += 4) {
+        ApuV4 a0 = v4_set(0.0f);
+        for (k = 0; k < HRTF_NUM_TAPS; k++) a0 = v4_mla(a0, v4_set(c[k]), v4_load(x + i - k));
+        v4_store(out + i, a0);
+    }
 }
 
+/* A whole frame at once. xemu moves the 62 coefficients and the delay a hundredth of the way to their targets before
+ * each sample, then sums the taps for that one sample; that was a third of the sound thread on a phone's cores, and
+ * the sound thread a whole core (MT8786, 2026-12-26). The steps have a closed form: after n + 1 of them a value is
+ * tar + (start - tar) * 0.99^(n + 1). So a sample's sum is that of the targets, plus 0.99^(n + 1) times that of the
+ * distances to them, and both are plain filters over the frame, four samples at a time. The delay picks which of
+ * their outputs a sample takes (the two next to it, mixed by its fraction). Same sound to the last bits of rounding. */
 static inline void hrtf_filter_process(HrtfFilter *f,
                                        float in[][2],
                                        float out[][2]) {
-    for (int n = 0; n < HRTF_SAMPLES_PER_FRAME; n++) {
-        hrtf_filter_step_parameters(f);
-        for (int ch = 0; ch < 2; ch++) {
-            float *buf = f->ch[ch].buf;
-            float *coeff = f->ch[ch].hrir_coeff_cur;
-            buf[f->buf_pos] = buf[f->buf_pos + HRTF_BUFLEN] = in[n][ch];
-            float d = f->itd_cur * (ch == 0 ? +1.0f : -1.0f);
-            if (d < 0.0f) d = 0.0f;
-            int di = (int)d;
-            float dfrac = d - di;
-            float acc = 0.0f;
-            /* The same sums in the same order as xemu's, with the ring
-             * index wrapped by a compare instead of two divisions a tap
-             * and the fractional-delay test made once per sample: the HRTF
-             * was 40% of the APU thread on an i5-8250U (2026-11-22). */
-            /* the mirrored history: from idx1 + HRTF_BUFLEN down is the
-             * same ring read without wrapping (di <= HRTF_MAX_DELAY_SAMPLES,
-             * so idx1 + HRTF_BUFLEN - HRTF_NUM_TAPS stays >= 0) */
-            int idx1 = f->buf_pos - di;
-            if (idx1 < 0) idx1 += HRTF_BUFLEN;
-            const float *h = buf + idx1 + HRTF_BUFLEN;
-            /* four taps at a time (2026-12-25): this and the smoothing were a
-             * fifth of the APU thread on a phone's cores */
-            ApuV4 va = v4_set(0.0f);
-            int k = 0;
-            if (dfrac > 0.0f) {
-                float w0 = 1 - dfrac;
-                const ApuV4 v0 = v4_set(w0), v1 = v4_set(dfrac);
-                for (; k + 4 <= HRTF_NUM_TAPS; k += 4) {
-                    ApuV4 s = v4_add(v4_mul(v4_rev(v4_load(h - k - 3)), v0),
-                                     v4_mul(v4_rev(v4_load(h - k - 4)), v1));
-                    va = v4_add(va, v4_mul(v4_load(coeff + k), s));
-                }
-                for (; k < HRTF_NUM_TAPS; k++) {
-                    float s = h[-k] * w0 + h[-k - 1] * dfrac;
-                    acc += coeff[k] * s;
-                }
-            } else {
-                for (; k + 4 <= HRTF_NUM_TAPS; k += 4)
-                    va = v4_add(va, v4_mul(v4_load(coeff + k), v4_rev(v4_load(h - k - 3))));
-                for (; k < HRTF_NUM_TAPS; k++)
-                    acc += coeff[k] * h[-k];
-            }
-            acc += v4_sum(va);
-            out[n][ch] = acc;
+    enum { N = HRTF_SAMPLES_PER_FRAME, H = HRTF_BUFLEN, T = HRTF_NUM_TAPS };
+    float line[H + N + 4], tarsum[N + HRTF_MAX_DELAY_SAMPLES + 8], difsum[N + HRTF_MAX_DELAY_SAMPLES + 8];
+    float dif[T], g[N], frac[N];
+    int at[N], n, k, ch, moving = !f->settled, far_off = 0;
+    float itd_dif = f->itd_cur - f->itd_tar, gn = 1.0f;
+
+    for (n = 0; n < N; n++) g[n] = gn *= 1.0f - HRTF_PARAM_SMOOTH_ALPHA;
+    for (ch = 0; ch < 2; ch++) {
+        float *cur = f->ch[ch].hrir_coeff_cur;
+        const float *tar = f->ch[ch].hrir_coeff_tar;
+        int lo = N, hi = -H, cnt;
+        memcpy(line, f->ch[ch].hist, sizeof(f->ch[ch].hist));
+        for (n = 0; n < N; n++) line[H + n] = in[n][ch];
+        memset(line + H + N, 0, 4 * sizeof(float));             /* the last group of four may reach past the frame */
+        for (n = 0; n < N; n++) {
+            float d = moving ? f->itd_tar + itd_dif * g[n] : f->itd_cur;
+            int di;
+            if (ch) d = -d;
+            if (!(d > 0.0f)) d = 0.0f;
+            if (d > (float)HRTF_MAX_DELAY_SAMPLES) d = (float)HRTF_MAX_DELAY_SAMPLES;
+            di = (int)d;
+            frac[n] = d - (float)di;
+            at[n] = n - di;
+            if (at[n] < lo) lo = at[n];
+            if (at[n] > hi) hi = at[n];
         }
-        f->buf_pos = (f->buf_pos + 1) % HRTF_BUFLEN;
+        lo--;                                                   /* the sample before, for the fraction */
+        if (lo < T - 1 - H) lo = T - 1 - H;
+        cnt = (hi - lo + 1 + 3) & ~3;
+        if (lo + cnt > N + 4) lo = N + 4 - cnt;
+        hrtf_fir(tar, line + H + lo, tarsum, cnt);
+        if (moving) {
+            for (k = 0; k < T; k++) dif[k] = cur[k] - tar[k];
+            hrtf_fir(dif, line + H + lo, difsum, cnt);
+            for (n = 0; n < N; n++) {
+                int p = at[n] - lo, q = p ? p - 1 : 0;
+                float a = tarsum[p] + g[n] * difsum[p], b = tarsum[q] + g[n] * difsum[q];
+                out[n][ch] = a + (b - a) * frac[n];
+            }
+            for (k = 0; k < T; k++) {
+                float r = dif[k] * g[N - 1];
+                cur[k] = tar[k] + r;
+                far_off |= fabsf(r) > 1e-6f;
+            }
+        } else {
+            for (n = 0; n < N; n++) {
+                int p = at[n] - lo, q = p ? p - 1 : 0;
+                out[n][ch] = tarsum[p] + (tarsum[q] - tarsum[p]) * frac[n];
+            }
+        }
+        memcpy(f->ch[ch].hist, line + N, sizeof(f->ch[ch].hist));
+    }
+    if (moving) {
+        f->itd_cur = f->itd_tar + itd_dif * g[N - 1];
+        if (!far_off && fabsf(itd_dif * g[N - 1]) <= 1e-5f) {
+            f->itd_cur = f->itd_tar;
+            memcpy(f->ch[0].hrir_coeff_cur, f->ch[0].hrir_coeff_tar, sizeof(f->ch[0].hrir_coeff_cur));
+            memcpy(f->ch[1].hrir_coeff_cur, f->ch[1].hrir_coeff_tar, sizeof(f->ch[1].hrir_coeff_cur));
+            f->settled = 1;
+        }
     }
 }
 

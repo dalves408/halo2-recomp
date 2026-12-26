@@ -230,6 +230,20 @@ static VkBufferView rs_texel_view(VkBuffer b, VkFormat f, VkDeviceSize off, VkDe
     return v;
 }
 
+/* the names of vertex inputs, any case: a handful of letters, compared some dozens of times a draw */
+static inline int semantic_same(const char *a, const char *b)
+{
+    for (;; a++, b++) {
+        unsigned char x = (unsigned char)*a, y = (unsigned char)*b;
+        if (x != y) {
+            if (x - 'a' < 26u) x -= 32;
+            if (y - 'a' < 26u) y -= 32;
+            if (x != y) return 0;
+        }
+        if (!x) return 1;
+    }
+}
+
 static int rs_prepare(void)
 {
     VkrDraw *d = &R.d;
@@ -244,7 +258,7 @@ static int rs_prepare(void)
             const RInputEl *e = &R.il->el[i];
             uint32_t j;
             for (j = 0; j < d->vs->info.ninputs; j++)
-                if (!strcasecmp(d->vs->info.inputs[j].semantic, e->name)) break;
+                if (semantic_same(d->vs->info.inputs[j].semantic, e->name)) break;
             if (j == d->vs->info.ninputs) continue;     /* the shader does not read it */
             k->attr[k->nattr].location = d->vs->info.inputs[j].location;
             k->attr[k->nattr].binding = e->slot;
@@ -772,24 +786,30 @@ static const RRaster *s_rs_cull[2][2];  /* [cull back][front counter-clockwise] 
  * RECOMP_GPU_DECAL_BIAS_FILE=<path> applies it only while that file exists. */
 static const RRaster *s_rs_bias, *s_rs_cull_bias[2][2];
 
-#define MAX_PS 1024
+#define MAX_PS 4096     /* past this a new material is not drawn; the shipped list alone has over 1,100 keys */
 typedef struct { GpuRcKey key; VkrShader *ps; } PsEntry;
 static PsEntry *s_ps;
 static int s_nps;
 /* Hash index over s_ps (open addressing, 0 = empty, else index + 1). Every
  * draw looks its combiner shader up; a linear memcmp over hundreds of keys
  * cost about 3 ms a frame in Halo 2 gameplay. */
-#define PS_INDEX_SIZE 4096
+#define PS_INDEX_SIZE 16384
 static uint16_t s_ps_index[PS_INDEX_SIZE];
 
 static uint32_t rc_key_hash(const GpuRcKey *k)
 {
+    /* in memory only; eight bytes a step, since every draw comes here (vk_core.c key_hash) */
     const uint8_t *b = (const uint8_t *)k;
-    uint32_t h = 2166136261u;
-    size_t i;
-    for (i = 0; i < sizeof *k; i++)
-        h = (h ^ b[i]) * 16777619u;
-    return h;
+    uint64_t h = 0x9E3779B97F4A7C15ull, w;
+    size_t i = 0;
+    for (; i + 8 <= sizeof *k; i += 8) {
+        memcpy(&w, b + i, 8);
+        h = (h ^ w) * 0xFF51AFD7ED558CCDull;
+        h ^= h >> 32;
+    }
+    for (; i < sizeof *k; i++)
+        h = (h ^ b[i]) * 0x100000001B3ull;
+    return (uint32_t)(h ^ h >> 29);
 }
 
 /* ---- combiner shader prebuild ---------------------------------------------

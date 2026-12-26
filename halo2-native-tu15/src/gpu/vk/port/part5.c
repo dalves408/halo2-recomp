@@ -799,13 +799,19 @@ static void motion_blur_hook(const Nv2aXVsBatch *b, const Vsh *v)
 static Vsh *get_vsh(const Nv2aXVsBatch *b)
 {
     static char src[96 * 1024];
-    static LONG last = -1;
+    static uint16_t near_[1024];        /* where the program of this hash was found last, + 1: hundreds are listed */
     uint8_t conv[16];
     uint64_t h = prog_hash(b->program, b->ninstr);
-    LONG i, n = s_nvsh;
+    uint64_t c[2];
+    uint16_t *slot;
+    LONG i, n = s_nvsh, last;
     Vsh *v;
 
     vsh_conv_key(b, conv);
+    memcpy(c, conv, sizeof c);
+    c[0] = (h ^ c[0] ^ c[1] * 3u) * 0xFF51AFD7ED558CCDull;
+    slot = &near_[c[0] >> 54];
+    last = (LONG)*slot - 1;
     for (i = -1; i < n; i++) {
         LONG j = i < 0 ? last : i;
         if (j < 0 || (i >= 0 && i == last))
@@ -814,7 +820,7 @@ static Vsh *get_vsh(const Nv2aXVsBatch *b)
         if (v->hash != h || v->n != b->ninstr || memcmp(v->conv, conv, sizeof conv)
             || memcmp(v->words, b->program, b->ninstr * sizeof v->words[0]))
             continue;
-        last = j;
+        *slot = (uint16_t)(j + 1);
         if (v->state == 1)
             vsh_finish(v);
         if (v->state == 0)
