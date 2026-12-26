@@ -5850,6 +5850,12 @@ static uint32_t flip_clock(uint64_t now_ns, int *ok)
     return c;
 }
 
+/* Is a flip being held for its vblank? For the title's thread: it only looks, the poll below releases it. */
+int nv2a_pb_exec_flip_held(void)
+{
+    return *(volatile int *)&s_flip_hold.held;
+}
+
 /* Once per pass of the ack loop: 1 while a flip is held. */
 int nv2a_pb_exec_flip_poll(void)
 {

@@ -1575,6 +1575,28 @@ void xbox_Nv2aAckBusyBits(void)
                        nv2a_segments_pfb_blocked(xbox_Nv2aGraphTrapPending()));
 }
 
+/* The flush the title waits on is the write-back of a small cache: hardware ends it in about a microsecond, however
+ * much of the pushbuffer is still to be walked. Here the walker answers it between two commands, and the title's
+ * thread slept until then: about 20 waits a frame, 12-23% of its time (Unisoc T7280, 2026-12-25). So the title's
+ * thread ends it itself, but while a flip is held for its vblank: that wait is the frame pacing.
+ * Android only: +16% fps there, but a Windows laptop with a slow GPU lost 6% in its busiest scenes (1-2% faster in the
+ * others). RECOMP_PFB_FAST=1 or 0 turns it on or off anywhere. */
+#ifdef __ANDROID__
+#define PFB_FAST_DEFAULT 1
+#else
+#define PFB_FAST_DEFAULT 0
+#endif
+static int pfb_flush_fast(void)
+{
+    extern int nv2a_pb_exec_flip_held(void);
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_PFB_FAST");
+        on = (e && *e ? e[0] != '0' : PFB_FAST_DEFAULT) && !nv2a_segments_enabled();
+    }
+    return on && !nv2a_pb_exec_flip_held();
+}
+
 int xbox_Nv2aPfbFlushWait(void)
 {
     volatile uint32_t *reg;
@@ -1585,6 +1607,11 @@ int xbox_Nv2aPfbFlushWait(void)
     if (!reg) {
         fprintf(stderr, "[PFB-WAIT] NV2A aperture is not mapped\n");
         abort();
+    }
+    if (pfb_flush_fast()) {
+        InterlockedAnd((volatile LONG *)reg, (LONG)~NV2A_PFB_FLUSH_BUSY_MASK);
+        xbox_IrqSafePoint();                    /* the wait's own duty: interrupts are taken here */
+        return 1;
     }
     nv2a_pfb_flush_wait(reg, xbox_IrqSafePoint);
     return 1;

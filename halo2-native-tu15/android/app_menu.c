@@ -458,7 +458,8 @@ void app_menu_boot(void)
  * off, on and off). */
 #ifdef __ANDROID__
 /* Auto, as on the PC (src/main.c halo2_fps_policy): 60 fps, and 30 once four 5-second windows of play in a row stayed
- * under 52 fps and 45 on average. A window with a pause in it (a load, the menu) is not judged. Kept for the next
+ * under 52 fps and 45 on average. A window with a pause in it (a load, the menu) is not judged, nor one in which new
+ * shaders were still being built (a Unisoc T7280 tablet's first level, 2026-12-25: 30 fps for good after it). Kept for the next
  * start: a device that cannot hold 60 would stutter through the first 20 seconds of every game. */
 int app_auto_rate_60(void) { return s_set[S_FPS].value == 2 && g_halo2_single_vblank; }
 void app_auto_rate_drop(const char *why)
@@ -473,7 +474,9 @@ static void auto_rate(void)
 {
     extern int h2_game_in_map(void) __attribute__((weak));
     static struct timespec t0, tl;
+    extern unsigned vkr_pipes_behind(void);
     static int frames, slow, paused;
+    static unsigned behind;
     static double sum;
     struct timespec t;
     double dt, gap;
@@ -482,10 +485,12 @@ static void auto_rate(void)
     gap = (double)(t.tv_sec - tl.tv_sec) + (t.tv_nsec - tl.tv_nsec) / 1e9;
     tl = t;
     if (gap > 0.5 || !h2_game_in_map || !h2_game_in_map()) paused = 1;
-    if (!t0.tv_sec) { t0 = t; frames = 0; paused = 0; return; }
+    if (!t0.tv_sec) { t0 = t; frames = 0; paused = 0; behind = vkr_pipes_behind(); return; }
     frames++;
     dt = (double)(t.tv_sec - t0.tv_sec) + (t.tv_nsec - t0.tv_nsec) / 1e9;
     if (dt < 5.0) return;
+    if (vkr_pipes_behind() - behind > 60) paused = 1;       /* more than a few draws waited for their shaders */
+    behind = vkr_pipes_behind();
     if (!paused) {
         double fps = frames / dt;
         if (fps < 52.0) { slow++; sum += fps; } else { slow = 0; sum = 0; }

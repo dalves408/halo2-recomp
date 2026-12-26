@@ -442,8 +442,14 @@ static void blend_object(uint32_t index, uint32_t handle, uint32_t data, double 
     uint32_t block = MEM32(data + OBJECT_NODE_BLOCK), size = block & 0xFFFFu, off = block >> 16;
     uint32_t nodes = size / NODE_BYTES, n = 3 + nodes * NODE_FLOATS, k, j;
     float alpha;
+    int same = 0;                       /* the very bytes checked before: most objects, most frames */
+    if (!(size % NODE_BYTES || nodes > MAX_NODES || off < 0x100u || off > 0x4000u || data + off + size > GUEST_HIGH_END) &&
+        o->handle == handle && o->data == data && o->nodes_off == off && o->n == n) {
+        obj_read(o, s_raw);
+        same = !memcmp(s_raw, o->cur, n * 4u);
+    }
     if (size % NODE_BYTES || nodes > MAX_NODES || off < 0x100u || off > 0x4000u ||
-        data + off + size > GUEST_HIGH_END || !looks_like_object(data, off, nodes)) {
+        data + off + size > GUEST_HIGH_END || (!same && !looks_like_object(data, off, nodes))) {
         if (o->handle) obj_forget(o);
         return;
     }
@@ -477,8 +483,7 @@ static void blend_object(uint32_t index, uint32_t handle, uint32_t data, double 
         return;
     }
     s_dbg_objects++;
-    obj_read(o, s_raw);
-    for (k = 0; k < n; k++)
+    for (k = 0; k < n && !same; k++)
         if (!isfinite(s_raw[k]))
             return;
     if (s_trackonly) {   /* test: watch only -- which skeletal objects change on frames with no new tick */
@@ -501,7 +506,7 @@ static void blend_object(uint32_t index, uint32_t handle, uint32_t data, double 
     /* A change is a new update. The tick counter is no help: it changes a
      * frame before the bodies move (measured 2026-11-23). Changes only in nodes
      * the game moves every frame are not. */
-    if (memcmp(s_raw, o->cur, n * 4u)) {
+    if (!same) {
         int update = memcmp(s_raw, o->cur, 12) != 0;
         for (j = 0; j < nodes; j++) {
             const float *a = s_raw + 3 + j * NODE_FLOATS, *b = o->cur + 3 + j * NODE_FLOATS;
@@ -857,14 +862,14 @@ static void restore_objects(void)
              * values, mark nothing. RECOMP_HALO2_INTERP_MIDFRAME=0 marks them (test). */
             uint32_t nn = (o->n - 3) / NODE_FLOATS, diff = 0;
             int midframe;
+            static uint8_t other[MAX_NODES + 1];
             for (j = 0; j < nn; j++)
-                diff += memcmp(g + j * NODE_FLOATS, o->shown + 3 + j * NODE_FLOATS, NODE_BYTES) != 0;
+                diff += other[j] = memcmp(g + j * NODE_FLOATS, o->shown + 3 + j * NODE_FLOATS, NODE_BYTES) != 0;
             midframe = s_midframe_rule && nn >= 4 && diff * 2 > nn;
             if (midframe)
                 s_dbg_midframe++;
             for (j = 0; j < nn; j++) {
-                const float *sh = o->shown + 3 + j * NODE_FLOATS;
-                if (!memcmp(g + j * NODE_FLOATS, sh, NODE_BYTES))
+                if (!other[j])
                     memcpy(g + j * NODE_FLOATS, o->cur + 3 + j * NODE_FLOATS, NODE_BYTES);
                 else {
                     s_dbg_kept++;                   /* rebuilt by the game during the frame (a turret aimed) */
@@ -2967,6 +2972,14 @@ void h2_interp_render_begin(void)
 static unsigned s_note_obj, s_note_pts, s_note_cam, s_note_chg, s_note_late, s_note_cut, s_note_snap, s_note_fpcut;
 static void clip_note_reset(void) { s_note_obj = s_note_pts = s_note_cam = s_note_chg = s_note_late = s_note_cut = s_note_snap = s_note_fpcut = 0; }
 
+/* The note is only read by test clips (recomp_clip.c). */
+static int clip_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("RECOMP_CLIP"); on = e && e[0] == '1'; }
+    return on;
+}
+
 static void clip_note(void)
 {
     uint32_t hdr = MEM32(PLAYERS_ARRAY_PTR), objs = MEM32(OBJECT_ARRAY_PTR);
@@ -3028,7 +3041,8 @@ void h2_interp_render_end(void)
             snprintf(g_rclip_note, sizeof g_rclip_note, "smoothing off (RECOMP_HALO2_INTERP not set)");
         return;
     }
-    {   /* objects the blend left alone that the game changed after the update hook */
+    if (clip_on()) {   /* test clips' note: objects the blend left alone that the game changed after the update hook.
+                        * Every object copied and compared each frame: 5% of the game's thread on a tablet (2026-12-25) */
         uint32_t i;
         for (i = 0; i < MAX_OBJECTS; i++) {
             const Obj *o = &s_obj[i];
@@ -3039,7 +3053,7 @@ void h2_interp_render_end(void)
             }
         }
     }
-    clip_note();
+    if (clip_on()) clip_note();
     {
         double t0 = now_seconds();
         restore_objects();

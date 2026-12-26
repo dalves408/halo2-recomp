@@ -4922,6 +4922,20 @@ static int sync_guest_surface(Surf *s, int force)
     return 1;
 }
 
+/* A surface the GPU drew keeps the GPU's picture whatever guest memory says, so where the caller only asks "may I use
+ * it" (a target about to be drawn to, a texture that is this very surface) the compare of its bytes has no say: it was
+ * 7% of the GPU-command thread on a Unisoc T7280 (The Cairo Station). Only its identity is checked.
+ * test: RECOMP_GPU_SYNC_FULL=1, as before 2026-12-25. */
+static int sync_drawn_surface(Surf *s)
+{
+    static int full = -1;
+    if (full < 0) full = getenv("RECOMP_GPU_SYNC_FULL") != NULL;
+    if (full || !s->gpu_dirty || s->guest_check_gen == s_gen || !surf_identity_current(s))
+        return sync_guest_surface(s, 0);
+    s->guest_check_gen = s_gen;
+    return 1;
+}
+
 static uint32_t guest_clear_value(const Surf *s, uint32_t argb)
 {
     if (s->bpp == 2)
@@ -6314,6 +6328,26 @@ static int pull_small_overlap(Surf *s, uint64_t start, uint64_t end)
     }
 }
 
+/* The texture is another surface's exact twin, drawn after s: that one owns every texel, and s is an older record
+ * over reused memory. Halo 2's 320x240 glow step lies inside a 512x512 target drawn before it; pulling that one back
+ * cost 50 ms of waiting for the GPU per draw on a Mali-G57 (The Heretic's opening), for pixels nobody read.
+ * test: RECOMP_GPU_PULL_OLDER=1, as before 2026-12-25. */
+static int newer_exact_alias(const Surf *s, const Nv2aTexture *t, int cube)
+{
+    static int off = -1;
+    int i;
+    if (off < 0) off = getenv("RECOMP_GPU_PULL_OLDER") != NULL;
+    if (off || cube || !s->wserial || t->color == 0x2E || !surf_order_enabled())
+        return 0;
+    for (i = 0; i < s_nsurf; ++i) {
+        const Surf *e = &s_surf[i];
+        if (e != s && e->tex && e->gpu_dirty && !e->alias_uncertain && e->wserial > s->wserial &&
+            surface_exact_color_alias(e, t, cube) && surf_identity_current(e))
+            return 1;
+    }
+    return 0;
+}
+
 static int color_texture_alias(const Nv2aTexture *t, int cube,
                                const GpuTextureLayout *layout,
                                ID3D11ShaderResourceView **view)
@@ -6360,7 +6394,7 @@ static int color_texture_alias(const Nv2aTexture *t, int cube,
             exact = s;
         else
             s_st.overlap_rtt++;
-        sync = sync_guest_surface(s, !surf_fast_enabled());
+        sync = exact == s && surf_fast_enabled() ? sync_drawn_surface(s) : sync_guest_surface(s, !surf_fast_enabled());
         if (sync != 1) {
             /* Exact color-buffer alias: sync 2 keeps the GPU frame after a
              * guest race; sync 0 cannot read guest. Sample the GPU view
@@ -6384,6 +6418,9 @@ static int color_texture_alias(const Nv2aTexture *t, int cube,
                  * frame (alias:sync_failed, stage read as 0). */
                 if (s->wserial > newest_sync) { newest_sync = s->wserial; sync_bad = i; }
                 continue;
+            } else if (exact != s && s->gpu_dirty && newer_exact_alias(s, t, cube)) {
+                if (s->wserial > newest_other) { newest_other = s->wserial; other_bad = i; }
+                continue;
             } else if (exact != s && pull_small_overlap(s, start, end)) {
                 continue;
             } else {
@@ -6394,6 +6431,10 @@ static int color_texture_alias(const Nv2aTexture *t, int cube,
          * memory is stale texture-cache reuse, not a live color target. */
         if (exact != s && s->gpu_dirty && texture_is_non_rt_format(t->color)) {
             retire_stale_non_rt_overlap(s);
+            continue;
+        }
+        if (exact != s && s->gpu_dirty && newer_exact_alias(s, t, cube)) {
+            if (s->wserial > newest_other) { newest_other = s->wserial; other_bad = i; }
             continue;
         }
         if (exact != s && s->gpu_dirty && pull_small_overlap(s, start, end))
@@ -8487,7 +8528,7 @@ static void d3d_draw_impl(const Nv2aSurface *s, const Nv2aBatch *b)
     unsigned mip_levels = 1;
 
     if (!b || !b->count || !b->state || !begin(s, b->state, 0) ||
-        !sync_guest_surface(s_cur, 0) || !set_window_clip(s))
+        !sync_drawn_surface(s_cur) || !set_window_clip(s))
         return;
     rs = b->state;
     if (b->texture) {
@@ -8804,7 +8845,7 @@ static int xdraw_prepare_impl(const Nv2aSurface *s, const Nv2aXBatch *b)
         return 0;
     }
     RPZ_BEGIN(rpz_u1);
-    int synced = sync_guest_surface(s_cur, 0) && set_window_clip(s);
+    int synced = sync_drawn_surface(s_cur) && set_window_clip(s);
     RPZ_END(RPZ_USER1, rpz_u1);
     if (!synced) {
         s_xrej[2]++;

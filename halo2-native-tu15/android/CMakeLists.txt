@@ -76,6 +76,26 @@ endif()
 string(APPEND CMAKE_SHARED_LINKER_FLAGS " -Wl,-Bsymbolic-functions")
 # phones with 16 KB memory pages (Android 15 on); Android 17 warns at the start of an app without it
 string(APPEND CMAKE_SHARED_LINKER_FLAGS " -Wl,-z,max-page-size=16384")
+# H2_PGO: profile-guided optimization. "use" (default) compiles with android/pgo.profdata: which code runs most, recorded
+# while the game was played (Unisoc T7280, 2026-12-25: +7% fps in play). "record" builds the app that records
+# (android/pgo_record.c: data/pgo-*.profraw every 20 s; merge them with the NDK's llvm-profdata merge). "off": neither.
+# A function changed since the recording is compiled as without one; record again before a release if much has changed.
+set(H2_PGO "use" CACHE STRING "profile-guided optimization: use, record or off")
+set(H2_PGO_FILE ${CMAKE_CURRENT_SOURCE_DIR}/pgo.profdata)
+if(H2_PGO STREQUAL "record")
+    set(_pgo "-fprofile-generate")
+    string(APPEND CMAKE_SHARED_LINKER_FLAGS " -fprofile-generate")
+    string(APPEND CMAKE_EXE_LINKER_FLAGS " -fprofile-generate")
+elseif(H2_PGO STREQUAL "use" AND EXISTS ${H2_PGO_FILE})
+    set(_pgo "-fprofile-use=${H2_PGO_FILE} -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled -Wno-backend-plugin")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${H2_PGO_FILE})
+endif()
+if(_pgo)
+    # static functions are recorded under file name + name, not the full path of the folder the recording was built in
+    set(_pgo "${_pgo} -mllvm -static-func-full-module-prefix=false")
+    string(APPEND CMAKE_C_FLAGS " ${_pgo}")
+    string(APPEND CMAKE_CXX_FLAGS " ${_pgo}")
+endif()
 add_subdirectory(${XBOXRECOMP_DIR} ${CMAKE_BINARY_DIR}/xboxrecomp)
 
 file(GLOB H2_GEN_SOURCES CONFIGURE_DEPENDS "${H2_RECOMP_DIR}/gen/*.c")
@@ -235,6 +255,9 @@ static const unsigned long long TP_BYTES[TP_PARTS] = { ${_tp_bytes}};
     target_compile_options(h2setup PRIVATE -Wall -Wno-unused-function -Wno-deprecated-declarations)
     target_link_libraries(h2setup PRIVATE OpenSSL::Crypto log)
     target_link_options(h2setup PRIVATE -Wl,--no-undefined)
+    if(H2_PGO STREQUAL "record")
+        target_sources(main PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/pgo_record.c)
+    endif()
     # H2_CALLPROF (test, off): count getenv/memcmp/memcpy calls by caller (callprof.c), printed every 10 s
     option(H2_CALLPROF "test: count getenv/memcmp/memcpy calls by caller" OFF)
     if(H2_CALLPROF)

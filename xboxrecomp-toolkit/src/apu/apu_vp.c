@@ -1448,7 +1448,9 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
     block_size *= samples_per_block;
 
     int sample_count = 0;
-    hwaddr stat_addr = 0;
+    hwaddr stat_addr = 0, at;
+    const uint8_t *page_ptr = NULL;
+    uint32_t page_lin = 0;
     if (vp_silent()) {             /* step the position only: the samples would go nowhere */
         if (cbo <= ebo && num_samples_requested > 0) {
             uint32_t left = ebo - cbo + 1;
@@ -1474,6 +1476,11 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                     hwaddr addr = segment_offset + linear_addr;
                     memcpy(adpcm_block, mcpx_apu_phys(addr),
                            block_size);
+                } else if (((ba + linear_addr) & 0xFFFu) + block_size <= 0x1000u &&
+                           !((at = get_data_ptr(d->regs[NV_PAPU_VPSGEADDR], 0xFFFFFFFF, ba + linear_addr)) & 3u) &&
+                           (at & 0xFFFu) == ((ba + linear_addr) & 0xFFFu)) {
+                    /* the whole block in one page: one look-up */
+                    memcpy(adpcm_block, mcpx_apu_phys_fast(at), block_size);
                 } else {
                     linear_addr += ba;
                     for (unsigned int word_index = 0;
@@ -1498,6 +1505,23 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
             }
         } else {
             hwaddr addr;
+            uint32_t lin = (stream ? (uint32_t)segment_offset : ba) + cbo * (uint32_t)block_size;
+            if (sample_size == NV_PAVS_VOICE_CFG_FMT_SAMPLE_SIZE_S16 && container_size == 2 &&
+                (lin & 0xFFFu) + 2u * channels <= 0x1000u) {
+                /* 16-bit samples: the page is looked up once, not each sample */
+                if (!page_ptr || lin >> 12 != page_lin) {
+                    at = stream ? segment_offset + cbo * block_size
+                                : get_data_ptr(d->regs[NV_PAPU_VPSGEADDR], 0xFFFFFFFF, lin);
+                    page_ptr = (at & 0xFFFu) == (lin & 0xFFFu) ? mcpx_apu_phys_fast(at) - (lin & 0xFFFu) : NULL;
+                    page_lin = lin >> 12;
+                }
+                if (page_ptr) {
+                    const uint16_t *s = (const uint16_t *)(page_ptr + (lin & 0xFFFu));
+                    samples[sample_count][0] = int16_to_float((int16_t)s[0]);
+                    samples[sample_count][1] = stereo ? int16_to_float((int16_t)s[1]) : samples[sample_count][0];
+                    continue;
+                }
+            }
             if (stream) {
                 addr = segment_offset + cbo * block_size;
             } else {
@@ -1636,13 +1660,6 @@ static void rs_kernel_init(void)
     s_rs_kernel_ready = 1;
 }
 
-static void rs_push(MCPXAPUVoiceFilter *f, const float s[2])
-{
-    memmove(&f->rs_hist[0], &f->rs_hist[1], sizeof(f->rs_hist) - sizeof(f->rs_hist[0]));
-    f->rs_hist[RS_TAPS - 1][0] = s[0];
-    f->rs_hist[RS_TAPS - 1][1] = s[1];
-}
-
 static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
                           int requested_num, float rate)
 {
@@ -1663,8 +1680,10 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
      * the outputs that could be made, and a fetch failure with nothing made
      * is passed through as it was. */
     MCPXAPUVoiceFilter *f = &d->vp.filters[v];
-    float src[NUM_SAMPLES_PER_FRAME * 4 + 4][2];
-    const int max_src = (int)(sizeof(src) / sizeof(src[0]));
+    /* the history in front of the new samples: an output reads its eight straight from there */
+    float line[RS_TAPS + NUM_SAMPLES_PER_FRAME * 4 + 4][2];
+    float (*src)[2] = line + RS_TAPS;
+    const int max_src = NUM_SAMPLES_PER_FRAME * 4 + 4;
     float step;
     int need, got, in, out;
 
@@ -1732,33 +1751,36 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
         goto done;
     }
 
+    memcpy(line, f->rs_hist, sizeof(f->rs_hist));
     for (in = 0, out = 0; out < requested_num; out++) {
-        const float *w;
-        float l = 0.0f, r = 0.0f;
-        int k;
+        const float *w, *h;
+        ApuV4 w0, w1, a;
+        float t[4];
         while (f->rs_pos >= 1.0f) {
-            if (in >= got) goto done;
-            rs_push(f, src[in]);
+            if (in >= got) goto played;
             in++;
             f->rs_pos -= 1.0f;
         }
         if (f->rs_pos == 0.0f) {
             /* on a source sample (every output of a 48 kHz voice, whose
              * step is 1): the kernel is 1 there and 0 on the others */
-            samples[out][0] = f->rs_hist[3][0];
-            samples[out][1] = f->rs_hist[3][1];
+            samples[out][0] = line[in + 3][0];
+            samples[out][1] = line[in + 3][1];
             f->rs_pos += step;
             continue;
         }
         w = s_rs_kernel[(int)(f->rs_pos * RS_PHASES + 0.5f)];
-        for (k = 0; k < RS_TAPS; k++) {
-            l += w[k] * f->rs_hist[k][0];
-            r += w[k] * f->rs_hist[k][1];
-        }
-        samples[out][0] = l;
-        samples[out][1] = r;
+        h = line[in];
+        w0 = v4_load(w); w1 = v4_load(w + 4);
+        a = v4_add(v4_add(v4_mul(v4_lo2(w0), v4_load(h)), v4_mul(v4_hi2(w0), v4_load(h + 4))),
+                   v4_add(v4_mul(v4_lo2(w1), v4_load(h + 8)), v4_mul(v4_hi2(w1), v4_load(h + 12))));
+        v4_store(t, a);
+        samples[out][0] = t[0] + t[2];
+        samples[out][1] = t[1] + t[3];
         f->rs_pos += step;
     }
+played:
+    memcpy(f->rs_hist, line[in], sizeof(f->rs_hist));
 done:
     if (out == 0 && got == 0) {
         /* Nothing new and nothing left to interpolate: the voice has stopped
@@ -2005,6 +2027,7 @@ static void voice_process(MCPXAPUState *d,
         float g0 = f->gain_valid ? f->gain_prev[b] : g;
         float step = (g - g0) / NUM_SAMPLES_PER_FRAME;
         f->gain_prev[b] = g;
+        if (g == 0.0f && g0 == 0.0f) continue;      /* most voices use two or three of the eight */
         for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
             mixbins[bin[b]][i] +=
                 (g0 + step * (i + 1)) * samples[i][b % output_channels];

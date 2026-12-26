@@ -157,6 +157,7 @@ enum { VKR_T_PIPE_SYNC, VKR_T_PIPE_WAIT, VKR_T_MODULE, VKR_T_CACHE, VKR_T_COMPIL
        VKR_T_GPUWAIT, VKR_T_SUBMIT, VKR_T_PRESENT, VKR_T_COUNT };
 double vkr_t0(void);
 int vkr_has_ext(const char *name);          /* a device extension the driver offers */
+unsigned vkr_pipes_behind(void);            /* draws left out for a pipeline not built yet, since the start */
 double vkr_gpu_ms(void);                    /* the GPU time of a recent frame, ms (0: not measured) */
 void vkr_t1(int what, double t0);
 

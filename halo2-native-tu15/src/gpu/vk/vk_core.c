@@ -2222,6 +2222,7 @@ static Recipe *s_rcp;
 static uint32_t s_rcp_n, s_rcp_cap, s_rcp_saved;
 static uint32_t *s_rcp_ix, s_rcp_ixn;   /* hash index: entry + 1 */
 static uint32_t s_warm_next, s_warm_n, s_warm_done, s_warm_made; /* under s_pj_lock */
+static unsigned s_skipped_life;         /* vkr_pipes_behind */
 static double s_warm_t0;
 static int s_warm_ready;
 static char s_warm_list[1024];
@@ -2508,6 +2509,14 @@ int vkr_has_ext(const char *name)
     return 0;
 }
 double vkr_gpu_ms(void) { return s_gpu_recent; }
+/* draws left out so far because their pipeline was still being built; with the known ones being built ahead it goes up
+ * on every call. A frame rate measured while it rises says nothing about the device (android/app_menu.c auto_rate). */
+unsigned vkr_pipes_behind(void)
+{
+    static unsigned busy;
+    if (s_warm_n && s_warm_done < s_warm_n) busy += 100;
+    return s_skipped_life + busy;
+}
 static double s_t_ms[VKR_T_COUNT];
 static unsigned s_t_n[VKR_T_COUNT];
 static pthread_t s_t_thread;
@@ -2690,7 +2699,7 @@ pending:
         int done = pipe_wait(p->job, left);
         s_pj_left -= now_ms() - t0;
         vkr_t1(VKR_T_PIPE_WAIT, t0);
-        if (!done) { st.skipped++; return VK_NULL_HANDLE; }
+        if (!done) { st.skipped++; s_skipped_life++; return VK_NULL_HANDLE; }
     }
     pipe_finish(p);
     return p->pipe;

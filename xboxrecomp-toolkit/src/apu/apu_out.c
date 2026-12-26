@@ -27,6 +27,7 @@
  * placed around the head with a spherical-head model), or as six channels.
  */
 #include "apu_out.h"
+#include "apu_simd.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -86,7 +87,7 @@ typedef struct {
     float buf[RV_LINES][RV_MAXLEN];
     int   pos[RV_LINES];
     float g[RV_LINES];
-    RvLp  lp[RV_LINES];
+    float lc[3][RV_LINES], lx[RV_LINES], ly[RV_LINES];      /* the lines' low-passes: y = c0 x + c1 x1 + c2 y1 */
 } RvRoom;
 static RvRoom rv_room[2];
 static int rv_map[2] = { 0, 1 };    /* the title's environment -> the room that plays it */
@@ -143,7 +144,10 @@ static void rv_set(RvRoom *r, const ApuOutRoom *in)
     for (i = 0; i < RV_LINES; i++) {
         float hr = rv_clamp(p.hf_ratio, 0.05f, 1.0f);
         r->g[i] = powf(10.0f, -3.0f * rv_len[i] / (t60 * FS));
-        r->lp[i].k = rv_lpk(powf(10.0f, -3.0f * rv_len[i] / (t60 * FS) * (1.0f / hr - 1.0f)), hz);
+        float k = rv_lpk(powf(10.0f, -3.0f * rv_len[i] / (t60 * FS) * (1.0f / hr - 1.0f)), hz);
+        r->lc[0][i] = k < 0.0f ? 1.0f : k / (1.0f + k);     /* as rv_lp; k < 0: open */
+        r->lc[1][i] = k < 0.0f ? 0.0f : k / (1.0f + k);
+        r->lc[2][i] = k < 0.0f ? 0.0f : (1.0f - k) / (1.0f + k);
         sum += r->g[i] * r->g[i] / RV_LINES;
     }
     r->tearly = room * rv_db(rv_clamp(p.early_db, -100.0f, 10.0f));
@@ -210,20 +214,26 @@ static void rv_sample(RvRoom *r, float in, float out[4])
     r->pre[r->prepos] = x;
     late = r->pre[(r->prepos - r->late) & (RV_PRE - 1)] * r->fade;
 
-    for (i = 0; i < RV_LINES; i++) {
-        o[i] = r->buf[i][r->pos[i]];
-        v[i] = r->g[i] * rv_lp(&r->lp[i], o[i]);
+    for (i = 0; i < RV_LINES; i++) o[i] = r->buf[i][r->pos[i]];
+    for (i = 0; i < RV_LINES; i += 4) {
+        ApuV4 x4 = v4_load(o + i), y4;
+        y4 = v4_add(v4_add(v4_mul(v4_load(r->lc[0] + i), x4), v4_mul(v4_load(r->lc[1] + i), v4_load(r->lx + i))),
+                    v4_mul(v4_load(r->lc[2] + i), v4_load(r->ly + i)));
+        y4 = v4_flush(y4, 1e-15f);
+        v4_store(r->lx + i, x4); v4_store(r->ly + i, y4);
+        v4_store(v + i, v4_mul(v4_load(r->g + i), y4));
     }
     for (i = 0; i < 4; i++) {
         float e = 0.0f, t = 0.0f;
         r->out[i] += glide * (r->tout[i] - r->out[i]);
         for (k = 0; k < RV_EARLY; k++)
             e += rv_es[k] * r->pre[(r->prepos - r->tap[i][k]) & (RV_PRE - 1)];
-        for (k = 0; k < RV_LINES; k++) t += rv_row[i][k] * o[k];
+        t = v4_sum(v4_add(v4_mul(v4_load(rv_row[i]), v4_load(o)), v4_mul(v4_load(rv_row[i] + 4), v4_load(o + 4))));
         out[i] += r->out[i] * (r->early * r->fade * e + r->tail * t);
     }
-    /* Hadamard mix, in place (butterflies), then 1/sqrt(8) */
-    for (h = 1; h < RV_LINES; h <<= 1)
+    /* Hadamard mix, in place (butterflies: the fours first), then 1/sqrt(8) */
+    { ApuV4 p = v4_load(v), q = v4_load(v + 4); v4_store(v, v4_add(p, q)); v4_store(v + 4, v4_sub(p, q)); }
+    for (h = 1; h < 4; h <<= 1)
         for (i = 0; i < RV_LINES; i += h << 1)
             for (k = i; k < i + h; k++) {
                 a = v[k]; b = v[k + h];

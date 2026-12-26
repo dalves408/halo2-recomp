@@ -195,6 +195,8 @@ static inline float run_svf(sv_filter *sv, float in) {
  * HRTF Filter - from vp/hrtf.h
  * ============================================================ */
 
+#include "apu_simd.h"
+
 #define HRTF_SAMPLES_PER_FRAME  NUM_SAMPLES_PER_FRAME
 #define HRTF_NUM_TAPS           31
 #define HRTF_MAX_DELAY_SAMPLES  42
@@ -259,7 +261,14 @@ static inline void hrtf_filter_step_parameters(HrtfFilter *f) {
     for (int ch = 0; ch < 2; ch++) {
         float *cc = f->ch[ch].hrir_coeff_cur;
         float *ct = f->ch[ch].hrir_coeff_tar;
-        for (int k = 0; k < HRTF_NUM_TAPS; k++) {
+        const ApuV4 al = v4_set(HRTF_PARAM_SMOOTH_ALPHA);
+        int k = 0;
+        for (; k + 4 <= HRTF_NUM_TAPS; k += 4) {
+            ApuV4 c = v4_load(cc + k), nv = v4_add(c, v4_mul(al, v4_sub(v4_load(ct + k), c)));
+            moved |= v4_differ(nv, c);
+            v4_store(cc + k, nv);
+        }
+        for (; k < HRTF_NUM_TAPS; k++) {
             float nv = hrtf_filter_smooth_param(cc[k], ct[k]);
             moved |= nv != cc[k];
             cc[k] = nv;
@@ -295,16 +304,29 @@ static inline void hrtf_filter_process(HrtfFilter *f,
             int idx1 = f->buf_pos - di;
             if (idx1 < 0) idx1 += HRTF_BUFLEN;
             const float *h = buf + idx1 + HRTF_BUFLEN;
+            /* four taps at a time (2026-12-25): this and the smoothing were a
+             * fifth of the APU thread on a phone's cores */
+            ApuV4 va = v4_set(0.0f);
+            int k = 0;
             if (dfrac > 0.0f) {
                 float w0 = 1 - dfrac;
-                for (int k = 0; k < HRTF_NUM_TAPS; k++) {
+                const ApuV4 v0 = v4_set(w0), v1 = v4_set(dfrac);
+                for (; k + 4 <= HRTF_NUM_TAPS; k += 4) {
+                    ApuV4 s = v4_add(v4_mul(v4_rev(v4_load(h - k - 3)), v0),
+                                     v4_mul(v4_rev(v4_load(h - k - 4)), v1));
+                    va = v4_add(va, v4_mul(v4_load(coeff + k), s));
+                }
+                for (; k < HRTF_NUM_TAPS; k++) {
                     float s = h[-k] * w0 + h[-k - 1] * dfrac;
                     acc += coeff[k] * s;
                 }
             } else {
-                for (int k = 0; k < HRTF_NUM_TAPS; k++)
+                for (; k + 4 <= HRTF_NUM_TAPS; k += 4)
+                    va = v4_add(va, v4_mul(v4_load(coeff + k), v4_rev(v4_load(h - k - 3))));
+                for (; k < HRTF_NUM_TAPS; k++)
                     acc += coeff[k] * h[-k];
             }
+            acc += v4_sum(va);
             out[n][ch] = acc;
         }
         f->buf_pos = (f->buf_pos + 1) % HRTF_BUFLEN;

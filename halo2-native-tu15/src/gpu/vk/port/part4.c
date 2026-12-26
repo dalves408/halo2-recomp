@@ -1606,7 +1606,7 @@ static void d3d_draw_impl(const Nv2aSurface *s, const Nv2aBatch *b)
     unsigned mip_levels = 1;
 
     if (!b || !b->count || !b->state || !begin(s, b->state, 0) ||
-        !sync_guest_surface(s_cur, 0) || !set_window_clip(s))
+        !sync_drawn_surface(s_cur) || !set_window_clip(s))
         return;
     rs = b->state;
     if (b->texture) {
@@ -1907,7 +1907,7 @@ static int xdraw_prepare_impl(const Nv2aSurface *s, const Nv2aXBatch *b)
         return 0;
     }
     RPZ_BEGIN(rpz_u1);
-    int synced = sync_guest_surface(s_cur, 0) && set_window_clip(s);
+    int synced = sync_drawn_surface(s_cur) && set_window_clip(s);
     RPZ_END(RPZ_USER1, rpz_u1);
     if (!synced) {
         s_xrej[2]++;
