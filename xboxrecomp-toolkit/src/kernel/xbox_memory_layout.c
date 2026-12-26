@@ -38,6 +38,9 @@ __attribute__((weak)) void xbox_render_idle_tick(void) {}
 #endif
 #if !defined(_WIN32)
 #include <unistd.h>   /* _exit */
+#if defined(__linux__)
+#include <sys/syscall.h>   /* memfd_create */
+#endif
 #endif
 
 extern int nv2a_pb_staged_walk(void);
@@ -90,7 +93,12 @@ static uint64_t next_memory_identity(void)
 
 uint64_t xbox_MemoryLayoutGeneration(void)
 {
+    /* several times a draw: a plain load where one is whole and ordered, not a compare and exchange */
+#if defined(__GNUC__) || defined(__clang__)
+    return (uint64_t)__atomic_load_n(&g_layout_generation, __ATOMIC_SEQ_CST);
+#else
     return (uint64_t)InterlockedCompareExchange64(&g_layout_generation, 0, 0);
+#endif
 }
 
 static void advance_layout_generation(void)
@@ -694,6 +702,12 @@ static void *g_ac97_page = NULL;      /* host address of the trapped page */
 static void *g_ac97_veh  = NULL;
 static RECOMP_TLS int s_ac97_stepping = 0;
 
+/* POSIX: the same page mapped a second time, writable, so that a serviced
+ * write does not have to open the guest's view and close it again: two
+ * mprotect calls, 2,000 times a second in play, each holding up every thread
+ * of the process. NULL when the host would not give one. */
+static void *g_ac97_alias = NULL;
+
 static void ac97_clear_reset_bits(void)
 {
     /* Every bus-master channel, not the three a PC AC'97 has.
@@ -708,7 +722,7 @@ static void ac97_clear_reset_bits(void)
     uint32_t off;
 
     for (off = 0x10B; off < 0x180; off += 0x10) {
-        volatile uint8_t *r = (volatile uint8_t *)((char *)g_ac97_page + off);
+        volatile uint8_t *r = (volatile uint8_t *)((char *)(g_ac97_alias ? g_ac97_alias : g_ac97_page) + off);
         if (*r & AC97_RR)
             *r = (uint8_t)(*r & ~AC97_RR);
     }
@@ -790,6 +804,44 @@ static void ac97_posix_wr(void *dev, uint32_t off, uint64_t v, int size)
  * was serviced. */
 static volatile int g_ac97_posix_lock;
 
+/* A write by a plain call (xbox_MmioWrite): the store, then the controller's
+ * reaction, on the writable view. 0 without one: the caller's own store then
+ * faults and is serviced below. */
+static int ac97_write_direct(uint32_t off, uint32_t v, int size)
+{
+    if (!g_ac97_alias || (size_t)off + (size_t)size > g_ac97_hsize)
+        return 0;
+    while (__atomic_exchange_n(&g_ac97_posix_lock, 1, __ATOMIC_ACQUIRE))
+        ;
+    ac97_posix_wr(g_ac97_alias, off, v, size);
+    ac97_clear_reset_bits();
+    __atomic_store_n(&g_ac97_posix_lock, 0, __ATOMIC_RELEASE);
+    return 1;
+}
+
+/* The second view: the page's bytes move to a shared memory file, mapped over
+ * the guest's page read-only and once more, writable, wherever it fits. */
+static void ac97_map_alias(void)
+{
+#if defined(__linux__) && defined(SYS_memfd_create)
+    int fd = (int)syscall(SYS_memfd_create, "ac97", 0u);
+    void *a;
+
+    if (fd < 0)
+        return;
+    a = ftruncate(fd, (off_t)g_ac97_hsize) == 0
+        ? mmap(NULL, g_ac97_hsize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+    if (a != MAP_FAILED) {
+        memcpy(a, g_ac97_page, g_ac97_hsize);
+        if (mmap(g_ac97_page, g_ac97_hsize, PROT_READ, MAP_SHARED | MAP_FIXED, fd, 0) == g_ac97_page)
+            g_ac97_alias = a;
+        else
+            munmap(a, g_ac97_hsize);
+    }
+    close(fd);
+#endif
+}
+
 int xbox_Ac97PosixFault(void *ucv, uintptr_t fault)
 {
     int ok;
@@ -810,22 +862,23 @@ int xbox_Ac97PosixFault(void *ucv, uintptr_t fault)
         ;
     /* Not opened: the emulated store would fault again on this thread,
      * which holds the lock it would then spin on. Let it be reported. */
-    if (mprotect(g_ac97_page, g_ac97_hsize, PROT_READ | PROT_WRITE) != 0) {
+    if (!g_ac97_alias && mprotect(g_ac97_page, g_ac97_hsize, PROT_READ | PROT_WRITE) != 0) {
         __atomic_store_n(&g_ac97_posix_lock, 0, __ATOMIC_RELEASE);
         return 0;
     }
 #if defined(__aarch64__)
     ok = mmio_emulate_a64((ucontext_t *)ucv,
                           (uint32_t)(fault - (uintptr_t)g_ac97_page),
-                          g_ac97_page, ac97_posix_rd, ac97_posix_wr);
+                          g_ac97_alias ? g_ac97_alias : g_ac97_page, ac97_posix_rd, ac97_posix_wr);
 #else
     ok = mmio_emulate_x86_64((ucontext_t *)ucv,
                              (uint32_t)(fault - (uintptr_t)g_ac97_page),
-                             g_ac97_page, ac97_posix_rd, ac97_posix_wr);
+                             g_ac97_alias ? g_ac97_alias : g_ac97_page, ac97_posix_rd, ac97_posix_wr);
 #endif
     if (ok)
         ac97_clear_reset_bits();
-    mprotect(g_ac97_page, g_ac97_hsize, PROT_READ);
+    if (!g_ac97_alias)
+        mprotect(g_ac97_page, g_ac97_hsize, PROT_READ);
     __atomic_store_n(&g_ac97_posix_lock, 0, __ATOMIC_RELEASE);
     return ok;
 }
@@ -866,9 +919,10 @@ static void ac97_arm_write_trap(void)
                         " a channel reset will spin\n");
         return;
     }
+    ac97_map_alias();
     fprintf(stderr, "  AC97: bus-master writes trapped at 0x%08X"
-                    " (POSIX; channel reset completes on write)\n",
-            XBOX_MCPX_BASE + AC97_NABM_OFFSET);
+                    " (POSIX; channel reset completes on write%s)\n",
+            XBOX_MCPX_BASE + AC97_NABM_OFFSET, g_ac97_alias ? "; two views" : "");
     return;
 #endif
     /* First, so it runs before the game target's own crash reporter, which
@@ -924,6 +978,37 @@ static int mmio_fault_va(uintptr_t fault, uint32_t *va)
         return 0;
     *va = (uint32_t)rel;
     return 1;
+}
+
+/* The same models without the fault, for lifted code that is known to touch
+ * device registers (halo2-native-tu15/analysis/apply-gen-patches.py, patch
+ * 62): 1 when the address is a device's and the access is done, 0 when the
+ * caller is to make it itself, on memory or into the trap as before. */
+int xbox_MmioRead(uint32_t va, int size, uint32_t *value)
+{
+    if (va >= MMIO_APU_BASE && va < MMIO_APU_END) {
+        if (!g_apu_state)
+            return 0;
+        *value = (uint32_t)mcpx_apu_mmio_read(g_apu_state, va - MMIO_APU_BASE, (unsigned)size);
+        return 1;
+    }
+    return xbox_OhciRead(va, size, value);      /* (the codec's page reads as memory) */
+}
+
+int xbox_MmioWrite(uint32_t va, uint32_t value, int size)
+{
+    if (va >= MMIO_APU_BASE && va < MMIO_APU_END) {
+        if (!g_apu_state)
+            return 0;
+        mcpx_apu_mmio_write(g_apu_state, va - MMIO_APU_BASE, value, (unsigned)size);
+        return 1;
+    }
+#if !defined(_WIN32) && (defined(__aarch64__) \
+        || (defined(__x86_64__) && defined(__linux__)))
+    if (va >= XBOX_MCPX_BASE + AC97_NABM_OFFSET && va < XBOX_MCPX_BASE + AC97_NABM_OFFSET + AC97_TRAP_BYTES)
+        return g_ac97_page ? ac97_write_direct(va - (XBOX_MCPX_BASE + AC97_NABM_OFFSET), value, size) : 0;
+#endif
+    return xbox_OhciWrite(va, value, size);
 }
 
 #if defined(_WIN32)
@@ -1615,6 +1700,13 @@ int xbox_Nv2aPfbFlushWait(void)
     }
     nv2a_pfb_flush_wait(reg, xbox_IrqSafePoint);
     return 1;
+}
+
+/* D3D's wait for the fence word at word_va (apply-gen-patches.py, patch 63). */
+void xbox_Nv2aFenceWait(uint32_t word_va, uint32_t newest, uint32_t behind)
+{
+    if (word_va && nv2a_pfb_flush_wait_enabled())
+        nv2a_fence_wait((volatile uint32_t *)((uint8_t *)xbox_GetMemoryOffset() + word_va), newest, behind);
 }
 
 int xbox_Nv2aPfbFlushWaitEnabled(void)
@@ -4824,6 +4916,15 @@ int xbox_ContiguousGpuBytesEqual(uint32_t physical, const void *snapshot, size_t
     return equal;
 }
 
+/* 32 bytes, without 17 library calls for each texture looked at */
+static inline int same32(const uint8_t *a, const uint8_t *b)
+{
+    uint64_t x[4], y[4];
+    memcpy(x, a, 32);
+    memcpy(y, b, 32);
+    return !((x[0] ^ y[0]) | (x[1] ^ y[1]) | (x[2] ^ y[2]) | (x[3] ^ y[3]));
+}
+
 /* Like xbox_ContiguousGpuBytesEqual, but compares only 16 spread 32-byte pieces and the last
  * 32 bytes: a cheap per-frame check for a texture that has stayed unchanged (2026-11-26). */
 int xbox_ContiguousGpuBytesSampleEqual(uint32_t physical, const void *snapshot, size_t bytes)
@@ -4841,9 +4942,9 @@ int xbox_ContiguousGpuBytesSampleEqual(uint32_t physical, const void *snapshot, 
     else {
         size_t step = (bytes - 32) / 16;
         for (i = 0; i < 16 && equal; i++)
-            equal = memcmp(g_contig_gpu_view + physical + i * step, s + i * step, 32) == 0;
+            equal = same32(g_contig_gpu_view + physical + i * step, s + i * step);
         if (equal)
-            equal = memcmp(g_contig_gpu_view + physical + bytes - 32, s + bytes - 32, 32) == 0;
+            equal = same32(g_contig_gpu_view + physical + bytes - 32, s + bytes - 32);
     }
     ReleaseSRWLockShared(&g_contig_gpu_view_lock);
     return equal;

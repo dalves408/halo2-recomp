@@ -49,6 +49,10 @@ int  xbox_OhciOwnsAddress(uint32_t xbox_va);
  * route to it) before it treats the fault as a crash. */
 int  xbox_OhciHandleMmio(void *ctx, uint32_t xbox_va);
 
+/* The same registers by a call, no fault; 0 when the address is not one. */
+int  xbox_OhciRead(uint32_t xbox_va, int size, uint32_t *value);
+int  xbox_OhciWrite(uint32_t xbox_va, uint32_t value, int size);
+
 /* Report counts at exit, so a run says whether the driver ever looked. */
 void xbox_OhciReport(void);
 

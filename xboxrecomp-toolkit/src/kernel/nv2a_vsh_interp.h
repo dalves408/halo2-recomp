@@ -68,6 +68,8 @@ const uint32_t (*nv2a_vsh_program(uint32_t *count))[4];
 /* Bumped by every write to c[0..191]: equal values mean the constant file
  * did not change in between. */
 uint32_t nv2a_vsh_constants_gen(void);
+/* changes whenever a program word or the start slot does */
+uint32_t nv2a_vsh_program_revision(void);
 /* _CXT_WRITE_EN: programs may write their own constants. */
 uint32_t nv2a_vsh_cxt_write_enabled(void);
 

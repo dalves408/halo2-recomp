@@ -1707,6 +1707,21 @@ static void rs_kernel_init(void)
     s_rs_kernel_ready = 1;
 }
 
+/* Are n floats all zero? Two thirds of Halo 2's playing voices carry plain silence (28 playing, 18 silent, 2026-12-26):
+ * a silent voice moves on like any other, but there is nothing to filter or to add. */
+static int all_zero(const float *x, int n)
+{
+    int i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint32_t w[8], o = 0;
+        memcpy(w, x + i, sizeof w);
+        for (int k = 0; k < 8; k++) o |= w[k];
+        if (o << 1) return 0;                       /* the sign alone is still zero */
+    }
+    for (; i < n; i++) if (x[i] != 0.0f) return 0;
+    return 1;
+}
+
 static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
                           int requested_num, float rate)
 {
@@ -1732,7 +1747,7 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
     float (*src)[2] = line + RS_TAPS;
     const int max_src = NUM_SAMPLES_PER_FRAME * 4 + 4;
     float step;
-    int need, got, in, out;
+    int need, got, in, out, quiet;
 
     if (!s_rs_kernel_ready) rs_kernel_init();
     if (!(rate > 0.0f)) rate = 1.0f;
@@ -1799,6 +1814,7 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
     }
 
     memcpy(line, f->rs_hist, sizeof(f->rs_hist));
+    quiet = all_zero(line[0], (RS_TAPS + got) * 2);
     for (in = 0, out = 0; out < requested_num; out++) {
         const float *w, *h;
         ApuV4 w0, w1, a;
@@ -1808,7 +1824,7 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
             in++;
             f->rs_pos -= 1.0f;
         }
-        if (f->rs_pos == 0.0f) {
+        if (quiet || f->rs_pos == 0.0f) {
             /* on a source sample (every output of a 48 kHz voice, whose
              * step is 1): the kernel is 1 there and 0 on the others */
             samples[out][0] = line[in + 3][0];
@@ -2010,6 +2026,8 @@ static void voice_process(MCPXAPUState *d,
 
     if (vp_silent()) return;      /* moved on above; filters, 3D sound and mixing only make sound */
 
+    bool quiet = all_zero(samples[0], NUM_SAMPLES_PER_FRAME * 2);
+
     /* Low-pass filter */
     int fmode = vs_get(d, v, NV_PAVS_VOICE_CFG_MISC,
                                NV_PAVS_VOICE_CFG_MISC_FMODE);
@@ -2034,6 +2052,7 @@ static void voice_process(MCPXAPUState *d,
             float q_f = clampf(q / (1.0f * 0x8000), 0.079407f, 1.0f);
             sv_filter *filter = &d->vp.filters[v].svf[ch];
             setup_svf(filter, fc_f, q_f, F_LP);
+            if (quiet && filter->b == 0.0f && filter->l == 0.0f) continue;     /* silence in, nothing ringing */
             for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
                 samples[i][ch] = run_svf(filter, samples[i][ch]);
                 samples[i][ch] = fminf(fmaxf(samples[i][ch], -1.0f), 1.0f);
@@ -2043,7 +2062,28 @@ static void voice_process(MCPXAPUState *d,
             two[1] = two[0];
             for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) samples[i][1] = samples[i][0];
         }
+        if (quiet) quiet = all_zero(samples[0], NUM_SAMPLES_PER_FRAME * 2);     /* a filter may still ring */
     }
+
+    /* Each bin's level at the end of this frame and of the last one */
+    float gain[8], gain0[8];
+    bool heard = false;
+    {
+        MCPXAPUVoiceFilter *f = &d->vp.filters[v];
+        for (int b = 0; b < 8; b++) {
+            float hr = (float)(1 << (v < MCPX_HW_MAX_3D_VOICES && b < 4 ? d->vp.hrtf_headroom
+                                                                        : d->vp.submix_headroom[bin[b]]));
+            float g = ea_value;
+            g *= attenuate(vol[b]) / hr;
+            gain[b] = g;
+            gain0[b] = f->gain_valid ? f->gain_prev[b] : g;
+            f->gain_prev[b] = g;
+            if (g != 0.0f || gain0[b] != 0.0f) heard = true;
+        }
+        f->gain_valid = true;
+    }
+    /* somebody else reads the samples: the starve report, the VP monitor */
+    if (s_starve_on > 0 || d->monitor.point == MCPX_APU_DEBUG_MON_VP) heard = true;
 
     /* HRTF processing for 3D voices. RECOMP_APU_HRTF=0 turns it off: it is
      * on by default (xemu's), and so far checked on one title. */
@@ -2057,37 +2097,34 @@ static void voice_process(MCPXAPUState *d,
             (uint16_t)vs_get(d, v, NV_PAVS_VOICE_CFG_HRTF_TARGET,
                                      NV_PAVS_VOICE_CFG_HRTF_TARGET_HANDLE);
         if (hrtf_handle != HRTF_NULL_HANDLE) {
-            hrtf_filter_process(&d->vp.filters[v].hrtf, samples, samples);
+            HrtfFilter *h = &d->vp.filters[v].hrtf;
             output_channels = 2;
+            if (h->settled && quiet && all_zero(h->ch[0].hist, HRTF_BUFLEN) && all_zero(h->ch[1].hist, HRTF_BUFLEN)) {
+                /* silence through a silent filter */
+            } else if (h->settled && !heard) {
+                hrtf_filter_skip(h, samples);           /* no level in any bin: only remember the samples */
+            } else {
+                hrtf_filter_process(h, samples, samples);
+                quiet = false;
+            }
         }
     }
 
     /* Mix into bins */
-    for (int b = 0; b < 8; b++) {
-        float g = ea_value;
-        float hr;
-        if ((v < MCPX_HW_MAX_3D_VOICES) && (b < 4)) {
-            hr = (float)(1 << d->vp.hrtf_headroom);
-        } else {
-            hr = (float)(1 << d->vp.submix_headroom[bin[b]]);
-        }
-        g *= attenuate(vol[b]) / hr;
+    for (int b = 0; b < 8 && !quiet; b++) {
         /* The volumes are target registers: the hardware moves the level
          * toward them rather than jumping. Stepping to each frame's level
          * every 32 samples turned a voice whose volume the title changes
          * every frame (an engine that follows the revs) into a buzz at the
          * frame rate. Ramp from the gain the last frame ended on. */
-        MCPXAPUVoiceFilter *f = &d->vp.filters[v];
-        float g0 = f->gain_valid ? f->gain_prev[b] : g;
+        float g = gain[b], g0 = gain0[b];
         float step = (g - g0) / NUM_SAMPLES_PER_FRAME;
-        f->gain_prev[b] = g;
         if (g == 0.0f && g0 == 0.0f) continue;      /* most voices use two or three of the eight */
         for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
             mixbins[bin[b]][i] +=
                 (g0 + step * (i + 1)) * samples[i][b % output_channels];
         }
     }
-    d->vp.filters[v].gain_valid = true;
     if (s_starve_on > 0) {
         float pk = 0.0f;
         for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {

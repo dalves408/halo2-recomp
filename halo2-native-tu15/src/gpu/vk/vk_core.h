@@ -112,6 +112,7 @@ typedef struct VkrReadback {
     VkDeviceSize size;
     uint32_t pitch, w, h;
     uint64_t serial;            /* the batch that copies into it */
+    int by_hand;                /* cached memory that is not coherent: vkr_readback_map invalidates it */
 } VkrReadback;
 int  vkr_readback_alloc(VkrReadback *rb, VkDeviceSize size);
 void vkr_readback_free(VkrReadback *rb);

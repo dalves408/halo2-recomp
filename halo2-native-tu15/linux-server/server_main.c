@@ -103,6 +103,7 @@ static int gpu_semaphore(uint32_t value)
     address = *(const volatile uint32_t *)((uintptr_t)g_xbox_mem_offset + device + HALO2_D3D_FENCE_GET_PTR);
     if (address < 0x80000000u || address > 0x83FFFFFCu || (address & 3u)) return 0;
     InterlockedExchange((volatile LONG *)((uintptr_t)g_xbox_mem_offset + address), (LONG)value);
+    { extern void nv2a_fence_published(void); nv2a_fence_published(); }    /* the game's thread may sleep until it */
     return 1;
 }
 static int gpu_software_method(uint32_t value)

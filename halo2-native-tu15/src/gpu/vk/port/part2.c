@@ -696,8 +696,12 @@ static VkFormat surf_format(uint32_t bpp)
     return bpp == 2 ? VK_FORMAT_R5G6B5_UNORM_PACK16 : VK_FORMAT_B8G8R8A8_UNORM;
 }
 
+/* Changes whenever a surface comes, goes or is made again: each of these passes release_surf or create_surf. */
+static uint32_t s_surf_rev = 1;
+
 static void release_surf(Surf *s)
 {
+    s_surf_rev++;
     /* views die with their images */
     if (s->sample_copy) vkr_image_release(s->sample_copy);
     if (s->tex) vkr_image_release(s->tex);
@@ -1243,6 +1247,7 @@ static int create_surf(Surf *s, VkImageView gpu_seed,
     VkImageView seed_srv = NULL;
     int failed;
 
+    s_surf_rev++;
     s->sample_copy = NULL;
     s->sample_copy_srv = NULL;
     s->tex = scale_test_failure("color-texture") ? NULL :

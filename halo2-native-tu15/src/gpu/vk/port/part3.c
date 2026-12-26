@@ -345,7 +345,7 @@ static void capstats_frame(void)
 }
 #endif
 
-static int rtlog_on(void)
+static int rtlog_now(void)
 {
     static long start = -1;
     static const char *trig = (const char *)-1;
@@ -392,6 +392,19 @@ static int rtlog_on(void)
 #endif
     return (start && s_gen >= (uint32_t)start && s_gen < (uint32_t)start + 2) ||
            (s_probe_armed && s_gen >= s_probe_armed && s_gen < s_probe_armed + 2);
+}
+
+/* the answer only changes between frames (the capture build may be armed at any moment) */
+static inline int rtlog_on(void)
+{
+#ifdef H2_BUGCAPTURE
+    return rtlog_now();
+#else
+    static uint32_t seen;
+    static int now;
+    if (s_probe_armed || seen != s_gen || !s_gen) { now = rtlog_now(); seen = s_gen; }
+    return now;
+#endif
 }
 
 /* The draw being prepared samples this surface's snapshot (snapshot_bound_surface); cleared by its write. */
@@ -2234,19 +2247,42 @@ static int newer_exact_alias(const Surf *s, const Nv2aTexture *t, int cube)
     return 0;
 }
 
+/* gpu_texture_layout, remembered: a layout is 2.5 KB of table that depends on the texture's shape alone, and a level uses
+ * a few dozen shapes thousands of times a frame. NULL: not a valid layout. Good until the next call. */
+static const GpuTextureLayout *tex_layout_of(const Nv2aTexture *t, int faces, int mips)
+{
+    static struct { uint32_t k[6]; int ok; GpuTextureLayout l; } memo[128];
+    uint32_t k[6] = { t->color | 0x80000000u, t->width | t->height << 16, t->pitch, t->levels, (uint32_t)faces, (uint32_t)(mips != 0) };
+    uint32_t h = (k[0] * 31u ^ k[1] * 0x9E3779B1u ^ k[2] * 0x85EBCA77u ^ k[3] * 0xC2B2AE3Du ^ k[4] * 97u ^ k[5]);
+    h = (h ^ h >> 15 ^ h >> 7) & 127u;
+    if (memcmp(memo[h].k, k, sizeof k)) {
+        memcpy(memo[h].k, k, sizeof k);
+        memo[h].ok = gpu_texture_layout(t, faces, mips, &memo[h].l);
+    }
+    return memo[h].ok ? &memo[h].l : NULL;
+}
+
 static int color_texture_alias(const Nv2aTexture *t, int cube,
                                const GpuTextureLayout *layout,
                                VkImageView *view)
 {
+    /* Textures that touch no surface at all (nearly all of them): true until a surface comes, goes or moves. Asked for
+     * every texture of every draw, the walk over all surfaces was 5% of the drawing thread. */
+    static struct { uint64_t span, mapped; uint32_t va, rev; } clear_of[512];
+    const uint32_t slot = (t->offset >> 7 ^ t->offset >> 16) & 511u;
     uint64_t start = t->offset, end = start + layout->span, phys = 0;
-    int physical = physical_range(start, layout->span, &phys);
-    int i, overlaps = 0, dirty_overlap = 0;
+    int physical;
+    int i, touched = 0, overlaps = 0, dirty_overlap = 0;
     Surf *exact = NULL;
     static unsigned rejected;
     int why = 0, bad = -1, other_bad = -1, sync_bad = -1;
     uint64_t newest_other = 0, newest_sync = 0;
 
     *view = NULL;
+    if (clear_of[slot].rev == s_surf_rev && clear_of[slot].va == t->offset && clear_of[slot].span == layout->span &&
+        clear_of[slot].mapped == xbox_GetMappedSize())
+        return 0;
+    physical = physical_range(start, layout->span, &phys);
     for (i = 0; i < s_nsurf; ++i) {
         Surf *s = &s_surf[i];
         uint64_t span, surface_end, surface_phys = 0;
@@ -2265,6 +2301,7 @@ static int color_texture_alias(const Nv2aTexture *t, int cube,
                        surface_phys < phys + layout->span);
         if (!overlap)
             continue;
+        touched = 1;
         if (!surf_identity_current(s)) {
             uint32_t remaining;
             if (s->identity.layout == xbox_MemoryLayoutGeneration() &&
@@ -2335,6 +2372,13 @@ static int color_texture_alias(const Nv2aTexture *t, int cube,
             } else
             { why = 3; bad = s_nsurf > i ? i : -1; goto reject; }
         }
+    }
+    if (!touched) {
+        clear_of[slot].va = t->offset;
+        clear_of[slot].span = layout->span;
+        clear_of[slot].mapped = xbox_GetMappedSize();
+        clear_of[slot].rev = s_surf_rev;
+        return 0;
     }
     if (newest_sync) {
         /* Depth formats keep the old verdict: a color record at a shadow

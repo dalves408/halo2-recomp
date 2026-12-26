@@ -22,6 +22,7 @@
 #include <dlfcn.h>
 #endif
 #include "vk_core.h"
+#include "vk_cmdq.h"
 #include "vk_output.h"
 #include "vk_overlay.h"
 

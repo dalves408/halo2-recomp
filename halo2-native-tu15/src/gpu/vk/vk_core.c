@@ -41,6 +41,9 @@ static int s_rp;
 static PFN_vkResetQueryPool s_reset_qpool;
 static void reset_qpool(VkDevice d, VkQueryPool p, uint32_t first, uint32_t n) { if (s_reset_qpool) s_reset_qpool(d, p, first, n); }
 #define vkResetQueryPool reset_qpool
+/* from here on a vkCmd* call may be made by a second thread (vk_cmdq.h) */
+#define VKQ_IMPL
+#include "vk_cmdq.h"
 
 static unsigned s_pipes_made;   /* graphics pipelines created this run */
 static int s_pcache_had;        /* the last run left a pipeline cache */
@@ -374,13 +377,22 @@ void vkr_defer(void (*fn)(void *), void *arg)
     g.garbage = gb;
 }
 
+/* the second thread for the driver's work (vk_cmdq.h): on where cores are slow and there are four or more */
+static int cmdq_wanted(void)
+{
+    const char *e = getenv("VKR_CMDQ");
+    if (e && *e) return e[0] != '0';
+#if defined(__ANDROID__)
+    return sysconf(_SC_NPROCESSORS_CONF) >= 4;
+#else
+    return 0;
+#endif
+}
+
 static void begin_cmd(void)
 {
-    VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
-    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkResetCommandBuffer(g.cmd[g.slot], 0);
     if (s_no_push > 0) dpool_reset_slot(g.slot);
-    vkBeginCommandBuffer(g.cmd[g.slot], &bi);
+    vkq_begin(g.cmd[g.slot]);
     g.recorded = 0;
     gpu_time_begin();
     pass_time_collect();
@@ -390,7 +402,7 @@ static void update_completed(void)
 {
     int i;
     for (i = 0; i < RING; i++)
-        if (g.slot_serial[i] > g.completed && vkGetFenceStatus(vkr.dev, g.fence[i]) == VK_SUCCESS) {
+        if (g.slot_serial[i] > g.completed && vkq_is_submitted(g.slot_serial[i]) && vkGetFenceStatus(vkr.dev, g.fence[i]) == VK_SUCCESS) {
             /* one queue: batches finish in order, so everything up to it is done */
             g.completed = g.slot_serial[i];
         }
@@ -517,20 +529,13 @@ void vkr_submit(void) { vkr_submit_ex(VK_NULL_HANDLE, 0, VK_NULL_HANDLE); }
 
 void vkr_submit_ex(VkSemaphore wait, VkPipelineStageFlags stage, VkSemaphore signal)
 {
-    VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
-    if (wait) { si.waitSemaphoreCount = 1; si.pWaitSemaphores = &wait; si.pWaitDstStageMask = &stage; }
-    if (signal) { si.signalSemaphoreCount = 1; si.pSignalSemaphores = &signal; }
     vkr_end_pass();
     query_batch_end();
     gpu_time_end();
     pass_time_batch_end();
-    vkEndCommandBuffer(g.cmd[g.slot]);
-    si.commandBufferCount = 1;
-    si.pCommandBuffers = &g.cmd[g.slot];
-    vkResetFences(vkr.dev, 1, &g.fence[g.slot]);
     {
         double t = now_ms();
-        if (vkQueueSubmit(vkr.queue, 1, &si, g.fence[g.slot]) != VK_SUCCESS) VKR_LOG("queue submit failed\n");
+        vkq_submit(g.cmd[g.slot], vkr.queue, vkr.dev, g.fence[g.slot], wait, stage, signal, g.serial);
         vkr_t1(VKR_T_SUBMIT, t);
     }
     g.slot_serial[g.slot] = g.serial;
@@ -539,6 +544,7 @@ void vkr_submit_ex(VkSemaphore wait, VkPipelineStageFlags stage, VkSemaphore sig
     g.slot = (g.slot + 1) % RING;
     if (g.slot_serial[g.slot] > g.completed) {      /* the ring is full: the oldest batch must finish */
         double t0 = now_ms();
+        vkq_wait_submitted(g.slot_serial[g.slot]);
         vkWaitForFences(vkr.dev, 1, &g.fence[g.slot], VK_TRUE, UINT64_MAX);
         if (g.slot_serial[g.slot] > g.completed) g.completed = g.slot_serial[g.slot];
         st.waits++;
@@ -557,6 +563,7 @@ void vkr_submit_ex(VkSemaphore wait, VkPipelineStageFlags stage, VkSemaphore sig
                 for (i = 0; i < RING; i++)
                     if (g.slot_serial[i] == want) {
                         double t0 = now_ms();
+                        vkq_wait_submitted(want);
                         vkWaitForFences(vkr.dev, 1, &g.fence[i], VK_TRUE, UINT64_MAX);
                         st.waits++;
                         st.wait_ms += now_ms() - t0;
@@ -587,6 +594,7 @@ void vkr_wait(uint64_t serial)
     t0 = now_ms();
     for (i = 0; i < RING; i++)
         if (g.slot_serial[i] == serial) {
+            vkq_wait_submitted(serial);
             vkWaitForFences(vkr.dev, 1, &g.fence[i], VK_TRUE, UINT64_MAX);
             break;
         }
@@ -1239,7 +1247,10 @@ static int make_buffer(VkDeviceSize size, VkBufferUsageFlags usage, int host, Vk
     if (vkCreateBuffer(vkr.dev, &ci, NULL, buf) != VK_SUCCESS) return 0;
     vkGetBufferMemoryRequirements(vkr.dev, *buf, &req);
     ai.allocationSize = req.size;
-    ai.memoryTypeIndex = host == 2
+    ai.memoryTypeIndex = host == 3
+        ? mem_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT)
+        : host == 2
         ? mem_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
                    VK_MEMORY_PROPERTY_HOST_CACHED_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
         : host ? mem_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
@@ -1920,10 +1931,36 @@ void vkr_image_clear_depth(VkrImage *im, VkImageAspectFlags aspect, float depth,
 /* ======================================================================== */
 typedef struct { uint32_t stencil_off, depth_kind, merged; } RbExtra;   /* kept after the bytes */
 
+/* Where no memory is both cached and coherent (Mali-G52 of the Fire HD 8), reading the coherent kind goes around the
+ * processor's cache, a few bytes at a time. There the cached kind is taken, and vkr_readback_map does the upkeep.
+ * VKR_RB_CACHED=0: the coherent kind (test). */
+static int rb_by_hand(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("VKR_RB_CACHED");
+        const VkMemoryPropertyFlags v = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+        uint32_t i;
+        int cached = 0, both = 0;
+        for (i = 0; i < vkr.mem.memoryTypeCount; i++) {
+            VkMemoryPropertyFlags f = vkr.mem.memoryTypes[i].propertyFlags;
+            if ((f & v) == v) { cached = 1; if (f & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) both = 1; }
+        }
+        on = cached && !both && !(e && e[0] == '0');
+        VKR_LOG("read-back memory: %s\n", both ? "cached and coherent" : on ? "cached, kept by hand" : "coherent only");
+    }
+    return on;
+}
+
 int vkr_readback_alloc(VkrReadback *rb, VkDeviceSize size)
 {
     memset(rb, 0, sizeof *rb);
     rb->size = size;
+    if (rb_by_hand() && make_buffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 3,
+                                    &rb->buf, &rb->mem, &rb->ptr)) {
+        rb->by_hand = 1;
+        return 1;
+    }
     return make_buffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 2, &rb->buf, &rb->mem,
                        &rb->ptr);
 }
@@ -1983,6 +2020,12 @@ void vkr_readback_image(VkrReadback *rb, VkrImage *im, uint32_t level, uint32_t 
         }
     }
     vkCmdCopyImageToBuffer(c, im->img, VK_IMAGE_LAYOUT_GENERAL, rb->buf, n, bc);
+    if (rb->by_hand) {
+        VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+    }
     rb->serial = g.serial;
     im->busy = g.serial;
     st.readbacks++;
@@ -1990,6 +2033,7 @@ void vkr_readback_image(VkrReadback *rb, VkrImage *im, uint32_t level, uint32_t 
 
 const uint8_t *vkr_readback_map(VkrReadback *rb, int dont_wait)
 {
+    VkMappedMemoryRange all = { VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE };
     int i;
     if (!vkr_done(rb->serial)) {
         if (dont_wait) {
@@ -1997,6 +2041,11 @@ const uint8_t *vkr_readback_map(VkrReadback *rb, int dont_wait)
             return NULL;
         }
         vkr_wait(rb->serial);
+    }
+    if (rb->by_hand) {
+        all.memory = rb->mem;
+        all.size = VK_WHOLE_SIZE;
+        vkInvalidateMappedMemoryRanges(vkr.dev, 1, &all);
     }
     for (i = 0; i < s_nrb_pending; i++)
         if (s_rb_pending[i].rb == rb) {
@@ -2020,6 +2069,8 @@ const uint8_t *vkr_readback_map(VkrReadback *rb, int dont_wait)
                 } else d = wd[k] & 0x00FFFFFFu;
                 wd[k] = d | ((uint32_t)sp[k] << 24);
             }
+            /* or the merged words, still in the cache, could land on top of the next copy */
+            if (rb->by_hand) vkFlushMappedMemoryRanges(vkr.dev, 1, &all);
             s_rb_pending[i] = s_rb_pending[--s_nrb_pending];
             break;
         }
@@ -3623,6 +3674,11 @@ int vkr_init(void)
         vkr.dev = VK_NULL_HANDLE;
         return 0;
     }
+    vkq_procs(g.push_desc, g.begin_rendering, g.end_rendering);
+    if (g.push_desc) g.push_desc = q_PushDescriptorSet;
+    g.begin_rendering = q_BeginRendering;
+    g.end_rendering = q_EndRendering;
+    VKR_LOG("driver calls on %s\n", vkq_start(cmdq_wanted()) ? "a thread of their own" : "the drawing thread");
     pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     pci.queueFamilyIndex = vkr.qfam;
     vkCreateCommandPool(vkr.dev, &pci, NULL, &g.pool);

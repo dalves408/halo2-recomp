@@ -801,12 +801,20 @@ static Vsh *get_vsh(const Nv2aXVsBatch *b)
     static char src[96 * 1024];
     static uint16_t near_[1024];        /* where the program of this hash was found last, + 1: hundreds are listed */
     uint8_t conv[16];
-    uint64_t h = prog_hash(b->program, b->ninstr);
+    static uint64_t h_was;
+    static uint32_t rev_was, n_was;
+    uint32_t rev = b->program_rev;
+    uint64_t h = h_was;
     uint64_t c[2];
     uint16_t *slot;
     LONG i, n = s_nvsh, last;
     Vsh *v;
 
+    if (!rev || rev != rev_was || n_was != b->ninstr) {        /* the program changed since the last draw */
+        h = h_was = prog_hash(b->program, b->ninstr);
+        rev_was = rev;
+        n_was = b->ninstr;
+    }
     vsh_conv_key(b, conv);
     memcpy(c, conv, sizeof c);
     c[0] = (h ^ c[0] ^ c[1] * 3u) * 0xFF51AFD7ED558CCDull;
@@ -818,8 +826,9 @@ static Vsh *get_vsh(const Nv2aXVsBatch *b)
             continue;
         v = &s_vsh[j];
         if (v->hash != h || v->n != b->ninstr || memcmp(v->conv, conv, sizeof conv)
-            || memcmp(v->words, b->program, b->ninstr * sizeof v->words[0]))
+            || (!(rev && v->rev == rev) && memcmp(v->words, b->program, b->ninstr * sizeof v->words[0])))
             continue;
+        v->rev = rev;
         *slot = (uint16_t)(j + 1);
         if (v->state == 1)
             vsh_finish(v);

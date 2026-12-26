@@ -248,6 +248,7 @@ const uint32_t (*nv2a_vsh_program(uint32_t *count))[4]
 }
 
 uint32_t nv2a_vsh_constants_gen(void) { return s_const_gen; }
+uint32_t nv2a_vsh_program_revision(void) { return (uint32_t)s_program_revision; }
 uint32_t nv2a_vsh_cxt_write_enabled(void) { return s_cxt_write; }
 
 const float *nv2a_vsh_constant(uint32_t index)

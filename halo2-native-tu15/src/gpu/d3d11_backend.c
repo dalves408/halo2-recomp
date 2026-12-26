@@ -11421,9 +11421,12 @@ static unsigned s_work_test_pending, s_work_test_pending_seen;
 
 static void d3d_poll_reports(void);
 
+void nv2a_fence_published(void);
+
 static void publish_semaphore(uint32_t address, uint32_t value)
 {
     InterlockedExchange((volatile LONG *)GUEST(address), (LONG)value);
+    nv2a_fence_published();         /* the game's thread may sleep until it (nv2a_pfb_flush.c) */
 }
 
 static int gpu_work_retire(int wait)

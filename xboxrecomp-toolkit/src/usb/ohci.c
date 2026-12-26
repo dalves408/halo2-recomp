@@ -2067,6 +2067,27 @@ static void ohci_write_split(void *dev, uint32_t off, uint64_t val, int size)
 }
 #endif
 
+/* One register access by a plain call (xbox_MmioRead / xbox_MmioWrite). */
+int xbox_OhciRead(uint32_t xbox_va, int size, uint32_t *value)
+{
+    OhciController *hc = hc_for(xbox_va);
+
+    if (!hc)
+        return 0;
+    *value = (uint32_t)ohci_read(hc, xbox_va - hc->base, size);
+    return 1;
+}
+
+int xbox_OhciWrite(uint32_t xbox_va, uint32_t value, int size)
+{
+    OhciController *hc = hc_for(xbox_va);
+
+    if (!hc)
+        return 0;
+    ohci_write(hc, xbox_va - hc->base, value, size);
+    return 1;
+}
+
 int xbox_OhciHandleMmio(void *ctx, uint32_t xbox_va)
 {
 #if defined(OHCI_TRAP_POSIX)

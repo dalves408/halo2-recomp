@@ -341,6 +341,18 @@ static inline void hrtf_filter_process(HrtfFilter *f,
     }
 }
 
+/* A frame nobody hears: only the history moves on (the parameters must have settled). */
+static inline void hrtf_filter_skip(HrtfFilter *f, float in[][2])
+{
+    enum { N = HRTF_SAMPLES_PER_FRAME, H = HRTF_BUFLEN };
+    for (int ch = 0; ch < 2; ch++) {
+        float line[H + N];
+        memcpy(line, f->ch[ch].hist, sizeof(f->ch[ch].hist));
+        for (int n = 0; n < N; n++) line[H + n] = in[n][ch];
+        memcpy(f->ch[ch].hist, line + N, sizeof(f->ch[ch].hist));
+    }
+}
+
 /* ============================================================
  * ADPCM Decoder - from vp/adpcm.h
  * ============================================================ */

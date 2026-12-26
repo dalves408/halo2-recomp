@@ -91,6 +91,7 @@ typedef struct {
     uint32_t ninstr;                /* ... to the FINAL instruction, inclusive */
     const float (*consts)[4];       /* c[0..191] */
     uint32_t consts_gen;            /* bumped by every constant write; equal means unchanged */
+    uint32_t program_rev;                    /* changes with every program load or start slot (0: not known) */
     const float *inputs;            /* nverts x ninputs float4s; NULL with streams */
     uint32_t input_mask;            /* bit i: v<i> is read; ascending order */
     uint32_t ninputs, nverts;

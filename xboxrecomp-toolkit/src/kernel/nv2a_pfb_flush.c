@@ -431,3 +431,28 @@ int nv2a_pfb_flush_ack(volatile uint32_t *reg, int flip_held)
     }
     return 1;
 }
+
+static volatile LONG s_fence_waiting;
+
+void nv2a_fence_wait(volatile uint32_t *word, uint32_t newest, uint32_t behind)
+{
+    int spins;
+
+    if (!word || InterlockedCompareExchange(&s_enabled, 0, 0) != 1)
+        return;
+    for (spins = 0; spins < 200; spins++)       /* often it is there already, or a moment away */
+        if (newest - *word <= behind)
+            return;
+    InterlockedExchange(&s_fence_waiting, 1);
+    /* A fence published between the look and the sleep costs the 200 us of the
+     * wait's own timer, no more. */
+    while (newest - (uint32_t)InterlockedCompareExchange((volatile LONG *)word, 0, 0) > behind)
+        pfb_flush_wait_once();
+    InterlockedExchange(&s_fence_waiting, 0);
+}
+
+void nv2a_fence_published(void)
+{
+    if (InterlockedCompareExchange(&s_fence_waiting, 0, 0))
+        signal_ack();
+}

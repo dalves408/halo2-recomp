@@ -541,6 +541,11 @@ static void dump_glyph(uint32_t ch, uint32_t font, int st, const uint16_t *px, i
     fclose(fp);
 }
 
+/* Counts up right before and right after sub_0001F5A0 writes a letter into the glyph cache (gen patch 64, sub_0001F470):
+ * the renderer compares that texture again only once this moved (get_texture, vk/port/part4.c). */
+volatile LONG g_h2_glyph_writes;
+void h2_glyph_written(void) { InterlockedIncrement(&g_h2_glyph_writes); }
+
 /* loc_0001F926 in sub_0001F5A0: buf = the decoded glyph (guest address), hdr = its header */
 void h2_btn_glyph(uint32_t buf, uint32_t hdr)
 {

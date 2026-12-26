@@ -65,6 +65,11 @@ static int s_audit_on = -1;
 #else
 #define NV_TLS __thread
 #endif
+#if defined(__GNUC__) || defined(__clang__)
+#define NV_NOINLINE __attribute__((noinline))
+#else
+#define NV_NOINLINE __declspec(noinline)
+#endif
 
 extern ptrdiff_t xbox_GetMemoryOffset(void);
 extern void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch);
@@ -1518,7 +1523,8 @@ static uint32_t texture_load32(const uint8_t *p)
     return value;
 }
 
-static int sample_tex_mem(const Texture *t, const uint8_t *mem,
+/* software drawing only; inlined, its thread variable was looked up for every method */
+static NV_NOINLINE int sample_tex_mem(const Texture *t, const uint8_t *mem,
                           uint32_t face_offset, uint32_t u, uint32_t v,
                           uint32_t *argb)
 {
@@ -4541,11 +4547,23 @@ static int gpu_vsh_batch(void)
         GPU_AUDIT(nv2a_gpu_audit_fallback(NV2A_AUDIT_VSH_PREPARATION));
         return 0;
     }
-    if (!(prog = nv2a_vsh_program(&nins))) {
+    {   /* the program's length and inputs, worked out again only once it changed */
+        static const uint32_t (*prog_was)[4];
+        static uint32_t rev_was, nins_was, mask_was;
+        uint32_t rev = nv2a_vsh_program_revision();
+        if (!prog_was || rev != rev_was) {
+            prog_was = nv2a_vsh_program(&nins_was);
+            rev_was = rev;
+            mask_was = prog_was ? nv2a_vsh_inputs_used(prog_was, nins_was) : 0;
+        }
+        prog = prog_was;
+        nins = nins_was;
+        mask = mask_was;
+    }
+    if (!prog) {
         GPU_AUDIT(nv2a_gpu_audit_fallback(NV2A_AUDIT_VSH_PREPARATION));
         return 0;                            /* no program: the CPU path skips it too */
     }
-    mask = nv2a_vsh_inputs_used(prog, nins);
     nin = popcount32(mask);
     if (!s_xvs_map) {
         s_xvs_map = (uint32_t *)malloc(NV_MAX_INDICES * sizeof *s_xvs_map);
@@ -4661,6 +4679,7 @@ static int gpu_vsh_batch(void)
     vb.ninstr = nins;
     vb.consts = (const float (*)[4])nv2a_vsh_constant(0);   /* c[0..191], contiguous */
     vb.consts_gen = nv2a_vsh_constants_gen();
+    vb.program_rev = nv2a_vsh_program_revision();
     vb.inputs = raw ? NULL : s_xvs_in;
     vb.input_mask = mask;
     vb.ninputs = nin;
@@ -6110,11 +6129,20 @@ static int fast_method(uint32_t method, uint32_t param)
     }
 }
 
+/* The methods fast_method does not take. A function of its own, so that the many it does take (600,000 a second) do not
+ * pay for this one's large stack frame. */
+static NV_NOINLINE void exec_method_full(uint32_t subch, uint32_t method, uint32_t param);
+
 void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 {
     if (s_fast_ready > 0 && subch == 0 && method < 0x2000u && !(method & 3u)
         && s_ftrace != 2 && fast_method(method, param))
         return;
+    exec_method_full(subch, method, param);
+}
+
+static NV_NOINLINE void exec_method_full(uint32_t subch, uint32_t method, uint32_t param)
+{
     GPU_AUDIT(nv2a_gpu_audit_method(subch, method, param));
     /* BACK_END_WRITE_SEMAPHORE_RELEASE. The title's pointer already names the
      * semaphore word; SET_SEMAPHORE_OFFSET is not added (in X-Men Legends it

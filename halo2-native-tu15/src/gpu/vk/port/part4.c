@@ -59,13 +59,16 @@ static VkImageView volume_texture(const Nv2aTexture *t, uint32_t format)
     return v->srv;
 }
 
+extern volatile LONG g_h2_glyph_writes;      /* h2_buttons.c */
+
 static VkImageView get_texture(const Nv2aTexture *t, int cube, unsigned stage,
                                              float *tw, float *th, unsigned *mip_levels)
 {
     Tex *e = NULL;
     VkImageView alias = NULL;
     Nv2aTexture normalized;
-    GpuTextureLayout layout, base;
+    const GpuTextureLayout *lay;
+    GpuTextureLayout base;
     uint64_t h, palette_hash = 0;
     size_t source_bytes, palette_bytes, snapshot_bytes;
     uint8_t *snapshot;
@@ -270,7 +273,7 @@ static VkImageView get_texture(const Nv2aTexture *t, int cube, unsigned stage,
             return NULL;
         }
     }
-    if (!gpu_texture_layout(t, faces, s_tex_mips, &layout)) {
+    if (!(lay = tex_layout_of(t, faces, s_tex_mips))) {
         fprintf(stderr, "[GPU-D3D11] invalid texture span or layout for format 0x%02X, %ux%u"
                         " faces=%d levels=%u\n", t->color, t->width, t->height, faces, t->levels);
         s_texture_soft_reject = 1;
@@ -278,14 +281,14 @@ static VkImageView get_texture(const Nv2aTexture *t, int cube, unsigned stage,
         s_st.tex_soft++;
         return NULL;
     }
-    alias_result = color_texture_alias(t, cube, &layout, &alias);
+    alias_result = color_texture_alias(t, cube, lay, &alias);
     if (rtlog_on())
         fprintf(stderr, "[RTLOG] g%u tex %08X %ux%u pitch %u fmt %02X span %zu -> %s (target %08X)\n",
-                s_gen, t->offset, t->width, t->height, t->pitch, t->color, (size_t)layout.span,
+                s_gen, t->offset, t->width, t->height, t->pitch, t->color, (size_t)lay->span,
                 alias_result < 0 ? "REJECT" : alias_result > 0 ? "rtt" : "guest",
                 s_cur ? s_cur->va : 0);
     if (alias_result < 0) {
-        VkImageView stale = tex_stale_view(t, cube, layout.levels, mip_levels);
+        VkImageView stale = tex_stale_view(t, cube, lay->levels, mip_levels);
         if (stale) {
             s_tex_fail = "alias_stale_cache";
 #ifdef RECOMP_DEBUG_TOOLS
@@ -308,7 +311,7 @@ static VkImageView get_texture(const Nv2aTexture *t, int cube, unsigned stage,
     /* Unsupported-format entries depend on metadata and allocation identity,
      * not the inaccessible bytes. Preserve the existing no-read fallback. */
     if (t->color != 0x0B) {
-        Tex *cached = tex_descriptor_find(t, cube, 0, layout.levels, NULL);
+        Tex *cached = tex_descriptor_find(t, cube, 0, lay->levels, NULL);
         if (cached && cached->unsupported) {
             uint32_t remaining;
             GuestSpanIdentity current = {0};
@@ -316,7 +319,7 @@ static VkImageView get_texture(const Nv2aTexture *t, int cube, unsigned stage,
             current.allocation = guest_allocation_identity(t->offset, &remaining);
             if (s_tex_strict_bounds)
                 current.bounds = xbox_GuestBoundsIdentity(t->offset, &remaining);
-            if ((!s_tex_strict_bounds || (current.bounds && layout.span <= remaining)) &&
+            if ((!s_tex_strict_bounds || (current.bounds && lay->span <= remaining)) &&
                 same_guest_identity(&cached->source_identity, &current)) {
                 cached->last_use = s_gen;
                 s_st.tex_unsupported_hits++;
@@ -332,17 +335,17 @@ static VkImageView get_texture(const Nv2aTexture *t, int cube, unsigned stage,
         tex_trace_tick();
         if (s_tt_on == 1) {
             if (!cached) s_tt[11]++;
-            else if (cached->snapshot_bytes != layout.span) s_tt[12]++;
+            else if (cached->snapshot_bytes != lay->span) s_tt[12]++;
             else if (t->color == 0x1D && t->width == 256 && t->height == 256 && !cube) s_tt[13]++;
         }
         /* Halo 2's glyph cache (LIN_A4R4G4B4 256x256) takes no shortcut: the game writes a letter into it
          * right before drawing that letter, so it is compared in full at every use. Settled, a new letter was
          * missed by the sampled compare until the next full one 16-31 frames later, and checked once a frame,
          * a letter written between two text draws waited for the next frame: letters popped in (issue #18). */
-        if (cached && !cached->unsupported && cached->snapshot_bytes == layout.span &&
+        if (cached && !cached->unsupported && cached->snapshot_bytes == lay->span &&
             !(t->color == 0x1D && t->width == 256 && t->height == 256 && !cube) &&
-            (tex_verified(cached, t->offset, layout.span, 0, 0) ||
-             (tex_verify_settled(cached, t->offset, layout.span) &&
+            (tex_verified(cached, t->offset, lay->span, 0, 0) ||
+             (tex_verify_settled(cached, t->offset, lay->span) &&
               tex_mark_verified(cached, epoch)))) {
             cached->last_use = s_gen;
             tex_pack_retry(cached);
@@ -350,13 +353,36 @@ static VkImageView get_texture(const Nv2aTexture *t, int cube, unsigned stage,
             s_st.texture_physical_hits++;
             return cached->srv;
         }
+        /* The glyph cache: still compared in full, but in place (no copy first) and only at its first use in a frame and
+         * after the game wrote a letter (g_h2_glyph_writes moves before and after each one, and the letter's own draw
+         * comes after both). Each letter drawn did a copy and a compare of its 128 KB: 6% of the drawing thread. */
+        if (cached && !cached->unsupported && cached->snapshot && cached->snapshot_bytes == lay->span &&
+            t->color == 0x1D && t->width == 256 && t->height == 256 && !cube) {
+            static const Tex *glyph_was;
+            static LONG glyph_writes;
+            LONG writes;
+            MemoryBarrier();
+            writes = g_h2_glyph_writes;
+            MemoryBarrier();
+            if ((glyph_was == cached && glyph_writes == writes && tex_verified(cached, t->offset, lay->span, 0, 0)) ||
+                (guest_physical_bytes_match(t->offset, cached->snapshot, lay->span, &cached->source_identity) &&
+                 tex_mark_verified(cached, epoch))) {
+                glyph_was = cached;
+                glyph_writes = writes;
+                cached->last_use = s_gen;
+                tex_pack_retry(cached);
+                *mip_levels = tex_levels_out(cached);
+                s_st.texture_physical_hits++;
+                return cached->srv;
+            }
+        }
     }
     if (s_tex_mips) {
-        if (layout.storage != GPU_TEXTURE_LINEAR && t->levels > layout.levels)
+        if (lay->storage != GPU_TEXTURE_LINEAR && t->levels > lay->levels)
             mip_fallback("declared levels exceed the 1x1 chain; capped", t, stage);
-        if (layout.storage == GPU_TEXTURE_LINEAR && mip_filter_requested(t->filter))
+        if (lay->storage == GPU_TEXTURE_LINEAR && mip_filter_requested(t->filter))
             mip_fallback("linear texture has no mip chain; sampling level 0", t, stage);
-        else if (layout.levels == 1 && mip_filter_requested(t->filter))
+        else if (lay->levels == 1 && mip_filter_requested(t->filter))
             mip_fallback("no additional mip levels declared; sampling level 0", t, stage);
     }
     if (t->color == 0x0B) {
@@ -372,19 +398,19 @@ static VkImageView get_texture(const Nv2aTexture *t, int cube, unsigned stage,
     }
     palette_bytes = (size_t)palette_entries * 4;
     if (palette_bytes && s_tex_physical_read && !s_tex_strict_bounds &&
-        palette_bytes <= SIZE_MAX - layout.span) {
-        Tex *cached = tex_descriptor_find(t, cube, palette_entries, layout.levels, NULL);
+        palette_bytes <= SIZE_MAX - lay->span) {
+        Tex *cached = tex_descriptor_find(t, cube, palette_entries, lay->levels, NULL);
         LONG epoch = s_tex_epoch;
         if (cached && !cached->unsupported && cached->snapshot &&
-            cached->snapshot_bytes == layout.span + palette_bytes &&
-            (tex_verified(cached, t->offset, layout.span, t->palette, palette_bytes) ||
+            cached->snapshot_bytes == lay->span + palette_bytes &&
+            (tex_verified(cached, t->offset, lay->span, t->palette, palette_bytes) ||
              /* texels: the settled check (2026-11-26; the full compare of P8 textures was ~4.6% of the
               * GPU-command thread in the Cairo intro); the palette (at most 1 KB) is compared in full. */
-             (tex_verify_settled(cached, t->offset, layout.span) &&
-              guest_physical_bytes_match(t->palette, cached->snapshot + layout.span, palette_bytes,
+             (tex_verify_settled(cached, t->offset, lay->span) &&
+              guest_physical_bytes_match(t->palette, cached->snapshot + lay->span, palette_bytes,
                                          &cached->palette_identity) &&
               tex_mark_verified(cached, epoch))) &&
-            guest_identity_still_valid(t->offset, layout.span, GUEST_BOUNDS_IGNORE,
+            guest_identity_still_valid(t->offset, lay->span, GUEST_BOUNDS_IGNORE,
                                        &cached->source_identity)) {
             cached->last_use = s_gen;
             tex_pack_retry(cached);
@@ -393,29 +419,29 @@ static VkImageView get_texture(const Nv2aTexture *t, int cube, unsigned stage,
             return cached->srv;
         }
     }
-    if (palette_bytes > SIZE_MAX - layout.span || !ensure_tex_probe(layout.span + palette_bytes)) {
+    if (palette_bytes > SIZE_MAX - lay->span || !ensure_tex_probe(lay->span + palette_bytes)) {
         fprintf(stderr, "[GPU-D3D11] cannot allocate checked texture snapshot\n");
         return NULL;
     }
-    copy_result = checked_guest_copy(t->offset, layout.span, s_tex_probe,
+    copy_result = checked_guest_copy(t->offset, lay->span, s_tex_probe,
                                      s_tex_strict_bounds, &source_identity, GUEST_READ_TEXELS);
-    if (copy_result != GUEST_COPY_OK && s_tex_mips && layout.levels > 1 &&
+    if (copy_result != GUEST_COPY_OK && s_tex_mips && lay->levels > 1 &&
         gpu_texture_layout(t, faces, 0, &base) &&
-        (!cube || base.face_stride == layout.face_stride) &&
+        (!cube || base.face_stride == lay->face_stride) &&
         checked_guest_copy(t->offset, base.span, s_tex_probe, s_tex_strict_bounds,
                            &source_identity, GUEST_READ_TEXELS) == GUEST_COPY_OK) {
         mip_fallback("mip chain is unreadable or shorter than its tracked allocation;"
                      " falling back to level 0", t, stage);
-        layout = base;
+        lay = &base;
         copy_result = GUEST_COPY_OK;
     }
     if (copy_result != GUEST_COPY_OK) {
         if (s_tex_mips)
             mip_fallback("texture span is unreadable or shorter than its tracked allocation;"
                          " texture rejected", t, stage);
-        report_texture_copy_failure(copy_result, t->offset, layout.span, 0, t->color == 0x0B);
+        report_texture_copy_failure(copy_result, t->offset, lay->span, 0, t->color == 0x0B);
         {
-            VkImageView stale = tex_stale_view(t, cube, layout.levels, mip_levels);
+            VkImageView stale = tex_stale_view(t, cube, lay->levels, mip_levels);
             if (stale) {
                 s_tex_fail = "copy_stale_cache";
 #ifdef RECOMP_DEBUG_TOOLS
@@ -429,14 +455,14 @@ static VkImageView get_texture(const Nv2aTexture *t, int cube, unsigned stage,
         s_st.tex_soft++;
         return NULL;
     }
-    source_bytes = layout.span;
+    source_bytes = lay->span;
     if (palette_bytes) {
         copy_result = checked_guest_copy(t->palette, palette_bytes, s_tex_probe + source_bytes,
                                          s_tex_strict_bounds, &palette_identity, GUEST_READ_PALETTE);
         if (copy_result != GUEST_COPY_OK) {
             report_texture_copy_failure(copy_result, t->palette, palette_bytes, 1, 1);
             {
-                VkImageView stale = tex_stale_view(t, cube, layout.levels, mip_levels);
+                VkImageView stale = tex_stale_view(t, cube, lay->levels, mip_levels);
                 if (stale) {
                     s_tex_fail = "palette_stale_cache";
 #ifdef RECOMP_DEBUG_TOOLS
@@ -459,7 +485,7 @@ static VkImageView get_texture(const Nv2aTexture *t, int cube, unsigned stage,
         report_texture_copy_failure(GUEST_COPY_CHANGED, t->offset, source_bytes, 0,
                                     t->color == 0x0B);
         {
-            VkImageView stale = tex_stale_view(t, cube, layout.levels, mip_levels);
+            VkImageView stale = tex_stale_view(t, cube, lay->levels, mip_levels);
             if (stale) {
                 s_tex_fail = "identity_stale_cache";
 #ifdef RECOMP_DEBUG_TOOLS
@@ -476,8 +502,8 @@ static VkImageView get_texture(const Nv2aTexture *t, int cube, unsigned stage,
     if (palette_bytes > SIZE_MAX - source_bytes)
         return NULL;
     snapshot_bytes = source_bytes + palette_bytes;
-    approximate = s_tex_approx && !(s_tex_mips && layout.storage != GPU_TEXTURE_LINEAR &&
-                                   layout.declared_levels > 1);
+    approximate = s_tex_approx && !(s_tex_mips && lay->storage != GPU_TEXTURE_LINEAR &&
+                                   lay->declared_levels > 1);
     if (s_tex_approx && !approximate) {
         static int reported;
         if (!reported++)
@@ -486,7 +512,7 @@ static VkImageView get_texture(const Nv2aTexture *t, int cube, unsigned stage,
     }
     if (perf)
         perf_start = bruteforce_perf_clock();
-    e = tex_descriptor_find(t, cube, palette_entries, layout.levels,
+    e = tex_descriptor_find(t, cube, palette_entries, lay->levels,
                             perf ? &perf_probes : NULL);
     if (perf)
         bruteforce_perf_record_texture_lookup(perf_probes, e != NULL,
@@ -504,7 +530,7 @@ static VkImageView get_texture(const Nv2aTexture *t, int cube, unsigned stage,
         report_texture_copy_failure(GUEST_COPY_CHANGED, t->offset, source_bytes, 0,
                                     t->color == 0x0B);
         {
-            VkImageView stale = tex_stale_view(t, cube, layout.levels, mip_levels);
+            VkImageView stale = tex_stale_view(t, cube, lay->levels, mip_levels);
             if (stale) {
                 s_tex_fail = "alloc_stale_cache";
 #ifdef RECOMP_DEBUG_TOOLS
@@ -593,11 +619,11 @@ static VkImageView get_texture(const Nv2aTexture *t, int cube, unsigned stage,
     if (perf)
         perf_start = bruteforce_perf_clock();
     memcpy(snapshot, s_tex_probe, snapshot_bytes);
-    tex_hash_log(t, cube, &layout, snapshot);
+    tex_hash_log(t, cube, lay, snapshot);
     if (perf)
         bruteforce_perf_record_texture_snapshot(snapshot_bytes,
                                                 bruteforce_perf_clock() - perf_start);
-    if (palette_bytes && !gpu_texture_p8_indices_valid(&layout, snapshot, source_bytes,
+    if (palette_bytes && !gpu_texture_p8_indices_valid(lay, snapshot, source_bytes,
                                                         palette_entries, &invalid_index)) {
         if (invalid_index < 256)
             fprintf(stderr, "[GPU-D3D11] P8 index %u exceeds %u-entry palette at stage %u;"
@@ -625,7 +651,7 @@ static VkImageView get_texture(const Nv2aTexture *t, int cube, unsigned stage,
         bruteforce_perf_record_texture_rewrite();
     e = tex_slot(e);
     memset(e, 0, sizeof *e);
-    set_tex_key(e, t, cube, palette_entries, layout.levels);
+    set_tex_key(e, t, cube, palette_entries, lay->levels);
     e->source_identity = source_identity;
     e->palette_identity = palette_identity;
     {
@@ -653,7 +679,7 @@ static VkImageView get_texture(const Nv2aTexture *t, int cube, unsigned stage,
             if (park_enabled()) {
                 ckey = hash_bytes(snapshot, snapshot_bytes) ^ ((uint64_t)t->color << 56) ^
                        ((uint64_t)t->width << 40) ^ ((uint64_t)t->height << 28) ^ ((uint64_t)t->pitch << 8) ^
-                       ((uint64_t)layout.levels << 4) ^ ((uint64_t)palette_entries << 20) ^ (uint64_t)cube;
+                       ((uint64_t)lay->levels << 4) ^ ((uint64_t)palette_entries << 20) ^ (uint64_t)cube;
                 if (!ckey)
                     ckey = 1;
             }
@@ -676,7 +702,7 @@ static VkImageView get_texture(const Nv2aTexture *t, int cube, unsigned stage,
                 upload_result = TEX_UPLOAD_OK;
                 path = "parked";
             } else
-                upload_result = upload(e, t, cube, &layout, snapshot,
+                upload_result = upload(e, t, cube, lay, snapshot,
                                        palette_bytes ? snapshot + source_bytes : NULL,
                                        palette_entries, &path);
             if (upload_result == TEX_UPLOAD_OK) {
@@ -732,14 +758,14 @@ static VkImageView get_texture(const Nv2aTexture *t, int cube, unsigned stage,
     if (s_capstats)
         s_cf.uploads++;
 #endif
-    if (layout.subresource[0][0].size && layout.subresource[0][0].size <= (256u << 10))
-        e->wide_kind = wide_kind_of(hash_bytes(snapshot + layout.subresource[0][0].offset,
-                                               layout.subresource[0][0].size));
+    if (lay->subresource[0][0].size && lay->subresource[0][0].size <= (256u << 10))
+        e->wide_kind = wide_kind_of(hash_bytes(snapshot + lay->subresource[0][0].offset,
+                                               lay->subresource[0][0].size));
     s_tex_wide_kind = e->wide_kind;
     if (t->color == 0x1D && t->width == 256 && t->height == 256 && cube == 0 &&
-        layout.subresource[0][0].size >= 256u * 512u && sharp_text_enabled()) {
+        lay->subresource[0][0].size >= 256u * 512u && sharp_text_enabled()) {
         /* Halo 2's glyph cache (LIN_A4R4G4B4 256x256): a crisp 4x copy (sharp_text_build) */
-        const GpuTextureSubresource *s0 = &layout.subresource[0][0];
+        const GpuTextureSubresource *s0 = &lay->subresource[0][0];
         VkrImage *ftex;
         VkImageView fsrv;
         unsigned flevels;
@@ -756,11 +782,11 @@ static VkImageView get_texture(const Nv2aTexture *t, int cube, unsigned stage,
             s_st.tex_hires++;
         }
     }
-    if (!e->hires && !cube && ((t->width == 256 && t->height == 256 && layout.subresource[0][0].size == 65536u) ||
+    if (!e->hires && !cube && ((t->width == 256 && t->height == 256 && lay->subresource[0][0].size == 65536u) ||
                                (t->height == 71 && (t->width == 87 || t->width == 84) &&
-                                layout.subresource[0][0].size == 27264u))) {
+                                lay->subresource[0][0].size == 27264u))) {
         /* a controller picture: drawn in the button prompts' style (btn_layout_build, part3.c) */
-        uint64_t bh = hash_bytes(snapshot + layout.subresource[0][0].offset, layout.subresource[0][0].size);
+        uint64_t bh = hash_bytes(snapshot + lay->subresource[0][0].offset, lay->subresource[0][0].size);
         int profile = bh == BTN_PROFILE_HASH ? 1 : bh == BTN_LAYOUT_HASH ? 0 : bh == BTN_SIGNIN_S_HASH ? 2
                     : bh == BTN_SIGNIN_DUKE_HASH ? 3 : -1;
         static const char *const kind_name[4] = { "Button Layout", "Edit Profile", "join (Controller S)", "join (Duke)" };
@@ -792,8 +818,8 @@ static VkImageView get_texture(const Nv2aTexture *t, int cube, unsigned stage,
     }
     /* G8B8 (water dudv maps) never takes a pack replacement: its bytes are signed offsets, which the upscaler
      * treated as colour, and the replacement would not be stored offset-binary (issue #13). */
-    if (texpack_enabled() && layout.subresource[0][0].size && !e->hires && t->color != 0x28 && t->color != 0x17) {
-        const GpuTextureSubresource *s0 = &layout.subresource[0][0];
+    if (texpack_enabled() && lay->subresource[0][0].size && !e->hires && t->color != 0x28 && t->color != 0x17) {
+        const GpuTextureSubresource *s0 = &lay->subresource[0][0];
         VkrImage *ptex;
         VkImageView psrv;
         unsigned plevels, pextra;
@@ -826,9 +852,9 @@ static VkImageView get_texture(const Nv2aTexture *t, int cube, unsigned stage,
         fprintf(stderr, "[GPU-TEX] %s %s va=0x%08X format=0x%02X %ux%u pitch=%u"
                         " faces=%d levels=%u uploaded=%u palette=0x%08X\n",
                 rewritten ? "changed" : "new", path, t->offset, t->color, t->width,
-                t->height, t->pitch, faces, t->levels, layout.levels, t->palette);
+                t->height, t->pitch, faces, t->levels, lay->levels, t->palette);
     s_tex_last = e;
-    *mip_levels = e->hires ? tex_levels_out(e) : layout.levels;
+    *mip_levels = e->hires ? tex_levels_out(e) : lay->levels;
     return e->srv;
 }
 
@@ -2343,6 +2369,7 @@ typedef struct {
     size_t len;
     VkdShaderBlob *blob;                /* worker output (SPIR-V blob, BLOB_SIZE bytes; free() it) */
     volatile LONG state;                /* 0 queued, 1 compiled, 2 ready, -1 failed */
+    uint32_t rev;                       /* the program revision its words were last compared at */
     VkrShader *vs;
     RLayout il_obj;                     /* ATTR0..nin-1 as float4s in one stream */
     RLayout *il;                        /* &il_obj once built, NULL before */
