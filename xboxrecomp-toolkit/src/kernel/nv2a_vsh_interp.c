@@ -94,6 +94,41 @@ void nv2a_vsh_set_constant_load(uint32_t index)
         fprintf(stderr, "  [VSH] constant load -> c[%u]\n", index);
 }
 
+/* A run of the words nv2a_vsh_constant_word and nv2a_vsh_program_word take one
+ * at a time: the same state after it, stored in one copy. */
+void nv2a_vsh_constant_words(const uint32_t *words, uint32_t n)
+{
+    uint32_t at = s_const_load * 4u + s_const_word;
+
+    if (vsh_dump_enabled() || s_const_load >= NV2A_VSH_CONSTANTS
+        || n > NV2A_VSH_CONSTANTS * 4u - at) {
+        while (n--)
+            nv2a_vsh_constant_word(*words++);
+        return;
+    }
+    s_const_gen += n;
+    memcpy((uint8_t *)s_const + at * 4u, words, n * 4u);
+    at += n;
+    s_const_load = at / 4u;
+    s_const_word = at & 3u;
+}
+
+void nv2a_vsh_program_words(const uint32_t *words, uint32_t n)
+{
+    uint32_t at = s_load_slot * 4u + s_load_word;
+
+    if (s_load_slot >= NV2A_VSH_SLOTS || n > NV2A_VSH_SLOTS * 4u - at) {
+        while (n--)
+            nv2a_vsh_program_word(*words++);
+        return;
+    }
+    s_program_revision += n;
+    memcpy((uint8_t *)s_program + at * 4u, words, n * 4u);
+    at += n;
+    s_load_slot = at / 4u;
+    s_load_word = at & 3u;
+}
+
 void nv2a_vsh_constant_word(uint32_t word)
 {
     s_const_gen++;

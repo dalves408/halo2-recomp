@@ -3965,7 +3965,10 @@ static void xf_set_viewport(void)
 static float *s_xvs_in;
 static size_t s_xvs_in_cap;                 /* floats */
 static uint32_t *s_xvs_map, *s_xvs_tri, *s_xvs_uidx;
-static uint32_t s_xvs_stamp[XVS_CACHE], s_xvs_slot[XVS_CACHE], s_xvs_batch;
+/* Per index: the batch that last used it and the vertex it became. Side by
+ * side, one cache miss a lookup instead of two. */
+static struct { uint32_t stamp, slot; } s_xvs_ent[XVS_CACHE];
+static uint32_t s_xvs_batch;
 static uint64_t s_xvs_raw, s_xvs_gathered, s_xvs_cpu;
 
 static int switch_default_on(const char *name)
@@ -4313,15 +4316,96 @@ static uint8_t *s_xvc_buf;
 static size_t s_xvc_cap;
 static uint64_t s_xvs_packed;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define XVC_PREFETCH(p) __builtin_prefetch(p)
+#else
+#define XVC_PREFETCH(p) ((void)(p))
+#endif
+#define XVC_SLACK 16u                        /* bytes a copy may run over, source and destination */
+
+/* Copy nv vertices (s_xvs_uidx) of k attributes into s_xvc_buf a vertex at a
+ * time, attributes that lie side by side in both as one piece. Limits are
+ * checked once, for the lowest and the highest index. Each piece is copied in
+ * 16-byte steps that may run over its end: what they spoil (padding, the next
+ * piece, the next vertex) is written after them. 0: a vertex reads outside its
+ * memory or too near its end; the caller copies, and checks, one by one. */
+static int xvs_pack_rows(const uint32_t *src_off, const uint32_t *src_stride, const uint32_t *fbs,
+                         const uint32_t *doff, const uint8_t *is_const, uint32_t k, uint32_t nv,
+                         uint32_t cstride)
+{
+    struct { const uint8_t *src; uint32_t stride, doff, bytes, fetch; } op[16];
+    const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
+    uint32_t nop = 0, i, j, p, lo = 0xFFFFFFFFu, hi = 0;
+    uint8_t *dst = s_xvc_buf;
+
+    for (i = 0; i < nv; i++) {
+        uint32_t v = s_xvs_uidx[i];
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+    }
+    for (j = 0; j < k; j++) {
+        uint64_t a0, a1;
+
+        if (is_const[j])
+            continue;
+        a0 = (uint64_t)src_off[j] + (uint64_t)lo * src_stride[j];
+        a1 = (uint64_t)src_off[j] + (uint64_t)hi * src_stride[j] + fbs[j] + XVC_SLACK;
+        if (s_gpu.inline_active) {
+            if (a1 > (uint64_t)s_gpu.inline_count * 4u)
+                return 0;
+        } else if (!(a1 <= (uint64_t)XBOX_CONTIG_SIZE
+                     || (a0 >= XBOX_CONTIG_BASE
+                         && a1 <= (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE))) {
+            return 0;
+        }
+        if (nop && op[nop - 1].stride == src_stride[j]) {
+            const uint8_t *s = (s_gpu.inline_active ? (const uint8_t *)s_gpu.inline_buf : mem) + src_off[j];
+            if (s == op[nop - 1].src + (doff[j] - op[nop - 1].doff)) {
+                op[nop - 1].bytes = doff[j] - op[nop - 1].doff + fbs[j];
+                continue;
+            }
+        }
+        op[nop].src = (s_gpu.inline_active ? (const uint8_t *)s_gpu.inline_buf : mem) + src_off[j];
+        op[nop].stride = src_stride[j];
+        op[nop].doff = doff[j];
+        op[nop].bytes = fbs[j];
+        op[nop].fetch = 1;
+        for (p = 0; p < nop; p++)            /* the same vertex, already on its way */
+            if (op[p].fetch && op[p].stride == src_stride[j]
+                && (uintptr_t)op[p].src / 64 == (uintptr_t)op[nop].src / 64)
+                op[nop].fetch = 0;
+        nop++;
+    }
+    for (i = 0; i < nv; i++, dst += cstride) {
+        uint32_t v = s_xvs_uidx[i];
+        uint32_t ahead = i + 6 < nv ? s_xvs_uidx[i + 6] : v;
+
+        for (j = 0; j < nop; j++) {
+            const uint8_t *s = op[j].src + (size_t)v * op[j].stride;
+            uint8_t *d = dst + op[j].doff;
+
+            if (op[j].fetch)
+                XVC_PREFETCH(op[j].src + (size_t)ahead * op[j].stride);
+            memcpy(d, s, 16);
+            for (p = 16; p < op[j].bytes; p += 16)
+                memcpy(d + p, s + p, 16);
+        }
+    }
+    return 1;
+}
+
 static int xvs_pack(Nv2aXVsBatch *vb, uint32_t n, uint32_t mask, uint32_t *count)
 {
     const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
     uint32_t a, k = 0, ns = 0, i, j, nv = 0, cstride = 0, nvar = 0;
     uint32_t src_off[16], src_stride[16], fbs[16], doff[16];
-    static int pack_on = -1;
+    uint8_t is_const[16];
+    static int pack_on = -1, rows_on = -1;
 
     if (pack_on < 0)
         pack_on = switch_default_on("RECOMP_GPU_VSH_PACK");
+    if (rows_on < 0)
+        rows_on = switch_default_on("RECOMP_GPU_VSH_ROWS");
     if (!pack_on || !n || !s_xbackend->vsh_raw_ok || !s_xbackend->vsh_raw_ok())
         return 0;
     memset(vb, 0, sizeof *vb);
@@ -4347,6 +4431,7 @@ static int xvs_pack(Nv2aXVsBatch *vb, uint32_t n, uint32_t mask, uint32_t *count
             vb->in[k].stream = (uint8_t)ns;
             vb->in[k].conv = (uint8_t)(NV2A_XVS_CONST << 4 | 4);
             vb->in[k].offset = 0;
+            is_const[k] = 1;
             ns++;
             k++;
             continue;
@@ -4359,6 +4444,7 @@ static int xvs_pack(Nv2aXVsBatch *vb, uint32_t n, uint32_t mask, uint32_t *count
         src_stride[k] = at->stride;
         fbs[k] = fb;
         doff[k] = cstride;
+        is_const[k] = 0;
         vb->in[k].stream = 0;
         vb->in[k].conv = conv;
         vb->in[k].offset = (uint16_t)cstride;
@@ -4368,20 +4454,20 @@ static int xvs_pack(Nv2aXVsBatch *vb, uint32_t n, uint32_t mask, uint32_t *count
     if (!k || cstride > 2048u)
         return 0;
     if (++s_xvs_batch == 0) {
-        memset(s_xvs_stamp, 0, sizeof s_xvs_stamp);
+        memset(s_xvs_ent, 0, sizeof s_xvs_ent);
         s_xvs_batch = 1;
     }
     for (i = 0; i < n; i++) {
         uint32_t idx = s_gpu.idx[i], l;
-        if (idx < XVS_CACHE && s_xvs_stamp[idx] == s_xvs_batch) {
-            s_xvs_map[i] = s_xvs_slot[idx];
+        if (idx < XVS_CACHE && s_xvs_ent[idx].stamp == s_xvs_batch) {
+            s_xvs_map[i] = s_xvs_ent[idx].slot;
             continue;
         }
         l = nv++;
         s_xvs_uidx[l] = idx;
         if (idx < XVS_CACHE) {
-            s_xvs_stamp[idx] = s_xvs_batch;
-            s_xvs_slot[idx] = l;
+            s_xvs_ent[idx].stamp = s_xvs_batch;
+            s_xvs_ent[idx].slot = l;
         }
         s_xvs_map[i] = l;
     }
@@ -4389,13 +4475,15 @@ static int xvs_pack(Nv2aXVsBatch *vb, uint32_t n, uint32_t mask, uint32_t *count
         size_t want = (size_t)nv * cstride;
         if (want > (8u << 20))
             return 0;
-        if (want > s_xvc_cap) {
-            uint8_t *b = (uint8_t *)realloc(s_xvc_buf, want);
+        if (want + XVC_SLACK > s_xvc_cap) {
+            uint8_t *b = (uint8_t *)realloc(s_xvc_buf, want + XVC_SLACK);
             if (!b)
                 return 0;
             s_xvc_buf = b;
-            s_xvc_cap = want;
+            s_xvc_cap = want + XVC_SLACK;
         }
+        if (rows_on && xvs_pack_rows(src_off, src_stride, fbs, doff, is_const, k, nv, cstride))
+            k = 0;                           /* done: nothing left for the loop below */
         for (j = 0; j < k; j++) {
             uint8_t *dst = s_xvc_buf + doff[j];
             if ((vb->in[j].conv >> 4) == NV2A_XVS_CONST)
@@ -4491,14 +4579,14 @@ static int gpu_vsh_batch(void)
             s_xvs_in_cap = want;
         }
         if (++s_xvs_batch == 0) {
-            memset(s_xvs_stamp, 0, sizeof s_xvs_stamp);
+            memset(s_xvs_ent, 0, sizeof s_xvs_ent);
             s_xvs_batch = 1;
         }
         for (i = 0; i < n; i++) {
             uint32_t idx = s_gpu.idx[i], l;
             float *dst;
-            if (idx < XVS_CACHE && s_xvs_stamp[idx] == s_xvs_batch) {
-                s_xvs_map[i] = s_xvs_slot[idx];
+            if (idx < XVS_CACHE && s_xvs_ent[idx].stamp == s_xvs_batch) {
+                s_xvs_map[i] = s_xvs_ent[idx].slot;
                 continue;
             }
             l = nv++;
@@ -4515,8 +4603,8 @@ static int gpu_vsh_batch(void)
                 dst += 4;
             }
             if (idx < XVS_CACHE) {
-                s_xvs_stamp[idx] = s_xvs_batch;
-                s_xvs_slot[idx] = l;
+                s_xvs_ent[idx].stamp = s_xvs_batch;
+                s_xvs_ent[idx].slot = l;
             }
             s_xvs_map[i] = l;
         }
@@ -5805,9 +5893,11 @@ int nv2a_pb_exec_index_runs_enabled(void)
     if (enabled < 0) {
         const char *value = getenv("RECOMP_PB_INDEX_RUNS");
 
-        if (!value || !*value || strcmp(value, "0") == 0) {
+        if (value && strcmp(value, "0") == 0) {
             enabled = 0;
-        } else if (strcmp(value, "1") == 0) {
+        } else if (!value || !*value || strcmp(value, "1") == 0) {
+            /* On by default: half the words of a busy Halo 2 frame are indices
+             * (counted on Cairo Station, 2026-12-25). */
             enabled = 1;
         } else {
             fprintf(stderr, "[PB-INDEX-RUN] RECOMP_PB_INDEX_RUNS must be 0 or 1\n");
@@ -5816,7 +5906,7 @@ int nv2a_pb_exec_index_runs_enabled(void)
         if (enabled && nv2a_gpu_audit_enabled()) {
             enabled = 0;
             fprintf(stderr, "[PB-INDEX-RUN] scalar dispatch retained while GPU audit is enabled\n");
-        } else if (enabled) {
+        } else if (enabled && value) {
             fprintf(stderr, "[PB-INDEX-RUN] non-incrementing index runs enabled\n");
         }
     }
@@ -5852,10 +5942,14 @@ int nv2a_pb_exec_index_run(uint32_t method, const uint32_t *params,
         buffered = (NV_MAX_INDICES - s_gpu.idx_count) / 2;
         if (buffered > count)
             buffered = count;
-        for (i = 0; i < buffered; i++) {
-            uint32_t word = params[i];
-            s_gpu.idx[s_gpu.idx_count++] = (uint16_t)(word & 0xFFFFu);
-            s_gpu.idx[s_gpu.idx_count++] = (uint16_t)(word >> 16);
+        {
+            uint32_t *d = s_gpu.idx + s_gpu.idx_count;
+            for (i = 0; i < buffered; i++) {
+                uint32_t word = params[i];
+                d[i * 2] = word & 0xFFFFu;
+                d[i * 2 + 1] = word >> 16;
+            }
+            s_gpu.idx_count += buffered * 2;
         }
         s_index_run_indices += (uint64_t)buffered * 2;
     } else {
@@ -5895,8 +5989,126 @@ int nv2a_pb_exec_constant_word(uint32_t method, uint32_t param)
     return 1;
 }
 
+/* A run of SET_TRANSFORM_PROGRAM or SET_TRANSFORM_CONSTANT words on the 3D
+ * subchannel (method .. method + 4 * n inside one of the two ranges): what the
+ * dispatcher does with each, in one go. 0: not taken, send them one by one. */
+int nv2a_pb_exec_transform_run(uint32_t method, const uint32_t *params, uint32_t n)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_PB_CONST_FAST");
+        on = !(e && e[0] == '0') && !nv2a_gpu_audit_enabled();
+    }
+    if (!on || !s_exec_inited || !n || s_frame_stats_on > 0)
+        return 0;
+    memcpy(&s_reg[(method & 0x1FFCu) / 4], params, n * 4u);
+    if (method >= 0x0B80u)
+        nv2a_vsh_constant_words(params, n);
+    else
+        nv2a_vsh_program_words(params, n);
+    return 1;
+}
+
+/* What most state words come to, looked up instead of found through the early
+ * checks, the switch and the ladder of its default case. */
+enum { FAST_NONE, FAST_STORE, FAST_ATTR_OFFSET, FAST_ATTR_FORMAT, FAST_IMM };
+static uint8_t s_fast_kind[0x800];
+static uint32_t *s_fast_dst[0x800];
+static int s_fast_ready;                /* 1: the table may be used */
+
+static void fast_store(uint32_t method, uint32_t *dst, uint32_t n)
+{
+    uint32_t i;
+    for (i = 0; i < n; i++) {
+        s_fast_kind[method / 4 + i] = FAST_STORE;
+        s_fast_dst[method / 4 + i] = dst + i;
+    }
+}
+
+static void fast_init(void)
+{
+    uint32_t m;
+
+    fast_store(NV097_SET_COLOR_CLEAR_VALUE, &s_gpu.clear_color, 1);
+    fast_store(NV097_SET_BLEND_ENABLE, &s_gpu.blend_enable, 1);
+    fast_store(NV097_SET_BLEND_EQUATION, &s_gpu.blend_equation, 1);
+    fast_store(NV097_SET_BLEND_COLOR, &s_gpu.blend_color, 1);
+    fast_store(NV097_SET_BLEND_FUNC_SFACTOR, &s_gpu.blend_sfactor, 1);
+    fast_store(NV097_SET_BLEND_FUNC_DFACTOR, &s_gpu.blend_dfactor, 1);
+    fast_store(0x0358, &s_gpu.color_mask, 1);
+    fast_store(0x0288, &s_gpu.rc.final0, 1);
+    fast_store(0x028C, &s_gpu.rc.final1, 1);
+    fast_store(0x1E20, &s_gpu.rc.final_c0, 1);
+    fast_store(0x1E24, &s_gpu.rc.final_c1, 1);
+    fast_store(0x1E70, &s_gpu.rc.stage_program, 1);
+    fast_store(0x17F8, &s_gpu.clip_plane_mode, 1);
+    fast_store(0x0300, &s_gpu.alpha_test, 1);
+    fast_store(0x033C, &s_gpu.alpha_func, 1);
+    fast_store(0x0340, &s_gpu.alpha_ref, 1);
+    fast_store(0x02A4, &s_gpu.fog_enable, 1);
+    fast_store(0x02A8, &s_gpu.fog_color, 1);
+    fast_store(0x029C, &s_gpu.fog_mode, 1);
+    fast_store(0x030C, &s_gpu.depth_test, 1);
+    fast_store(0x0354, &s_gpu.depth_func, 1);
+    fast_store(0x035C, &s_gpu.depth_mask, 1);
+    fast_store(0x0214, &s_gpu.zeta_offset, 1);
+    fast_store(0x1D8C, &s_gpu.zstencil_clear, 1);
+    fast_store(0x0260, s_gpu.rc.alpha_icw, 8);
+    fast_store(0x0AC0, s_gpu.rc.color_icw, 8);
+    fast_store(0x1E40, s_gpu.rc.color_ocw, 8);
+    fast_store(0x0AA0, s_gpu.rc.alpha_ocw, 8);
+    fast_store(0x0A60, s_gpu.rc.factor0, 8);
+    fast_store(0x0A80, s_gpu.rc.factor1, 8);
+    for (m = 0; m < NV_VERTEX_ATTRS; m++) {
+        s_fast_kind[NV097_SET_VERTEX_DATA_ARRAY_OFFSET / 4 + m] = FAST_ATTR_OFFSET;
+        s_fast_kind[NV097_SET_VERTEX_DATA_ARRAY_FORMAT / 4 + m] = FAST_ATTR_FORMAT;
+    }
+    /* SET_VERTEX_DATA2F/2S/4UB/4S/4F: current vertex values, no case of their own */
+    for (m = NV097_SET_VERTEX_DATA2F_M; m < 0x1B00u; m += 4)
+        s_fast_kind[m / 4] = FAST_IMM;
+    s_fast_ready = 1;
+}
+
+/* 1: done, exactly as the dispatcher would have. */
+static int fast_method(uint32_t method, uint32_t param)
+{
+    uint32_t r = method / 4;
+
+    switch (s_fast_kind[r]) {
+    case FAST_STORE:
+        s_reg[r] = param;
+        *s_fast_dst[r] = param;
+        return 1;
+    case FAST_ATTR_OFFSET:
+        s_reg[r] = param;
+        s_gpu.attr[r - NV097_SET_VERTEX_DATA_ARRAY_OFFSET / 4].offset = dma_resolve(param);
+        return 1;
+    case FAST_ATTR_FORMAT: {
+        VertexAttr *a = &s_gpu.attr[r - NV097_SET_VERTEX_DATA_ARRAY_FORMAT / 4];
+        s_reg[r] = param;
+        a->type   =  param        & 0x0F;
+        a->size   = (param >> 4)  & 0x0F;
+        if (a->size == 7)                       /* SIZE_3W */
+            a->size = 3;
+        a->stride = (param >> 8)  & 0xFF;
+        return 1;
+    }
+    case FAST_IMM:
+        s_reg[r] = param;
+        if (!imm_vertex_method(method, param))
+            note_unhandled(0, method, param);
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 {
+    if (s_fast_ready > 0 && subch == 0 && method < 0x2000u && !(method & 3u)
+        && s_ftrace != 2 && fast_method(method, param))
+        return;
     GPU_AUDIT(nv2a_gpu_audit_method(subch, method, param));
     /* BACK_END_WRITE_SEMAPHORE_RELEASE. The title's pointer already names the
      * semaphore word; SET_SEMAPHORE_OFFSET is not added (in X-Men Legends it
@@ -5990,6 +6202,13 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     static int verbose = -1;
     if (verbose < 0)
         verbose = getenv("RECOMP_PB_EXEC_VERBOSE") != NULL;
+    if (!s_fast_ready) {
+        const char *e = getenv("RECOMP_PB_METHOD_FAST");
+        if (verbose || nv2a_gpu_audit_enabled() || (e && e[0] == '0'))
+            s_fast_ready = -1;
+        else
+            fast_init();
+    }
     if (verbose) {
         static int shown[8];
         int slot = -1;
@@ -7028,7 +7247,7 @@ void nv2a_pb_exec_report(void)
     flip_hold_report();
     nv2a_census_write();
     GPU_AUDIT(nv2a_gpu_audit_write());
-    if (nv2a_pb_exec_index_runs_enabled())
+    if (getenv("RECOMP_PB_INDEX_RUNS") && nv2a_pb_exec_index_runs_enabled())
         fprintf(stderr, "[PB-INDEX-RUN] calls=%llu words16=%llu words32=%llu"
                         " indices_buffered=%llu\n",
                 (unsigned long long)s_index_run_calls,

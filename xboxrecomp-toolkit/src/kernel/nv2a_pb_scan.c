@@ -48,6 +48,8 @@ extern int nv2a_pb_exec_constant_word(uint32_t method, uint32_t param);
 extern int nv2a_pb_exec_index_runs_enabled(void);
 extern int nv2a_pb_exec_index_run(uint32_t method, const uint32_t *params,
                                   uint32_t count);
+extern int nv2a_pb_exec_transform_run(uint32_t method, const uint32_t *params,
+                                      uint32_t n);
 extern void nv2a_pb_exec_report(void);
 extern void nv2a_pb_exec_walk_begin(void);
 
@@ -327,6 +329,43 @@ void nv2a_pb_resync(uint32_t get_phys)
  * executor, up to PUT. */
 static void pb_consume(const uint8_t *mem, uint32_t put, uint32_t *words)
 {
+    /* Executing without the survey: runs of indices, shader constants and
+     * program words go over in one call each. The subroutine state is read
+     * for the methods that can ask for it (nv2a_pb_scan_in_call: a flip),
+     * not twice a word. */
+    if (s_exec_enabled > 0 && s_scan_enabled != 1) {
+        while (s_pend_left && s_get < PB_RAM_BYTES && s_get != put) {
+            uint32_t m = s_pend_noninc ? s_pend_method : s_pend_method + s_pend_i * 4;
+            const uint32_t *p = (const uint32_t *)(mem + (0x80000000u | s_get));
+            uint32_t run = 0, n = s_pend_left;
+            uint32_t contiguous = s_get < put ? (put - s_get) / 4
+                                              : (PB_RAM_BYTES - s_get) / 4;
+
+            if (n > contiguous)
+                n = contiguous;
+            if (s_pend_noninc) {
+                run = exec_index_run(s_pend_subch, m, p, n);
+            } else if (s_pend_subch == 0 && n > 1 && m >= 0x0B00u && m < 0x0C00u) {
+                uint32_t room = ((m < 0x0B80u ? 0x0B80u : 0x0C00u) - m) / 4;
+                if (n > room)
+                    n = room;
+                if (nv2a_pb_exec_transform_run(m, p, n))
+                    run = n;
+            }
+            if (!run) {
+                if (m < 0x0200u)
+                    s_in_call = (*s_dma_subroutine & NV2A_DMA_SUBROUTINE_STATE) != 0;
+                exec_word(s_pend_subch, m, *p);
+                run = 1;
+            }
+            s_get = (s_get + run * 4) & PB_PHYS_MASK;
+            s_pend_i += run;
+            s_pend_left -= run;
+            *words += run;
+        }
+        s_in_call = (*s_dma_subroutine & NV2A_DMA_SUBROUTINE_STATE) != 0;
+        return;
+    }
     while (s_pend_left && s_get < PB_RAM_BYTES && s_get != put) {
         uint32_t m = s_pend_noninc ? s_pend_method : s_pend_method + s_pend_i * 4;
         uint32_t param = *(const uint32_t *)(mem + (0x80000000u | s_get));
