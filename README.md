@@ -490,6 +490,11 @@ playlist. Players join it from **System Link** like any game, including xemu, Xb
   `min_players`, `start_delay`, `countdown`, `shuffle`, `bots` (0-3 bots that fill the lobby
   and leave to make room, up to `bot_limit`) and a `[playlist]` of
   `<n>=<game type> | <map> [| score=N] [| time=M]` lines.
+- **More bots** than one copy's four: a second server with `join=1` in `[server]` is a player, not a
+  host. It joins the first System Link game listed with its bots (`bots=4`: its own player is one
+  too). Joined players start on red and a host evens out only its own bots, so `join_team=blue` (or
+  `red`) puts the joining server's players on that team in team games: a host with `bots=3` and
+  `host=spectator`, a joining server with four bots and `join_team=blue`, and one person make 4v4.
 - **Map vote** (from 1.2.7): after a match the players choose the next map from three cards. `vote` is the
   seconds to vote (0 turns it off) and `vote_from` what is offered; both are on the web page too.
 - A web page (`[web]` `port`, default 8080) shows the lobby and players, edits the playlist,

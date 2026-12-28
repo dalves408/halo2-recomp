@@ -128,6 +128,8 @@ static int srv_next_entry(void)
     return s_order[s_order_i];
 }
 static int s_join;           /* [server] join=1: a client with bots, not a host */
+static int s_join_team = -1; /* [server] join_team=red|blue: with join=1, this PC's players go to that team in the lobby
+                              * (the host only evens out its own bots, and joined players start on red); -1: left alone */
 static int s_trace_player;   /* dev: [server] trace_player=1 */
 static volatile LONG s_team_game;   /* the playlist entry is a team game (variant flags +0x48 bit 0) */
 static int s_bots;           /* [server] bots=0..4: bot players on this PC (pads 2-4; 4 = the server's own player too) */
@@ -335,6 +337,8 @@ static const SrvIniKey s_ini_keys[] = {
                                          "; type. Or game types, comma-separated (Slayer, Team Slayer): any map with one of them." },
     { "server", "score", "-1", "Score to win, for playlist entries without score= (-1: the game type's own)." },
     { "server", "time", "-1", "Time limit in minutes, for entries without time= (-1: the game type's own, 0: none)." },
+    { "server", "join_team", "", "With join=1 (this PC joins another server's lobby with its bots instead of hosting):\n"
+                                 "; red or blue puts this PC's players on that team in team games. Empty: left alone." },
     { "server", "peers", "", "Players' addresses over a VPN (Tailscale, ZeroTier, NetBird), which does not carry\n"
                              "; the LAN broadcast: host or host:port, comma-separated. Empty: only the LAN and\n"
                              "; players heard from." },
@@ -483,6 +487,11 @@ static void load_config(void)
     /* [server] join=1 (dev, 2026-12-08: the user's Origin bots play on the Unraid server): this PC joins the first
      * System Link game listed instead of hosting; its bots (bots=4: its own player too) play there. H2_TEST_JOIN=1 too. */
     s_join = GetPrivateProfileIntA("server", "join", 0, s_ini) || getenv("H2_TEST_JOIN");
+    {   /* [server] join_team=red|blue (or 0|1): this PC's players ask for that team in the host's lobby */
+        char v[16];
+        GetPrivateProfileStringA("server", "join_team", "", v, sizeof v, s_ini);
+        s_join_team = !_stricmp(v, "red") || !strcmp(v, "0") ? 0 : !_stricmp(v, "blue") || !strcmp(v, "1") ? 1 : -1;
+    }
     s_bots = GetPrivateProfileIntA("server", "bots", 0, s_ini);
     if (s_bots < 0) s_bots = 0;
     if (s_bots > 4) s_bots = 4;
@@ -1195,6 +1204,7 @@ static void trace_player(void)
 
 /* the network update, every frame on the game thread */
 static void balance_teams(void);
+static void join_team_apply(void);
 static void host_name_apply(void);
 void h2_server_frame(void)
 {
@@ -1202,6 +1212,7 @@ void h2_server_frame(void)
     if (s_trace_player) trace_player();
     if (s_want_setup && !s_setup_done && s_in_lobby) { do_setup(); InterlockedExchange(&s_setup_done, 1); }
     if (s_in_lobby) balance_teams();
+    if (s_in_lobby && s_join) join_team_apply();
     host_name_apply();
     if (s_want_start && !s_start_done && s_in_lobby) {
         do_start();
@@ -1318,6 +1329,31 @@ static void balance_teams(void)
     if (strcmp(line, said)) {
         snprintf(said, sizeof said, "%s", line);
         srv_log("teams: %s (red %d, blue %d in all)\n", line[0] ? line : "no bots on this PC", cnt[0], cnt[1]);
+    }
+}
+
+/* join=1 with join_team=red|blue (2026-12-28): this PC's players (its bots, and its own player) ask for that team, the
+ * same byte a person's own team choice sets (see above). Joined players start on red and the host evens out only
+ * its own bots, so a PC that joins with four bots and join_team=blue makes 4v4 against one person plus the host's
+ * three bots. In a game without teams the session gives out the teams itself and this byte does nothing. */
+static void join_team_apply(void)
+{
+    static DWORD t;
+    static int said = -2;
+    uint32_t k;
+    int n = 0;
+    DWORD now = GetTickCount();
+    if (s_join_team < 0 || now - t < 500) return;
+    t = now;
+    for (k = 0; k < 4; k++) {
+        uint32_t u = 0x4DA13C + k * 0xD0;
+        if (!MEM16(u)) continue;
+        if (MEM8(u + 0x7C) != s_join_team) MEM8(u + 0x7C) = (uint8_t)s_join_team;
+        n++;
+    }
+    if (n * 2 + s_join_team != said) {
+        said = n * 2 + s_join_team;
+        srv_log("join: %d player(s) on this PC asked for the %s team\n", n, s_join_team ? "blue" : "red");
     }
 }
 
