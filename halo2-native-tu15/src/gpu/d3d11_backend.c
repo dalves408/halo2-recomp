@@ -13057,6 +13057,8 @@ static int arb_ensure(const Surf *sf)
     return 1;
 }
 
+static uint32_t arbdbg_sum(uint32_t va, uint32_t pitch, uint32_t h);   /* below: RECOMP_ARB_DEBUG */
+
 /* Write the pending frame into guest memory (it finished on the GPU a frame ago). */
 static void arb_complete(void)
 {
