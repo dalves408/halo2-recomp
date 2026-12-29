@@ -418,13 +418,15 @@ static int in_names(const char *list, const char *nm)
     }
     return 0;
 }
-/* The choices: up to three with different maps, not the one just played, none this server lacks, or nobody in the lobby has.
+/* The choices: up to three with different maps, not the one just played, none this server lacks, or nobody in the lobby has;
+ * different game types first, repeats only when there are not enough (2026-12-28: a playlist of mostly Team Slayer
+ * offered three Team Slayer choices about one vote in five).
  * [server] vote_from: playlist = its entries; any = any map with any game type; else game types: any map with one of them. */
 static int vote_pick(void)
 {
     WebLobbyPlayer pl[16];
     char type[H2_VOTE_MAX][48], map[H2_VOTE_MAX][48], leaf[H2_VOTE_MAX][48], from[sizeof s_vote_from], nm[64];
-    int ord[200], n = 0, i, k, m = 0, np = lobby_list(pl, 16), any, nt = 0;
+    int ord[200], n = 0, i, k, m = 0, np = lobby_list(pl, 16), any, nt = 0, pass;
     uint32_t t = 0, e = 0, ty = MEM32(0x52D4A4), ntab = 0, types[200];
     SrvEntry c;
     EnterCriticalSection(&s_list_cs);
@@ -444,6 +446,7 @@ static int vote_pick(void)
     }
     for (i = 0; i < n; i++) ord[i] = i;
     for (i = n - 1; i > 0; i--) { int j = (int)(srv_rand() % (unsigned)(i + 1)), x = ord[i]; ord[i] = ord[j]; ord[j] = x; }
+    for (pass = 0; pass < 2; pass++)
     for (i = 0; i < n && m < H2_VOTE_MAX; i++) {
         if (nt) {
             uint32_t a = e + (uint32_t)ord[i] * 0xC64;
@@ -463,6 +466,7 @@ static int vote_pick(void)
         if (find_map(c.map, nm, sizeof nm) < 0) continue;       /* nm: the game's own name for it */
         for (k = 0; k < m; k++) if (!_stricmp(map[k], nm)) break;
         if (k < m || !_stricmp(nm, s_vote_last) || map_missing(c.map, pl, np, 1)) continue;
+        if (!pass) { for (k = 0; k < m; k++) if (!_stricmp(type[k], c.type)) break; if (k < m) continue; }
         snprintf(type[m], sizeof type[m], "%s", c.type);
         snprintf(map[m], sizeof map[m], "%.47s", nm);
         map_file(nm, leaf[m], sizeof leaf[m]);
