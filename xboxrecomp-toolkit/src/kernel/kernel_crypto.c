@@ -500,7 +500,8 @@ ULONG __stdcall xbox_XcModExp(PULONG Result, PULONG Base, PULONG Exponent, PULON
  * triple DES in CBC mode through these. The key table is the title's opaque
  * buffer (XC_SERVICE_DES_TABLESIZE 0x80, DES3 0x180); here it holds a tag,
  * the cipher and the raw key, and the work is done by BCrypt in ECB mode
- * with the chaining done here. Key handles are cached by key.
+ * with the chaining done here (key handles cached by key), or by the
+ * software cipher below where there is no BCrypt or it has no ECB mode.
  * Operation: 1 encrypts, 0 decrypts. Cipher: 0 DES, 1 triple DES.
  * ============================================================================ */
 
@@ -532,61 +533,16 @@ VOID __stdcall xbox_XcKeyTable(ULONG CipherSelect, PVOID KeyTable, const UCHAR* 
     memcpy(t->key, Key, CipherSelect ? 24u : 8u);
 }
 
-#if defined(_WIN32)
-typedef struct { uint32_t cipher; UCHAR key[24]; BCRYPT_KEY_HANDLE h; } DesKeyEnt;
-
-static BCRYPT_KEY_HANDLE des_key(const DesTable *t)
-{
-    static BCRYPT_ALG_HANDLE alg[2];
-    static DesKeyEnt cache[16];
-    static unsigned next;
-    static SRWLOCK lock = SRWLOCK_INIT;
-    BCRYPT_KEY_HANDLE h = NULL;
-    unsigned i;
-
-    AcquireSRWLockExclusive(&lock);
-    for (i = 0; i < 16; i++)
-        if (cache[i].h && cache[i].cipher == t->cipher && !memcmp(cache[i].key, t->key, sizeof t->key)) {
-            h = cache[i].h;
-            goto out;
-        }
-    if (!alg[t->cipher]) {
-        if (BCryptOpenAlgorithmProvider(&alg[t->cipher], t->cipher ? BCRYPT_3DES_ALGORITHM : BCRYPT_DES_ALGORITHM, NULL, 0) != 0)
-            goto out;
-        BCryptSetProperty(alg[t->cipher], BCRYPT_CHAINING_MODE, (PUCHAR)BCRYPT_CHAIN_MODE_ECB,
-                          sizeof(BCRYPT_CHAIN_MODE_ECB), 0);
-    }
-    if (BCryptGenerateSymmetricKey(alg[t->cipher], &h, NULL, 0, (PUCHAR)t->key, t->cipher ? 24u : 8u, 0) != 0) {
-        h = NULL;
-        goto out;
-    }
-    i = next++ % 16u;
-    if (cache[i].h)
-        BCryptDestroyKey(cache[i].h);
-    cache[i].cipher = t->cipher;
-    memcpy(cache[i].key, t->key, sizeof t->key);
-    cache[i].h = h;
-out:
-    ReleaseSRWLockExclusive(&lock);
-    return h;
-}
-
-static void des_block(const DesTable *t, UCHAR *out, const UCHAR *in, int encrypt)
-{
-    BCRYPT_KEY_HANDLE h = (t && t->tag == DES_TAG) ? des_key(t) : NULL;
-    UCHAR buf[8];
-    ULONG got = 0;
-    memcpy(buf, in, 8);
-    if (!h) { memcpy(out, buf, 8); return; }
-    if (encrypt)
-        BCryptEncrypt(h, buf, 8, NULL, NULL, 0, out, 8, &got, 0);
-    else
-        BCryptDecrypt(h, buf, 8, NULL, NULL, 0, out, 8, &got, 0);
-}
+/* Software DES / triple DES (FIPS 46-3): the POSIX builds' only one, and the Windows builds' where BCrypt has no ECB
+ * mode for DES. XNet's System Link traffic is DES/3DES-CBC under the title's LAN key, and a pass-through here left the
+ * Linux dedicated server unable to read or answer any search (2026-12-08). Wine's BCrypt (Proton) ignores
+ * ChainingModeECB for DES, and its CBC then divided by zero in libnettle at the first System Link packet, which closed
+ * the game (2026-12-28). Triple DES is EDE with keys K1, K2, K3 (24 bytes), as BCrypt's 3DES. */
+#if defined(_MSC_VER)
+#define DES_TLS __declspec(thread)
 #else
-/* Software DES / triple DES (FIPS 46-3) for POSIX builds: XNet's System Link traffic is DES/3DES-CBC under the
- * title's LAN key, and a pass-through here left the Linux dedicated server unable to read or answer any search
- * (2026-12-08). Triple DES is EDE with keys K1, K2, K3 (24 bytes), as BCrypt's 3DES. */
+#define DES_TLS __thread
+#endif
 static const uint8_t des_ip[64] = { 58,50,42,34,26,18,10,2,60,52,44,36,28,20,12,4,62,54,46,38,30,22,14,6,64,56,48,40,32,24,16,8,
                                     57,49,41,33,25,17,9,1,59,51,43,35,27,19,11,3,61,53,45,37,29,21,13,5,63,55,47,39,31,23,15,7 };
 static const uint8_t des_fp[64] = { 40,8,48,16,56,24,64,32,39,7,47,15,55,23,63,31,38,6,46,14,54,22,62,30,37,5,45,13,53,21,61,29,
@@ -645,11 +601,11 @@ static uint64_t des_one(uint64_t blk, const uint64_t sk[16], int encrypt)
     }
     return des_perm(((uint64_t)r << 32) | l, 64, des_fp, 64);
 }
-static void des_block(const DesTable *t, UCHAR *out, const UCHAR *in, int encrypt)
+static void des_block_soft(const DesTable *t, UCHAR *out, const UCHAR *in, int encrypt)
 {
-    static __thread uint64_t sk[3][16];
-    static __thread UCHAR last_key[24];
-    static __thread int last_valid = -1;
+    static DES_TLS uint64_t sk[3][16];
+    static DES_TLS UCHAR last_key[24];
+    static DES_TLS int last_valid = -1;
     uint64_t b = 0;
     int i;
     if (!t || t->tag != DES_TAG) { memmove(out, in, 8); return; }
@@ -663,6 +619,72 @@ static void des_block(const DesTable *t, UCHAR *out, const UCHAR *in, int encryp
     else if (encrypt) b = des_one(des_one(des_one(b, sk[0], 1), sk[1], 0), sk[2], 1);
     else b = des_one(des_one(des_one(b, sk[2], 0), sk[1], 1), sk[0], 0);
     for (i = 7; i >= 0; i--) { out[i] = (UCHAR)b; b >>= 8; }
+}
+
+#if defined(_WIN32)
+typedef struct { uint32_t cipher; UCHAR key[24]; BCRYPT_KEY_HANDLE h; } DesKeyEnt;
+
+static BCRYPT_KEY_HANDLE des_key(const DesTable *t)
+{
+    static BCRYPT_ALG_HANDLE alg[2];
+    static volatile LONG no_ecb[2];     /* this BCrypt has no ECB mode for the cipher: des_block_soft does it */
+    static DesKeyEnt cache[16];
+    static unsigned next;
+    static SRWLOCK lock = SRWLOCK_INIT;
+    BCRYPT_KEY_HANDLE h = NULL;
+    unsigned i;
+
+    if (no_ecb[t->cipher])
+        return NULL;
+    AcquireSRWLockExclusive(&lock);
+    for (i = 0; i < 16; i++)
+        if (cache[i].h && cache[i].cipher == t->cipher && !memcmp(cache[i].key, t->key, sizeof t->key)) {
+            h = cache[i].h;
+            goto out;
+        }
+    if (!alg[t->cipher]) {
+        if (BCryptOpenAlgorithmProvider(&alg[t->cipher], t->cipher ? BCRYPT_3DES_ALGORITHM : BCRYPT_DES_ALGORITHM, NULL, 0) != 0)
+            goto out;
+        /* Wine's BCrypt refuses ECB for DES and stays in CBC, which with no vector divides by zero (libnettle) */
+        if (BCryptSetProperty(alg[t->cipher], BCRYPT_CHAINING_MODE, (PUCHAR)BCRYPT_CHAIN_MODE_ECB,
+                              sizeof(BCRYPT_CHAIN_MODE_ECB), 0) != 0) {
+            BCryptCloseAlgorithmProvider(alg[t->cipher], 0);
+            alg[t->cipher] = NULL;
+            no_ecb[t->cipher] = 1;
+            goto out;
+        }
+    }
+    if (BCryptGenerateSymmetricKey(alg[t->cipher], &h, NULL, 0, (PUCHAR)t->key, t->cipher ? 24u : 8u, 0) != 0) {
+        h = NULL;
+        goto out;
+    }
+    i = next++ % 16u;
+    if (cache[i].h)
+        BCryptDestroyKey(cache[i].h);
+    cache[i].cipher = t->cipher;
+    memcpy(cache[i].key, t->key, sizeof t->key);
+    cache[i].h = h;
+out:
+    ReleaseSRWLockExclusive(&lock);
+    return h;
+}
+
+static void des_block(const DesTable *t, UCHAR *out, const UCHAR *in, int encrypt)
+{
+    BCRYPT_KEY_HANDLE h = (t && t->tag == DES_TAG) ? des_key(t) : NULL;
+    UCHAR buf[8];
+    ULONG got = 0;
+    if (!h) { des_block_soft(t, out, in, encrypt); return; }    /* a table that is not one is copied there */
+    memcpy(buf, in, 8);
+    if (encrypt)
+        BCryptEncrypt(h, buf, 8, NULL, NULL, 0, out, 8, &got, 0);
+    else
+        BCryptDecrypt(h, buf, 8, NULL, NULL, 0, out, 8, &got, 0);
+}
+#else
+static void des_block(const DesTable *t, UCHAR *out, const UCHAR *in, int encrypt)
+{
+    des_block_soft(t, out, in, encrypt);
 }
 #endif
 
