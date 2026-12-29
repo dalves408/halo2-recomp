@@ -77,12 +77,17 @@ static void extras_page_shown(void);
 static const char *const TABS[8] = { "DISPLAY", "GRAPHICS", "GAMEPLAY", "NETWORK", "AUDIO", "CONTROLLER", "CONTROLS", "EXTRAS" };
 static const int TAB_ICON[8] = { UI_ICON_DISPLAY, UI_ICON_GRAPHICS, UI_ICON_GAMEPLAY, UI_ICON_NETWORK, UI_ICON_AUDIO,
                                  UI_ICON_CONTROLS, UI_ICON_KEYS, UI_ICON_EXTRAS };
-/* The settings tabs' art panel titles, and the help box's text while no setting is selected. */
-static const char *const PAGE_TITLE[6] = { "Display", "Graphics", "Gameplay", "Network", "Audio", "Controller" };
-static const char *const PAGE_ABOUT[6] = {
+/* The settings tabs' art panel titles, and the help box's text while no setting is selected. Only the first six
+ * pages draw them, but one for every tab (2026-12-28): draw_settings reads s_page again for the art panel, and a tab
+ * change between that and the page's own check (moving quickly to EXTRAS) read past a shorter table: in the
+ * clang-cl build the next bytes were floating-point constants, and the game crashed in strlen. */
+static const char *const PAGE_TITLE[8] = { "Display", "Graphics", "Gameplay", "Network", "Audio", "Controller", "Controls",
+                                           "Extras" };
+static const char *const PAGE_ABOUT[8] = {
     "How the game fills your screen.", "Picture quality and smoothness.",
     "The view, the HUD and the language.", "Playing with others over System Link.",
     "Volume, speakers and the room's echo.", "Which button does what while you play.",
+    "Keys and mouse.", "Your Map Pack disc's maps and bonus videos.",
 };
 
 static HWND s_game, s_hwnd;
