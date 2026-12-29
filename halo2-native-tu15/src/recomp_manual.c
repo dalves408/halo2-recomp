@@ -129,6 +129,29 @@ static void crt_x87_sinh(void) { g_fp_stack[g_fp_top & 7] = sinh(g_fp_stack[g_fp
 static void crt_x87_cosh(void) { g_fp_stack[g_fp_top & 7] = cosh(g_fp_stack[g_fp_top & 7]); g_esp += 4; }
 static void crt_x87_tanh(void) { g_fp_stack[g_fp_top & 7] = tanh(g_fp_stack[g_fp_top & 7]); g_esp += 4; }
 
+/* The same kind of fragment in the two-argument dispatcher (2026-12-28): fmod (0x0037DC00, table 0x0048C8CC) sends
+ * the case of a zero first argument to 0x00331F68, fstp st(0); fstp st(0); fldz; ret -- both arguments popped, 0
+ * returned. Not a function either, so the Windows build under Proton logged "[ICALL] Failed to resolve VA
+ * 0x00331F68" about 90 times a second in a match, and each time left both arguments on the x87 stack where the
+ * result should have been (the Linux build never reached it). The first few calls are logged with their arguments
+ * and the guest stack above the return address, to find what calls fmod with 0 there. */
+extern ptrdiff_t g_xbox_mem_offset;
+static void crt_x87_pop2_zero(void)
+{
+    static int logged;
+    if (logged < 5) {
+        const uint32_t *sp = (const uint32_t *)((uintptr_t)g_esp + g_xbox_mem_offset);
+        logged++;
+        fprintf(stderr, "[CRT] fmod(0, y) case: st0 %.9g st1 %.9g; stack %08X %08X %08X %08X %08X %08X%s\n",
+                g_fp_stack[g_fp_top & 7], g_fp_stack[(g_fp_top + 1) & 7], sp[0], sp[1], sp[2], sp[3], sp[4], sp[5],
+                logged == 5 ? " (no more of these)" : "");
+    }
+    g_fp_top = (g_fp_top + 2) & 7;                  /* fstp st(0) twice */
+    g_fp_top = (g_fp_top + 7) & 7;                  /* fldz */
+    g_fp_stack[g_fp_top] = 0.0;
+    g_esp += 4;                                     /* ret */
+}
+
 /* Case blocks of the switch in sub_0005B0B0 that have no function of their
  * own (src/h2_switch_cases.c). */
 extern void h2_case_0005B0DD(void);
@@ -143,6 +166,7 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
     if (xbox_va == 0x0037D370u) return crt_x87_sinh; /* TU 1.5 (1.0: 0x003732D0) */
     if (xbox_va == 0x0037D3C2u) return crt_x87_cosh; /* TU 1.5 (1.0: 0x00373322) */
     if (xbox_va == 0x0037D389u) return crt_x87_tanh; /* TU 1.5 (1.0: 0x003732E9) */
+    if (xbox_va == 0x00331F68u) return crt_x87_pop2_zero; /* fmod's zero first argument */
     if (xbox_va >= 0xFE000000u) {   /* account recovery (H2_ACCT): thread routine, step tick */
         recomp_func_t f = h2_account_kernel_override(xbox_va);
         if (f) return f;
