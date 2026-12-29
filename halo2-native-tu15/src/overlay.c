@@ -1968,14 +1968,38 @@ static void paint(void)
         ReleaseDC(s_hwnd, hdc);
         return;
     }
-    bm = CreateCompatibleBitmap(hdc, w, h);
-    old = SelectObject(mem, bm);
+    {   /* Every pixel opaque, and the whole window at the constant alpha (2026-12-28). GDI leaves each pixel's alpha
+         * at 0, which Windows ignores without AC_SRC_ALPHA; but this window is the quit prompt's too, whose
+         * per-pixel alpha makes Wine give it an ARGB visual, and from then on the compositor (KWin under
+         * Proton) showed the settings' zero alphas as they are: after one quit prompt, F1 opened an invisible menu
+         * that still took the input. */
+        BITMAPINFO bi;
+        unsigned int *px = NULL;
+        size_t i, n = (size_t)w * h;
+        memset(&bi, 0, sizeof bi);
+        bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bm = CreateDIBSection(hdc, &bi, DIB_RGB_COLORS, (void **)&px, NULL, 0);
+        if (!bm || !px) {
+            if (bm) DeleteObject(bm);
+            DeleteDC(mem);
+            ReleaseDC(s_hwnd, hdc);
+            return;
+        }
+        old = SelectObject(mem, bm);
 #ifndef H2_DOWNLOADER
-    if (video_playing())
-        extras_draw_player(mem, &cr);          /* a bonus video over the whole picture */
-    else
+        if (video_playing())
+            extras_draw_player(mem, &cr);      /* a bonus video over the whole picture */
+        else
 #endif
-    draw_settings(mem, w, h);
+        draw_settings(mem, w, h);
+        GdiFlush();
+        for (i = 0; i < n; i++)
+            px[i] |= 0xFF000000u;
+    }
     size.cx = w;
     size.cy = h;
     src.x = src.y = 0;
@@ -1983,6 +2007,7 @@ static void paint(void)
     memset(&blend, 0, sizeof blend);
     blend.BlendOp = AC_SRC_OVER;
     blend.SourceConstantAlpha = video_playing() ? 255 : 242;
+    blend.AlphaFormat = AC_SRC_ALPHA;           /* the pixels' alpha (all opaque) times the constant */
     UpdateLayeredWindow(s_hwnd, hdc, &dst, &size, mem, &src, 0, &blend, ULW_ALPHA);
     SelectObject(mem, old);
     DeleteObject(bm);
