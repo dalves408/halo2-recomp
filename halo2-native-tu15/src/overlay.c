@@ -945,12 +945,28 @@ int halo2_overlay_active(void)
     return InterlockedCompareExchange(&s_mode, 0, 0) != MODE_NONE;
 }
 
+/* Under Wine (Proton) a window that covers its whole monitor is made a fullscreen window, and with the game fullscreen
+ * the overlay covered it too: KWin then kept swapping the two fullscreen windows, and the picture flickered between the
+ * game and the menu (2026-12-28; windowed it did not). There the overlay stops one pixel short of the bottom. */
+static void wine_not_fullscreen(RECT *r)
+{
+    static int wine = -1;
+    MONITORINFO mi;
+    if (wine < 0) wine = GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") != NULL;
+    mi.cbSize = sizeof mi;
+    if (!wine || !GetMonitorInfoA(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST), &mi)) return;
+    if (r->left <= mi.rcMonitor.left && r->top <= mi.rcMonitor.top && r->right >= mi.rcMonitor.right &&
+        r->bottom >= mi.rcMonitor.bottom)
+        r->bottom = mi.rcMonitor.bottom - 1;
+}
+
 static void layout_overlay(HWND owner)
 {
     RECT r;
     if (!s_hwnd || !owner || !GetClientRect(owner, &r))
         return;
     MapWindowPoints(owner, NULL, (POINT *)&r, 2);
+    wine_not_fullscreen(&r);
     SetWindowPos(s_hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
