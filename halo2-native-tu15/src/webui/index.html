@@ -115,6 +115,7 @@ td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
     <div class="row"><label>Countdown (s) <input id="sCount" type="number" min="3" max="60"></label></div>
     <div class="row"><label title="Bot players on this PC, up to 4 (with 4 the server's own player is a bot too). They join or leave in the lobby, between matches, and don't count as players needed.">Bots on this server (0-4) <input id="sBots" type="number" min="0" max="4"></label></div>
     <div class="row"><label title="People always come first: bots only fill the lobby up to this many players (the server's own player counts) and leave, one at a time, as people join. One seat is always kept free for the next person. They come back between matches when people leave.">Bots fill the lobby up to (players, 2-16) <input id="sBotLimit" type="number" min="2" max="16"></label></div>
+    <div class="row"><label title="How well the bots play. Auto: each bot's own learned level, which rises while people out-score them. Legendary is the hardest fair level; Mythic reacts and turns faster than a person can. Mixed: each bot draws one of Easy to Mythic. Saved at once, and the bots in a match draw their level again straight away. When the launcher started this server, it is shared with the game and the other servers on this PC.">Bot difficulty <select id="sDiff"><option value="auto">Auto (learns)</option><option value="easy">Easy</option><option value="normal">Normal</option><option value="heroic">Heroic</option><option value="legendary">Legendary</option><option value="mythic">Mythic</option><option value="mixed">Mixed (Easy to Mythic)</option></select></label><span id="sDiffNote" class="muted"></span></div>
     <div class="row"><label>Server's own player by default <select id="sHost"><option value="spectator">Spectator (never spawns)</option><option value="bot">Bot</option></select></label></div>
     <div class="row"><button id="bServer" class="primary">Save</button><span id="sDirty" class="dirty"></span></div>
   </section>
@@ -711,6 +712,7 @@ function renderRest() {
   }
   $("sBot4").value = S.name_bot ? S.name_now || "" : ""; $("sBot4").placeholder = "a built-in name";
   $("sShuffle").checked = !!S.shuffle;
+  renderDiff();
   if (document.activeElement !== $("sVote")) $("sVote").value = S.vote;
   renderVote();
   $("qrHint2").textContent = S.tray ? " To sign in a phone without the password, scan the tray icon's QR Code." : "";
@@ -733,6 +735,22 @@ $("sShuffle").onchange = async () => {
   const on = $("sShuffle").checked;
   try { await api("/api/shuffle", { on: on ? 1 : 0 }); toast(on ? "Shuffle on: random order from the next match" : "Shuffle off: top to bottom from the next match"); refresh(); }
   catch (x) { $("sShuffle").checked = !on; toast(x.message, true); }
+};
+// the bots' difficulty: saved at once (a list such as heroic,legendary,mythic from server.ini gets an entry of its own)
+function renderDiff() {
+  const sel = $("sDiff"), cur = S.bot_difficulty || "auto";
+  if (document.activeElement === sel) return;
+  let custom = sel.querySelector("option[data-list]");
+  if (![...sel.options].some(o => o.value === cur && !o.dataset.list)) {
+    if (!custom) { custom = document.createElement("option"); custom.dataset.list = "1"; sel.appendChild(custom); }
+    custom.value = cur; custom.textContent = "Only " + cur.split(",").join(", ");
+  } else if (custom) custom.remove();
+  sel.value = cur;
+  $("sDiffNote").textContent = S.bot_difficulty_shared ? "shared with the game and the other servers on this PC" : "";
+}
+$("sDiff").onchange = async () => {
+  try { await api("/api/bot_difficulty", { level: $("sDiff").value }); $("sDiff").blur(); await refresh(); toast("Bot difficulty: " + S.bot_difficulty + ". The bots in a match draw their level again now."); }
+  catch (x) { toast(x.message, true); $("sDiff").blur(); refresh(); }
 };
 // what the map vote offers: "playlist", "any", or game types with commas between
 let voteTypesShown = false;

@@ -133,6 +133,8 @@ static volatile LONG s_team_game;   /* the playlist entry is a team game (varian
 static int s_bots;           /* [server] bots=0..4: bot players on this PC (pads 2-4; 4 = the server's own player too) */
 static int s_bot_limit = 16; /* [server] bot_limit=2..16: bots fill the lobby up to this many players and leave to make
                               * room for people (the server's own player counts; one seat is always kept free) */
+static int s_ini_diff;        /* [server] bot_difficulty as server.ini holds it (the levels' bits): a new value from
+                               * H2_BOT_DIFFICULTY_FILE is written there too (h2_server_frame) */
 
 /* ---- log: the game log ([SERVER] lines) and data\logs\server.log ---- */
 static CRITICAL_SECTION s_log_cs;
@@ -316,6 +318,12 @@ static void trim(char *s)
  * change single keys, which keeps these comments. A file from before: its values, the playlist and any key or
  * section this list does not know are kept as they were. */
 #define SRV_INI_MARK "; Halo 2 Recomp dedicated server settings"
+extern volatile int g_h2_bot_difficulty;   /* h2_bot.c: [server] bot_difficulty (the levels' bits; 0 = auto) */
+int h2_bot_difficulty_parse(const char *v);
+void h2_bot_difficulty_text(int mask, char *out, size_t n);
+const char *h2_bot_difficulty_file(void);
+int h2_bot_difficulty_follow(int now);
+void h2_bot_difficulty_set(int mask);
 typedef struct { const char *sec, *key, *def, *help; } SrvIniKey;
 static const SrvIniKey s_ini_keys[] = {
     { "server", "enabled", "1", "1: this install is a dedicated server. Leave it at 1." },
@@ -328,6 +336,13 @@ static const SrvIniKey s_ini_keys[] = {
                                      "; bots' names, and name stays the game's name in the System Link game list)." },
     { "server", "bots", "0", "Bot players on this machine, 0-4 (with 4 the server's own player is a bot too)." },
     { "server", "bot_limit", "16", "No more bots join once the lobby has this many players (2-16)." },
+    { "server", "bot_difficulty", "auto", "The bots' skill: auto (each PC's level goes up while humans out-score the bots\n"
+                                          "; and down slowly while the bots win), easy, normal, heroic, legendary, mythic\n"
+                                          "; (past what a person can do: faster reactions and turns), mixed (easy to\n"
+                                          "; mythic), or a list such as heroic,legendary,mythic: each bot draws one of\n"
+                                          "; the listed levels at every match start, and again at once when this changes\n"
+                                          "; (the console's set bot_difficulty, the web page). H2_BOT_DIFFICULTY_FILE\n"
+                                          "; shares it with the game and other servers on this PC: that file wins." },
     { "server", "shuffle", "0", "1: play the playlist in a random order." },
     { "server", "vote", "15", "After a match the players vote between three maps of the playlist for this many seconds\n"
                               "; (5-60). 0: no vote, the playlist goes on by itself. Players need 1.2.7 or later to vote." },
@@ -489,6 +504,19 @@ static void load_config(void)
     s_bot_limit = GetPrivateProfileIntA("server", "bot_limit", 16, s_ini);
     if (s_bot_limit < 2) s_bot_limit = 2;
     if (s_bot_limit > 16) s_bot_limit = 16;
+    {   /* [server] bot_difficulty: h2_bot.c picks each bot's level from it at every match start. At the start the
+         * shared file (H2_BOT_DIFFICULTY_FILE) wins when there is one; at a reload a value edited in server.ini wins
+         * and goes to the shared file too */
+        static int loaded;
+        char v[64];
+        int ini;
+        GetPrivateProfileStringA("server", "bot_difficulty", "auto", v, sizeof v, s_ini);
+        ini = h2_bot_difficulty_parse(v);
+        if (loaded && ini != s_ini_diff) h2_bot_difficulty_set(ini);
+        else if (!loaded) { g_h2_bot_difficulty = ini; h2_bot_difficulty_follow(1); }
+        s_ini_diff = ini;
+        loaded = 1;
+    }
     if (s_min_players < 1) s_min_players = 1;
     if (s_countdown < 3) s_countdown = 3;
     EnterCriticalSection(&s_list_cs);
@@ -1202,6 +1230,15 @@ void h2_server_frame(void)
     if (s_trace_player) trace_player();
     if (s_want_setup && !s_setup_done && s_in_lobby) { do_setup(); InterlockedExchange(&s_setup_done, 1); }
     if (s_in_lobby) balance_teams();
+    h2_bot_difficulty_follow(0);
+    if (g_h2_bot_difficulty != s_ini_diff) {   /* from the shared file (the game's menu, another server, the launcher) */
+        char v[64];
+        s_ini_diff = g_h2_bot_difficulty;
+        h2_bot_difficulty_text(s_ini_diff, v, sizeof v);
+        WritePrivateProfileStringA("server", "bot_difficulty", v, s_ini);
+        srv_log("bot difficulty %s, from %s (the bots in a match draw their level again now)\n", v,
+                h2_bot_difficulty_file() ? h2_bot_difficulty_file() : "the setting");
+    }
     host_name_apply();
     if (s_want_start && !s_start_done && s_in_lobby) {
         do_start();

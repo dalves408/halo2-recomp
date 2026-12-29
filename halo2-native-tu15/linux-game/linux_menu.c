@@ -135,6 +135,9 @@ static const Text TEXTS[] = {
       "Tilting the controller or handheld up looks down." },
     { "public_server", "Public server",
       "Lists USA West Slayer, the public online server, in System Link's Available Games." },
+    { "bot_difficulty", "Bot difficulty",
+      "How well bots play: yours (Y) and the servers'. Auto learns as you beat them, Mythic reacts faster than a "
+      "person, Mixed draws Easy to Mythic. Changes at once." },
     /* AUDIO (the PC's AUDIO tab, settings_table.json: the same words, so the same translations) */
     { "speakers", "Speakers",
       "Headphones places the sound all around you; 5.1 sends six channels to a surround system. The game pans sounds front and back from its next start." },
@@ -178,7 +181,7 @@ static const char *const TAB_ROWS[TAB_COUNT][16] = {
 #endif
       "cutscene_fill" },
     { "hires_textures", "aa", "anisotropy", "smooth_motion", "motion_blur", "draw_distance" },
-    { "fov", "center_crosshair", "button_prompts", "language", "public_server", "*gear" },
+    { "fov", "center_crosshair", "button_prompts", "language", "public_server", "bot_difficulty", "*gear" },
     { "speakers", "reverb", "vol_master", "vol_music", "vol_dialogue", "vol_effects", "vol_ambient",
       "mic_mode", "mic_volume", "mic_auto", "mic_noise" },
     { "pad_jump", "pad_melee", "pad_action", "pad_switch", "pad_grenade_type", "pad_light",
@@ -516,6 +519,17 @@ static void value_text(int r, char *out, size_t n)
     else if (!strcmp(name, "zoom_hold")) snprintf(out, n, "%s", T(v ? "Hold" : "Toggle"));
     else if (!strcmp(name, "button_prompts")) snprintf(out, n, "%s", v >= 0 && v <= 6 ? T(PROMPT_NAMES[v]) : "?");
     else if (!strcmp(name, "language")) snprintf(out, n, "%s", v >= 0 && v <= 7 ? LANG_NAMES[v] : "?");
+    else if (!strcmp(name, "bot_difficulty")) {
+        static const char *const D[] = { "Auto", "Easy", "Normal", "Heroic", "Legendary", "Mythic", "Mixed" };
+        extern volatile int g_h2_bot_difficulty;
+        int m = g_h2_bot_difficulty & 0x3E;
+        if (v == 6 && m != 0x3E && (m & (m - 1))) {     /* a list of some levels (a server.ini's): those levels */
+            size_t at = 0;
+            int i;
+            for (i = 1; i <= 5 && at < n; i++)
+                if (m & (1 << i)) at += (size_t)snprintf(out + at, n - at, "%s%s", at ? ", " : "", T(D[i]));
+        } else snprintf(out, n, "%s", v >= 0 && v <= 6 ? T(D[v]) : "?");
+    }
     else if (lo == 0 && hi == 1) snprintf(out, n, "%s", v ? T("On") : T("Off"));
     else snprintf(out, n, "%d", v);
 }

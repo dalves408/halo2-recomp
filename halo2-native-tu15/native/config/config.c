@@ -72,6 +72,11 @@ static void set_page(int page)
     s_page = page;
     key_box_place();
     s_nids = opt_page() ? su_tab_rows(s_page, s_ids, SU_COUNT) : 0;
+    {   /* Bot difficulty is the game's F1 menu's (it shares the level with the servers on this PC) */
+        int i, k = 0;
+        for (i = 0; i < s_nids; i++) if (s_ids[i] != SU_BOT_DIFFICULTY) s_ids[k++] = s_ids[i];
+        s_nids = k;
+    }
     s_sel_row = s_sel_col = -1;
     s_help_row = -1;
     s_status[0] = 0;

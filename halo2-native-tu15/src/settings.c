@@ -104,6 +104,7 @@ void halo2_settings_defaults(Halo2Settings *s)
     s->button_prompts = 0;     /* follow the device */
     s->draw_distance = 100;    /* the game's own */
     s->language = H2_LANG_EN;
+    s->bot_difficulty = 0;     /* auto: each bot's learned level */
     s->xlinkkai = 1;           /* used only while XLink Kai runs on this PC */
     s->public_server = 1;      /* the public online servers in Available Games */
     s->motion_blur = 0;
@@ -270,6 +271,8 @@ int halo2_settings_load(Halo2Settings *s)
     if (s->speakers < 0 || s->speakers > 2) s->speakers = 0;
     s->reverb = (int)GetPrivateProfileIntA("audio", "reverb", 1, path) != 0;
     s->language = h2_lang_load(path, h2_voices_default_ini(path));
+    s->bot_difficulty = (int)GetPrivateProfileIntA("gameplay", "bot_difficulty", 0, path);
+    if (s->bot_difficulty < 0 || s->bot_difficulty > 6) s->bot_difficulty = 0;
     return 1;
 }
 
@@ -312,6 +315,7 @@ int halo2_settings_save(const Halo2Settings *s)
     cfg_put("draw_distance", clamp_draw(s->draw_distance), path);
     cfg_put("motion_blur", s->motion_blur ? 1 : 0, path);
     h2_lang_save(path, s->language);
+    cfg_put_in("gameplay", "bot_difficulty", s->bot_difficulty >= 0 && s->bot_difficulty <= 6 ? s->bot_difficulty : 0, path);
     cfg_put_in("network", "syslink_consoles", s->syslink_consoles ? 1 : 0, path);
     cfg_put_in("network", "xlinkkai", s->xlinkkai ? 1 : 0, path);
     cfg_put_in("network", "public_server", s->public_server ? 1 : 0, path);
@@ -549,6 +553,13 @@ static void boot_env(const Halo2Settings *s)
     texpack_set_active(s->hires_textures);
 }
 
+/* h2_bot.c: the bots' difficulty (the levels as bits; 0 auto), and the file the programs on this PC share it in */
+extern volatile int g_h2_bot_difficulty;
+int h2_bot_difficulty_follow(int now);
+void h2_bot_difficulty_set(int mask);
+int h2_bot_difficulty_of_choice(int v);
+int h2_bot_difficulty_choice(int mask);
+
 void halo2_settings_boot(void)
 {
     pending_init();
@@ -571,6 +582,9 @@ void halo2_settings_boot(void)
     view_settings(&s_cur);
     widescreen_boot(s_cur.widescreen);
     public_servers_apply(s_cur.public_server);
+    g_h2_bot_difficulty = h2_bot_difficulty_of_choice(s_cur.bot_difficulty);   /* then the shared file's, if any */
+    h2_bot_difficulty_follow(1);
+    s_cur.bot_difficulty = h2_bot_difficulty_choice(g_h2_bot_difficulty);
     s_loaded = 1;
     fprintf(stderr,
             "[SETTINGS] display scale=%s fullscreen=%d vsync=%d aniso=%d aa=%s hires_textures=%d"
@@ -596,6 +610,20 @@ void halo2_settings_copy(Halo2Settings *s)
 {
     if (s)
         *s = *halo2_settings_get();
+}
+
+/* The F1 menu opens: the bots' difficulty as it is now, which the shared file may have changed (a server's web
+ * page, the launcher) */
+void halo2_settings_bot_difficulty_now(void)
+{
+    int v;
+    h2_bot_difficulty_follow(1);
+    v = h2_bot_difficulty_choice(g_h2_bot_difficulty);
+    pending_init();
+    EnterCriticalSection(&s_pending_lock);
+    s_cur.bot_difficulty = v;
+    s_pending.bot_difficulty = v;
+    LeaveCriticalSection(&s_pending_lock);
 }
 
 void halo2_gpu_apply_live(const Halo2Settings *s)
@@ -640,6 +668,7 @@ void halo2_gpu_apply_live(const Halo2Settings *s)
 int halo2_settings_apply(const Halo2Settings *s, int save)
 {
     Halo2Settings t;
+    int old_diff;
 
     if (!s)
         return 0;
@@ -669,6 +698,7 @@ int halo2_settings_apply(const Halo2Settings *s, int save)
     if (t.button_prompts < 0 || t.button_prompts > 6) t.button_prompts = 0;
     t.draw_distance = clamp_draw(t.draw_distance);
     if (t.language < 0 || t.language >= H2_LANG_COUNT) t.language = H2_LANG_EN;
+    if (t.bot_difficulty < 0 || t.bot_difficulty > 6) t.bot_difficulty = 0;
     t.xlinkkai = t.xlinkkai ? 1 : 0;
     t.public_server = t.public_server ? 1 : 0;
     t.motion_blur = t.motion_blur ? 1 : 0;
@@ -680,11 +710,14 @@ int halo2_settings_apply(const Halo2Settings *s, int save)
     t.reverb = t.reverb ? 1 : 0;
     pending_init();
     EnterCriticalSection(&s_pending_lock);
+    old_diff = s_cur.bot_difficulty;
     s_cur = t;
     s_pending = t;
     s_loaded = 1;
     InterlockedExchange(&s_pending_live, 1);
     LeaveCriticalSection(&s_pending_lock);
+    if (t.bot_difficulty != old_diff)          /* only a change of this row: another row's leaves a level set elsewhere */
+        h2_bot_difficulty_set(h2_bot_difficulty_of_choice(t.bot_difficulty));
     h2_mouse_apply();                    /* mouse settings take effect at once */
     h2_interp_set_enabled(t.smooth_motion);   /* smooth motion: from the next frame */
     view_settings(&t);                        /* field of view: from the next frame */

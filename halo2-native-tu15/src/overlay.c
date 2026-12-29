@@ -1348,6 +1348,7 @@ static void open_settings(void)
     char root[MAX_PATH];
     if (s_mode == MODE_NONE)
         pause_on();
+    halo2_settings_bot_difficulty_now();   /* a level set elsewhere since (a server's web page, the launcher) */
     halo2_settings_copy(&s_edit);
     if (s_lang_running < 0)
         s_lang_running = s_edit.language;   /* the first open: what the game loaded at its start */
@@ -1491,6 +1492,16 @@ static void value_text(int id, char *out, size_t n)
         snprintf(out, n, "%s", !s_edit.xlinkkai ? "Off"
                              : nvlink_kai_status(NULL, 0) == 2 ? "On: connected" : "On: not running");
         return;
+    case SU_BOT_DIFFICULTY: {          /* a list of some levels (a server.ini's) at Mixed's place: those levels */
+        extern volatile int g_h2_bot_difficulty;
+        int m = g_h2_bot_difficulty & 0x3E, i;
+        size_t at = 0;
+        if (s_edit.bot_difficulty != 6 || m == 0x3E || !(m & (m - 1))) break;
+        out[0] = 0;
+        for (i = 1; i <= 5 && at < n; i++)
+            if (m & (1 << i)) at += (size_t)snprintf(out + at, n - at, "%s%s", at ? ", " : "", T(su_text(id, i)));
+        return;
+    }
     }
     snprintf(out, n, "%s", su_text(id, su_get(&s_edit, id)));
 }

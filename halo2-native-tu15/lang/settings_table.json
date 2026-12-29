@@ -53,6 +53,10 @@
     {"id": "language", "c": "LANGUAGE", "tab": "GAMEPLAY", "label": "Language", "ini": "display/language",
      "choices": "language", "default": "en", "next_start": true,
      "help": "The game's text and these menus. The menus change at once, the game at its next start."},
+    {"id": "bot-difficulty", "c": "BOT_DIFFICULTY", "tab": "GAMEPLAY", "label": "Bot difficulty", "ini": "gameplay/bot_difficulty",
+     "choices": [["Auto", 0], ["Easy", 1], ["Normal", 2], ["Heroic", 3], ["Legendary", 4], ["Mythic", 5], ["Mixed", 6]],
+     "default": 0, "wrap": false, "launcher": false,
+     "help": "How well bots play: yours (Y) and the servers'. Auto learns as you beat them, Mythic reacts faster than a person, Mixed draws Easy to Mythic. Changes at once."},
 
     {"id": "xlinkkai", "c": "XLINKKAI", "tab": "NETWORK", "label": "XLink Kai", "ini": "network/xlinkkai",
      "choices": "toggle", "default": 1,

@@ -36,6 +36,10 @@ typedef struct Halo2Settings {
                            * default off (the game's own, about 5 degrees below the middle); live */
     int language;         /* h2_lang.h's H2_LANG_*: the game's text (the console language it reads at start: next start)
                            * and the F1 menu's and Config.exe's (at once); settings.ini [display] language=en|ja|de|... */
+    int bot_difficulty;   /* how well the bots play (h2_bot.c): 0 auto (each bot's learned level, default), 1 easy,
+                           * 2 normal, 3 heroic, 4 legendary, 5 mythic, 6 mixed (easy to mythic); live (bots in a match
+                           * draw again); the F1 menu only; with H2_BOT_DIFFICULTY_FILE shared with the other programs
+                           * on this PC; [gameplay] bot_difficulty */
     int xlinkkai;         /* 0/1: System Link also through XLink Kai when it runs on this PC (the toolkit's DDS client,
                            * nvnet_link.c); default on; live; settings.ini [network] xlinkkai */
     int public_server;    /* 0/1: list the public online servers (h2_public_servers.h) in System Link's Available
@@ -58,6 +62,9 @@ typedef struct Halo2Settings {
 /* The frame rate the game targets now (main.c): 60 or 30. With the Auto
  * setting, *auto_low says it went to 30 because this PC could not hold 60. */
 int halo2_fps_current(int *auto_low);
+
+/* The F1 menu opens: s_cur's Bot difficulty from the bots' level now (the shared file may have changed it). */
+void halo2_settings_bot_difficulty_now(void);
 
 /* Settings live in the install folder: <install>\SaveData\settings.ini
  * (the folder that holds build-ninja\). An older %LOCALAPPDATA% copy is

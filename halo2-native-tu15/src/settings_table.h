@@ -3,7 +3,7 @@
 #define H2_SETTINGS_TABLE_H
 
 enum { SU_TAB_DISPLAY, SU_TAB_GRAPHICS, SU_TAB_GAMEPLAY, SU_TAB_NETWORK, SU_TAB_AUDIO, SU_TAB_CONTROLLER, SU_TAB_CONTROLS, SU_TAB_COUNT };
-enum { SU_SCALE, SU_FULLSCREEN, SU_VSYNC, SU_FRAME_RATE, SU_WIDESCREEN, SU_AA, SU_ANISOTROPY, SU_HIRES, SU_SMOOTH, SU_MOTION_BLUR, SU_DRAW_DISTANCE, SU_FOV, SU_CROSSHAIR, SU_BUTTON_PROMPTS, SU_LANGUAGE, SU_XLINKKAI, SU_PUBLIC_SERVER, SU_SYSLINK, SU_SPEAKERS, SU_REVERB, SU_VOL_MASTER, SU_VOL_MUSIC, SU_VOL_DIALOGUE, SU_VOL_EFFECTS, SU_VOL_AMBIENT, SU_MIC_MODE, SU_MIC_VOLUME, SU_MIC_AUTO, SU_MIC_NOISE, SU_PAD_JUMP, SU_PAD_MELEE, SU_PAD_ACTION, SU_PAD_SWITCH, SU_PAD_GRENADE_TYPE, SU_PAD_LIGHT, SU_PAD_FIRE, SU_PAD_GRENADE, SU_PAD_CROUCH, SU_PAD_ZOOM, SU_PAD_SCORE, SU_PAD_PAUSE, SU_PAD_STICKS, SU_MOUSE_AIM, SU_MOUSE_SENS, SU_MOUSE_INVERT, SU_CROUCH_TOGGLE, SU_ZOOM_HOLD, SU_VIBRATION, SU_GYRO_AIM, SU_GYRO_SENS, SU_GYRO_INVERT_X, SU_GYRO_INVERT_Y, SU_COUNT };
+enum { SU_SCALE, SU_FULLSCREEN, SU_VSYNC, SU_FRAME_RATE, SU_WIDESCREEN, SU_AA, SU_ANISOTROPY, SU_HIRES, SU_SMOOTH, SU_MOTION_BLUR, SU_DRAW_DISTANCE, SU_FOV, SU_CROSSHAIR, SU_BUTTON_PROMPTS, SU_LANGUAGE, SU_BOT_DIFFICULTY, SU_XLINKKAI, SU_PUBLIC_SERVER, SU_SYSLINK, SU_SPEAKERS, SU_REVERB, SU_VOL_MASTER, SU_VOL_MUSIC, SU_VOL_DIALOGUE, SU_VOL_EFFECTS, SU_VOL_AMBIENT, SU_MIC_MODE, SU_MIC_VOLUME, SU_MIC_AUTO, SU_MIC_NOISE, SU_PAD_JUMP, SU_PAD_MELEE, SU_PAD_ACTION, SU_PAD_SWITCH, SU_PAD_GRENADE_TYPE, SU_PAD_LIGHT, SU_PAD_FIRE, SU_PAD_GRENADE, SU_PAD_CROUCH, SU_PAD_ZOOM, SU_PAD_SCORE, SU_PAD_PAUSE, SU_PAD_STICKS, SU_MOUSE_AIM, SU_MOUSE_SENS, SU_MOUSE_INVERT, SU_CROUCH_TOGGLE, SU_ZOOM_HOLD, SU_VIBRATION, SU_GYRO_AIM, SU_GYRO_SENS, SU_GYRO_INVERT_X, SU_GYRO_INVERT_Y, SU_COUNT };
 
 #endif
 
@@ -38,6 +38,8 @@ static const char *const su_txt_crosshair[] = { "Off", "On" };
 static const int su_val_crosshair[] = { 0, 1 };
 static const char *const su_txt_button_prompts[] = { "Match device", "Xbox", "PlayStation 4", "PlayStation 5", "Switch Pro", "Joy-Con", "Keyboard" };
 static const int su_val_button_prompts[] = { 0, 1, 2, 5, 3, 6, 4 };
+static const char *const su_txt_bot_difficulty[] = { "Auto", "Easy", "Normal", "Heroic", "Legendary", "Mythic", "Mixed" };
+static const int su_val_bot_difficulty[] = { 0, 1, 2, 3, 4, 5, 6 };
 static const char *const su_txt_xlinkkai[] = { "Off", "On" };
 static const int su_val_xlinkkai[] = { 0, 1 };
 static const char *const su_txt_public_server[] = { "Off", "On" };
@@ -144,6 +146,8 @@ const SuRow su_rows[SU_COUNT] = {
       "The buttons shown in the game's text and the controller pictures. Match device follows what you used last." },
     { SU_TAB_GAMEPLAY, "Language", "display", "language", H2_LANG_COUNT, NULL, NULL, 0, 1, 1,
       "The game's text and these menus. The menus change at once, the game at its next start." },
+    { SU_TAB_GAMEPLAY, "Bot difficulty", "gameplay", "bot_difficulty", 7, su_txt_bot_difficulty, su_val_bot_difficulty, 0, 0, 0,
+      "How well bots play: yours (Y) and the servers'. Auto learns as you beat them, Mythic reacts faster than a person, Mixed draws Easy to Mythic. Changes at once." },
     { SU_TAB_NETWORK, "XLink Kai", "network", "xlinkkai", 2, su_txt_xlinkkai, su_val_xlinkkai, 1, 0, 1,
       "System Link over the internet through XLink Kai, while it runs on this PC. Kai games follow Xbox Live's rules." },
     { SU_TAB_NETWORK, "Public server", "network", "public_server", 2, su_txt_public_server, su_val_public_server, 1, 0, 1,

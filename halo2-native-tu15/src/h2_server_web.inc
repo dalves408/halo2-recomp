@@ -548,6 +548,20 @@ static void srv_set_bot_limit(int n, const char *who)
     WritePrivateProfileStringA("server", "bot_limit", v, s_ini);
     srv_log("%s: bot limit %d (bots never fill the lobby past %d players and leave to make room for people)\n", who, n, n);
 }
+/* the bots' difficulty (h2_bot.c): auto, a level, mixed or a list; saved to [server] bot_difficulty and the shared file
+ * (H2_BOT_DIFFICULTY_FILE). Bots in a match draw their level again at once. NULL, or what is wrong with it */
+static const char *srv_set_bot_difficulty(const char *v, const char *who)
+{
+    char words[64];
+    int mask = h2_bot_difficulty_parse(v);
+    if (!mask && _stricmp(v, "auto")) return "not a difficulty: auto, easy, normal, heroic, legendary, mythic, mixed, or levels with commas between";
+    h2_bot_difficulty_set(mask);
+    h2_bot_difficulty_text(mask, words, sizeof words);
+    s_ini_diff = mask;
+    WritePrivateProfileStringA("server", "bot_difficulty", words, s_ini);
+    srv_log("%s: bot difficulty %s (the bots in a match draw their level again now)\n", who, words);
+    return NULL;
+}
 /* playlist shuffle on/off (from the next match on), saved to [server] shuffle */
 static void srv_set_shuffle(int on, const char *who)
 {
@@ -1136,6 +1150,12 @@ static void api_state(Sb *b)
         sb_s(b, "\"now\":{\"type\":"); sb_j(b, e.type);
         sb_s(b, ",\"map\":"); sb_j(b, e.map); sb_s(b, "},");
     }
+    {
+        char diff[64];
+        h2_bot_difficulty_text(g_h2_bot_difficulty, diff, sizeof diff);
+        sb_s(b, "\"bot_difficulty\":"); sb_j(b, diff);
+        sb_f(b, ",\"bot_difficulty_shared\":%d,", h2_bot_difficulty_file() ? 1 : 0);
+    }
     sb_f(b, "\"tray\":%d,\"shuffle\":%d,\"min_players\":%d,\"start_delay\":%d,\"countdown\":%d,\"bots\":%d,\"bot_limit\":%d,\"bots_now\":%u,\"host\":",
          web_has_tray(), s_shuffle, s_min_players, s_start_delay, s_countdown, s_bots, s_bot_limit, local_players() - 1);
     sb_j(b, s_host_default);
@@ -1598,6 +1618,16 @@ static void handle(SOCKET c, WebReq *q)
             n = nvlink_say(text);
             srv_log("web: message to %d machine(s): %s\n", n, text);
             snprintf(msg, sizeof msg, "{\"ok\":true,\"sent\":%d}", n);
+        } else if (!strcmp(path, "/api/bot_difficulty")) {
+            /* level= auto, easy .. mythic, mixed, or levels with commas between */
+            char lv[64], e[200];
+            const char *err;
+            form_get(body, "level", lv, sizeof lv);
+            if ((err = srv_set_bot_difficulty(lv, "web")) != NULL) {
+                snprintf(e, sizeof e, "{\"error\":\"%s\"}", err);
+                reply_json(c, 400, e);
+                return;
+            }
         } else if (!strcmp(path, "/api/shuffle")) {
             /* on=1: the playlist in a random order (from the next match on); on=0: top to bottom */
             srv_set_shuffle(form_int(body, "on", 0), "web");
