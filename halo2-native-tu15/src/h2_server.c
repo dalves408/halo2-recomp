@@ -283,6 +283,20 @@ static void list_tables(void)
             if (nm[0]) o += snprintf(line + o, sizeof line - o, " %s%s,", nm, (MEM32(t + 4 + k * 0x1E4 + 4 + 0x48) & 1) ? " (teams)" : "");
         }
         srv_log("%s\n", line);
+        /* each one's rounds, score to win and time limit (a round's): option 0 (+0x4C, the playlist's o0=N), +0x50 and
+         * +0x54 (seconds). 2026-12-28: a Neutral Bomb match went on to a second round after the first was won. */
+        o = 0;
+        for (k = 0; k < n && k < 200; k++) {      /* a line every eight (srv_log cuts long lines) */
+            uint32_t v = t + 4 + k * 0x1E4 + 4;
+            char nm[64];
+            wide_to_ascii(v + 4, 32, nm, sizeof nm);
+            if (!nm[0]) continue;
+            if (!o) o = snprintf(line, sizeof line, "game types' rounds/score/time (min):");
+            o += snprintf(line + o, sizeof line - o, " %s %d/%d/%d,", nm, (int)MEM32(v + 0x4C), (int)MEM32(v + 0x50),
+                          (int)MEM32(v + 0x54) / 60);
+            if (k % 8 == 7) { srv_log("%s\n", line); o = 0; }
+        }
+        if (o) srv_log("%s\n", line);
     }
 }
 
@@ -1003,6 +1017,7 @@ static void do_setup(void)
     char mapname[64] = "";
     int map;
     uint32_t var, a[1], r1 = 0, r2 = 0;
+    int rounds = -1;
     static int listed;
     entry_now(&ent);
     map = find_map(e->map, mapname, sizeof mapname);
@@ -1031,6 +1046,7 @@ static void do_setup(void)
         for (o = 0; o < e->opt_n; o++) option_set(copy, e->opt_idx[o], e->opt_val[o]);
         if (e->score >= 0) MEM32(copy + 0x50) = (uint32_t)e->score;
         if (e->minutes >= 0) MEM32(copy + 0x54) = (uint32_t)e->minutes * 60u;
+        rounds = (int)MEM32(copy + 0x4C);      /* the game type's, or the entry's o0 */
         a[0] = copy;
         r1 = guest_call(sub_00194F1B, 0, 0, a, 1, 0x001950A3u) & 0xFF;
         g_esp = sp;
@@ -1040,9 +1056,9 @@ static void do_setup(void)
     snprintf(s_cur_map, sizeof s_cur_map, "%s", map >= 0 && r2 ? mapname : "");
     LeaveCriticalSection(&s_list_cs);
     s_setup_t = GetTickCount();
-    srv_log(s_voted ? "voted (after playlist %d/%d%s): %s on %s (host %s, score %d, time %d min, %d option(s)): game type %s, map %s (id %d)\n" :
-            "playlist %d/%d%s: %s on %s (host %s, score %d, time %d min, %d option(s)): game type %s, map %s (id %d)\n",
-            s_list_at % s_list_n + 1, s_list_n, s_shuffle ? " (shuffle)" : "", e->type, e->map, e->host,
+    srv_log(s_voted ? "voted (after playlist %d/%d%s): %s on %s (host %s, rounds %d, score %d, time %d min, %d option(s)): game type %s, map %s (id %d)\n" :
+            "playlist %d/%d%s: %s on %s (host %s, rounds %d, score %d, time %d min, %d option(s)): game type %s, map %s (id %d)\n",
+            s_list_at % s_list_n + 1, s_list_n, s_shuffle ? " (shuffle)" : "", e->type, e->map, e->host, rounds,
             e->score >= 0 ? e->score : var ? (int)MEM32(var + 0x50) : -1,
             e->minutes >= 0 ? e->minutes : var ? (int)MEM32(var + 0x54) / 60 : -1, e->opt_n,
             !var ? "NOT FOUND" : r1 ? "set" : "refused", map < 0 ? "NOT FOUND" : r2 ? "set" : "refused", map);
