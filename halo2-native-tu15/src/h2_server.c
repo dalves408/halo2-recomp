@@ -1197,6 +1197,47 @@ static void balance_teams(void)
     }
 }
 
+/* H2_HOST_LOBBY_FILE (2026-12-28) names a file through which a host and a server that joins it from the same PC (the
+ * bot filler) agree on when to join: the host writes "starting" at its start and "open" once its lobby is open, and
+ * a server with join=1 presses Down, A on System Link's game list only once it says open. Both servers started
+ * together, the filler reached the game list before the host's lobby was open: Down did nothing on the empty list,
+ * A was Create New Game, and it sat in a lobby of its own. Without the variable (or the file) nothing waits. */
+static const char *host_lobby_file(void)
+{
+    const char *e = getenv("H2_HOST_LOBBY_FILE");
+    return e && *e ? e : NULL;
+}
+static void host_lobby_say(const char *what)
+{
+    const char *path = host_lobby_file();
+    char tmp[MAX_PATH + 32];
+    FILE *f;
+    if (!path) return;
+    snprintf(tmp, sizeof tmp, "%s.%lu.tmp", path, (unsigned long)GetCurrentProcessId());
+    if ((f = fopen(tmp, "w")) == NULL) return;
+    fprintf(f, "%s\n", what);
+    if (fclose(f) != 0 || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) DeleteFileA(tmp);
+}
+/* join=1: 1 once the host's lobby has been open for 6 s (or there is nothing to wait for), read at most once a second */
+static int host_lobby_open(DWORD now)
+{
+    static DWORD read_at, open_at;
+    static int open, told;
+    const char *path = host_lobby_file();
+    if (!path) return 1;
+    if (!open && (!read_at || now - read_at >= 1000)) {
+        char line[32] = "";
+        FILE *f = fopen(path, "r");
+        read_at = now | 1;
+        if (!f) return 1;   /* no host on this PC writes it */
+        if (!fgets(line, sizeof line, f)) line[0] = 0;
+        fclose(f);
+        if (!strncmp(line, "open", 4)) { open = 1; open_at = now; srv_log("join: the host's lobby is open (%s)\n", path); }
+        else if (!told) { told = 1; srv_log("join: waiting for the host's lobby to open (%s)\n", path); }
+    }
+    return open && now - open_at >= 6000;
+}
+
 static uint32_t lobby_players(void)
 {
     uint32_t s = MEM32(0x535F34);
@@ -1384,6 +1425,8 @@ static DWORD WINAPI srv_thread(void *arg)
     DWORD screen_since = GetTickCount(), last_press = screen_since, enough_since = 0, last_status = screen_since - 60001;
     int cursor = 0;            /* main menu: 0 Campaign, 1 Xbox Live, 2 Split Screen, 3 System Link, 4 Settings */
     int matches = 0, ever_lobby = 0, on_boxes = 0;   /* on_boxes: on the four boxes (a bot's profile list may be over them) */
+    int join_own = 0;                                /* join=1: said that its lobby is its own (case 14) */
+    int said_open = 0;                               /* H2_HOST_LOBBY_FILE says open (the first lobby) */
     /* the server's own profile (names above). The profile list starts on the profile the game remembers for pad 0
      * (data\Cache\preferences.dat); with none remembered (the frame moves the file aside when it remembers another one)
      * it starts on Create New Profile, whose A opens the name keyboard (167): then B and, next time, Down (pick) before
@@ -1436,6 +1479,7 @@ static DWORD WINAPI srv_thread(void *arg)
         }
     }
     Sleep(3000);
+    if (!s_join) host_lobby_say("starting");
     srv_log("server on: %d playlist entries, min_players %d, start_delay %d s, countdown %d s, host %s, bots %d\n",
             s_list_n, s_min_players, s_start_delay, s_countdown, s_host_default, s_bots);
     for (;;) {
@@ -1490,6 +1534,7 @@ static DWORD WINAPI srv_thread(void *arg)
         }
         InterlockedExchange(&s_in_lobby, cur == 14);
         s_cur_screen = cur; s_matches = matches;
+        if (!s_join && cur == 14 && !said_open) { host_lobby_say("open"); said_open = 1; }   /* H2_HOST_LOBBY_FILE */
         if (s_cmd_goto >= 0) {
             LONG want = InterlockedExchange(&s_cmd_goto, -1);
             vote_off("a map was chosen by hand");
@@ -1656,6 +1701,9 @@ static DWORD WINAPI srv_thread(void *arg)
                 }
                 break;
             case 13:                                                                             /* Create New Game */
+                /* join=1 with H2_HOST_LOBBY_FILE: not before the host's lobby is open (the game list would be empty,
+                 * and A on it is Create New Game), then 6 s for the list to show the host's game */
+                if (s_join && on > 2000 && !host_lobby_open(now)) { last_press = now + 1000; break; }
                 if (on > 2000) { 
                     /* join=1: the first game listed under Create New Game instead */
                     if (s_join) { press(D_DOWN, 0, 0); press(0, B_A, 1500); srv_log("join: Down, A (the first game listed)\n"); last_press = now + 15000; }
@@ -1663,6 +1711,13 @@ static DWORD WINAPI srv_thread(void *arg)
                 }
                 break;
             case 14:
+                /* join=1: a lobby with no player from another PC is this PC's own game: A was Create New Game on an
+                 * empty game list. Said once; H2_HOST_LOBBY_FILE (above) keeps it from happening */
+                if (s_join && on > 5000 && !join_own && lobby_players() <= local_players()) {
+                    srv_log("join: this lobby has only this PC's players: the host's game was not listed when A was "
+                            "pressed (start the host first, or give both H2_HOST_LOBBY_FILE)\n");
+                    join_own = 1;
+                }
                 break;
             default:
                 /* on the four boxes while a bot picks its profile: its list, the name keyboard (167) or a sign-out
