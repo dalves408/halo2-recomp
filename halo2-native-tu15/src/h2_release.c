@@ -102,6 +102,14 @@ void h2_release_startup(void)
     set_default("RECOMP_GPU", "d3d11");
     set_default("RECOMP_NET", "1");
     set_default("RECOMP_LAUNCH_DIR", h2_data_name());
+    /* Under Wine (Proton), the whole guest window reserved first (xbox_memory_layout.c, RECOMP_WIN_PLACEHOLDER):
+     * with the fixed base list, Wine had host 0x100000000 taken, the tiled aperture (guest 0xF0000000, where the
+     * game renders) failed with error 487, and every rendering write there was a fault stepped through one
+     * instruction at a time: 8 to 14 fps in a match under Proton 10 (2026-12-28). Windows keeps the fixed base list. */
+#ifdef _WIN32
+    if (GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version"))
+        set_default("RECOMP_WIN_PLACEHOLDER", "1");
+#endif
     h2_bin_path(root, "halo2_downloader.exe", p, sizeof p);
     h2_bin_path(root, "halo2_recomp.exe", q, sizeof q);
 #ifdef H2_ISSUE6_TRACE
