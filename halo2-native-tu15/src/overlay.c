@@ -121,12 +121,13 @@ static UiHit s_hits[160];                                              /* CONTRO
 static int s_nhits;
 static RECT s_quit_r[2];                                               /* NO, YES */
 
-/* The game's frame rate in the top-left corner of the picture (settings.ini [display] show_fps=1, or
- * RECOMP_DEBUG_FPS=1, set by the dev launchers; debug and capture builds only since 1.2.7),
+/* The game's frame rate in the top-left corner of the picture (the F1 menu's Show FPS, settings.ini [display]
+ * show_fps=1, or RECOMP_DEBUG_FPS=1 in a developer build, set by the dev launchers; see fps_wanted),
  * updated twice a second -- green at 55+, yellow at 28+, red below. A small
  * layered window of its own, under the F1 menu, letting the mouse through. */
 extern uint32_t halo2_gpu_flip_count(void);
 static HWND s_fps_hwnd;
+static int fps_wanted(void);
 
 static void fps_paint(int fps)
 {
@@ -214,8 +215,9 @@ static void fps_tick(void)
     if (!s_fps_hwnd)
         return;
     top = s_game ? GetAncestor(s_game, GA_ROOT) : NULL;
-    if (!s_game || !IsWindowVisible(s_game) || (top && IsIconic(top))) {
+    if (!s_game || !IsWindowVisible(s_game) || (top && IsIconic(top)) || !fps_wanted()) {
         if (IsWindowVisible(s_fps_hwnd)) ShowWindow(s_fps_hwnd, SW_HIDE);
+        t0 = 0;
         return;
     }
     if (!t0) { t0 = now; f0 = f; return; }
@@ -226,18 +228,22 @@ static void fps_tick(void)
     f0 = f;
 }
 
+/* The F1 menu's Show FPS (settings.ini [display] show_fps), or RECOMP_DEBUG_FPS=1 in a developer build. In player
+ * builds too since 2026-12-28 (before, only the developer and bug capture builds had the counter); the window is made
+ * at the start either way, and fps_tick shows it while the setting is on, so the menu turns it on and off at once. */
+static int fps_wanted(void)
+{
+    const Halo2Settings *st = halo2_settings_get();
+#if !defined(H2_RELEASE) || defined(H2_BUGCAPTURE)
+    const char *e = getenv("RECOMP_DEBUG_FPS");
+    if (e && e[0] == '1') return 1;
+#endif
+    return st && st->show_fps;
+}
+
 static void fps_create(HINSTANCE inst)
 {
-#if defined(H2_RELEASE) && !defined(H2_BUGCAPTURE)
-    (void)inst;         /* a player build has no counter */
-#else
-    const char *e = getenv("RECOMP_DEBUG_FPS");
-    char ini[MAX_PATH];
     WNDCLASSA wc;
-    ini[0] = 0;
-    halo2_settings_ini_path(ini, sizeof ini);
-    if (!(e && e[0] == '1') && !(ini[0] && GetPrivateProfileIntA("display", "show_fps", 0, ini)))
-        return;
     memset(&wc, 0, sizeof wc);
     wc.lpfnWndProc = DefWindowProcA;
     wc.hInstance = inst;
@@ -245,8 +251,7 @@ static void fps_create(HINSTANCE inst)
     RegisterClassA(&wc);
     s_fps_hwnd = CreateWindowExA(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW,
                                  "Halo2NativeFps", "FPS", WS_POPUP, 0, 0, 16, 16, s_game, NULL, inst, NULL);
-    fprintf(stderr, "[OVERLAY] FPS counter %s\n", s_fps_hwnd ? "on" : "could not be created");
-#endif
+    if (!s_fps_hwnd) fprintf(stderr, "[OVERLAY] FPS counter could not be created\n");
 }
 
 /* Notices (co-op: the other player left, the games went out of sync): one line of text in a dark box at the top

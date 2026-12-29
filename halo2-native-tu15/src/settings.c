@@ -96,6 +96,7 @@ void halo2_settings_defaults(Halo2Settings *s)
     s->crouch_toggle = 0;
     s->zoom_hold = 0;
     s->frame_rate = 0;     /* Auto */
+    s->show_fps = 0;
     s->smooth_motion = 1;  /* on */
     s->syslink_consoles = 0;   /* recomp players */
     s->fov = 70;               /* the game's own */
@@ -228,6 +229,7 @@ int halo2_settings_load(Halo2Settings *s)
     s->zoom_hold = cfg_get_input("zoom_hold", 0, path) != 0;
     s->frame_rate = cfg_get("frame_rate", 0, path);
     if (s->frame_rate < 0 || s->frame_rate > 2) s->frame_rate = 0;
+    s->show_fps = cfg_get("show_fps", 0, path) != 0;
     s->smooth_motion = cfg_get("smooth_motion", 1, path) != 0;
     s->syslink_consoles = (int)GetPrivateProfileIntA("network", "syslink_consoles", 0, path) != 0;
     s->xlinkkai = (int)GetPrivateProfileIntA("network", "xlinkkai", 1, path) != 0;
@@ -287,6 +289,7 @@ int halo2_settings_save(const Halo2Settings *s)
     cfg_put("widescreen", s->widescreen >= 0 && s->widescreen <= 4 ? s->widescreen : 2, path);
     cfg_put("hires_textures", s->hires_textures ? 1 : 0, path);
     cfg_put("frame_rate", s->frame_rate >= 0 && s->frame_rate <= 2 ? s->frame_rate : 0, path);
+    cfg_put("show_fps", s->show_fps ? 1 : 0, path);
     cfg_put("smooth_motion", s->smooth_motion ? 1 : 0, path);
     cfg_put("fov", clamp_fov(s->fov), path);
     cfg_put("center_crosshair", s->center_crosshair ? 1 : 0, path);

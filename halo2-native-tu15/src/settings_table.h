@@ -3,7 +3,7 @@
 #define H2_SETTINGS_TABLE_H
 
 enum { SU_TAB_DISPLAY, SU_TAB_GRAPHICS, SU_TAB_GAMEPLAY, SU_TAB_NETWORK, SU_TAB_AUDIO, SU_TAB_CONTROLS, SU_TAB_COUNT };
-enum { SU_SCALE, SU_FULLSCREEN, SU_VSYNC, SU_FRAME_RATE, SU_WIDESCREEN, SU_AA, SU_ANISOTROPY, SU_HIRES, SU_SMOOTH, SU_MOTION_BLUR, SU_DRAW_DISTANCE, SU_FOV, SU_CROSSHAIR, SU_BUTTON_PROMPTS, SU_LANGUAGE, SU_XLINKKAI, SU_PUBLIC_SERVER, SU_SYSLINK, SU_SPEAKERS, SU_REVERB, SU_VOL_MASTER, SU_VOL_MUSIC, SU_VOL_DIALOGUE, SU_VOL_EFFECTS, SU_VOL_AMBIENT, SU_MIC_MODE, SU_MIC_VOLUME, SU_MIC_AUTO, SU_MIC_NOISE, SU_MOUSE_AIM, SU_MOUSE_SENS, SU_MOUSE_INVERT, SU_CROUCH_TOGGLE, SU_ZOOM_HOLD, SU_VIBRATION, SU_GYRO_AIM, SU_GYRO_SENS, SU_GYRO_INVERT_X, SU_GYRO_INVERT_Y, SU_COUNT };
+enum { SU_SCALE, SU_FULLSCREEN, SU_VSYNC, SU_FRAME_RATE, SU_SHOW_FPS, SU_WIDESCREEN, SU_AA, SU_ANISOTROPY, SU_HIRES, SU_SMOOTH, SU_MOTION_BLUR, SU_DRAW_DISTANCE, SU_FOV, SU_CROSSHAIR, SU_BUTTON_PROMPTS, SU_LANGUAGE, SU_XLINKKAI, SU_PUBLIC_SERVER, SU_SYSLINK, SU_SPEAKERS, SU_REVERB, SU_VOL_MASTER, SU_VOL_MUSIC, SU_VOL_DIALOGUE, SU_VOL_EFFECTS, SU_VOL_AMBIENT, SU_MIC_MODE, SU_MIC_VOLUME, SU_MIC_AUTO, SU_MIC_NOISE, SU_MOUSE_AIM, SU_MOUSE_SENS, SU_MOUSE_INVERT, SU_CROUCH_TOGGLE, SU_ZOOM_HOLD, SU_VIBRATION, SU_GYRO_AIM, SU_GYRO_SENS, SU_GYRO_INVERT_X, SU_GYRO_INVERT_Y, SU_COUNT };
 
 #endif
 
@@ -18,6 +18,8 @@ static const char *const su_txt_vsync[] = { "Off", "On" };
 static const int su_val_vsync[] = { 0, 1 };
 static const char *const su_txt_frame_rate[] = { "Auto", "60 fps", "30 fps" };
 static const int su_val_frame_rate[] = { 0, 1, 2 };
+static const char *const su_txt_show_fps[] = { "Off", "On" };
+static const int su_val_show_fps[] = { 0, 1 };
 static const char *const su_txt_widescreen[] = { "Off (4:3)", "Auto (monitor)", "16:9", "16:10", "21:9" };
 static const int su_val_widescreen[] = { 0, 1, 2, 3, 4 };
 static const char *const su_txt_aa[] = { "Off", "SMAA" };
@@ -96,6 +98,8 @@ const SuRow su_rows[SU_COUNT] = {
       "Waits for the monitor's refresh, so the picture doesn't tear." },
     { SU_TAB_DISPLAY, "Frame rate", "display", "frame_rate", 3, su_txt_frame_rate, su_val_frame_rate, 0, 0, 1,
       "Auto plays at 60 fps and drops to 30 if this PC can't keep up. Xbox Live games run at 30." },
+    { SU_TAB_DISPLAY, "Show FPS", "display", "show_fps", 2, su_txt_show_fps, su_val_show_fps, 0, 0, 1,
+      "The frames per second in the top left corner of the picture. Changes at once." },
     { SU_TAB_DISPLAY, "Widescreen", "display", "widescreen", 5, su_txt_widescreen, su_val_widescreen, 2, 1, 1,
       "Widens the 3D view; the HUD and menus keep their shape. Online with Xbox consoles it shows at most 16:9, as an Xbox does." },
     { SU_TAB_GRAPHICS, "Anti-aliasing", "display", "aa", 2, su_txt_aa, su_val_aa, 1, 0, 1,
