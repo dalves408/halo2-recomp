@@ -1743,11 +1743,20 @@ static float s_mem_minutes, s_adapt_push, s_adapt_cover;
 static int s_run_deaths, s_run_falls, s_run_stucks;
 static DWORD s_run_t0, s_mem_saved_t;
 /* the bots' built-in names (a bot profile gets one when data\\bot_names.txt has none left); also how a bot tells
- * another machine's bot from a human. "Halo 2 Server" is the dedicated server's own player, played by a bot. */
+ * another machine's bot from a human. A dedicated server's own player, when it is a bot, gets one of them too
+ * (h2_server.c, host=bot); "Halo 2 Server" is the server's default name, which a joining server's own
+ * player has. */
 static const char *const s_bot_builtin[] = { "Spartan-042", "ODST Raven", "Sgt Hornet", "Plasma Kid", "Covie Hunter", "Warthog Joe",
                                              "Noble Wolf", "Lance Cpl Rook", "Blue Leader", "Shock Trooper", "Spartan-219", "Red Spartan",
                                              "Grunt Slayer", "Pelican Pilot", "Halo Jumper", "Sgt Banshee" };
 #define BOT_BUILTIN_N ((int)(sizeof s_bot_builtin / sizeof s_bot_builtin[0]))
+#if BOT_PAD == 0
+/* for the dedicated server's own player when it is a bot (h2_server.c); NULL past the last */
+const char *h2_bot_builtin_name(int i)
+{
+    return i >= 0 && i < BOT_BUILTIN_N ? s_bot_builtin[i] : NULL;
+}
+#endif
 static int s_vh_humans;   /* deathmatch: human players in this match (see "the challenge for humans") */
 /* the challenge data in the map file (wrec, wspot, bot lines), defined with the weapons */
 static void chal_write(FILE *f);
@@ -10730,13 +10739,32 @@ static int hmac_sha1_zero_key(const uint8_t *data, ULONG n, uint8_t out[20])
  * in the last 20), its SaveMeta.xbx naming it and its auxilary.bin. Returns how many there are. */
 static char s_botname[BOT_PROFILES][17];
 static int s_botname_n, s_bot_profiles_at_start = -1;
+/* a profile file's name (16 UTF-16 characters at +8) in ASCII; "" if it cannot be read */
+static void bot_profile_file_name(const char *p, char out[17])
+{
+    FILE *f;
+    int k;
+    out[0] = out[16] = 0;
+    if (!(f = fopen(p, "rb"))) return;
+    {
+        uint16_t w[16];
+        if (fseek(f, 8, SEEK_SET) == 0 && fread(w, 2, 16, f) == 16)
+            for (k = 0; k < 16; k++) { out[k] = (char)w[k]; if (!w[k]) break; }
+    }
+    fclose(f);
+}
+static int bot_name_in(char (*list)[17], int n, const char *nm)
+{
+    while (n-- > 0) if (!_stricmp(list[n], nm)) return 1;
+    return 0;
+}
 static int bot_profiles_ensure(void)
 {
     const char *const *names = s_bot_builtin;
-    char dir[MAX_PATH], pat[MAX_PATH], tmpl[MAX_PATH] = "", used[BOT_PROFILES][17];
+    char dir[MAX_PATH], pat[MAX_PATH], tmpl[MAX_PATH] = "", used[BOT_PROFILES][17], other[4][17];
     WIN32_FIND_DATAA fd;
     HANDLE fh;
-    int have = 0, made = 0, k;
+    int have = 0, made = 0, others = 0, k;
     uint8_t prof[500];
     FILE *f;
     {   /* the dedicated server keeps its bots with its own profile in data\ServerData (h2_server.c), out of the
@@ -10756,20 +10784,15 @@ static int bot_profiles_ensure(void)
             char p[MAX_PATH];
             if (have < BOT_PROFILES) {
                 snprintf(p, sizeof p, "%s\\%s\\profile", dir, fd.cFileName);
-                used[have][0] = 0;
-                if ((f = fopen(p, "rb")) != NULL) {
-                    uint16_t w[16];
-                    if (fseek(f, 8, SEEK_SET) == 0 && fread(w, 2, 16, f) == 16)
-                        for (k = 0; k < 16; k++) { used[have][k] = (char)w[k]; if (!w[k]) break; }
-                    used[have][16] = 0;
-                    fclose(f);
-                }
+                bot_profile_file_name(p, used[have]);
             }
             have++;
-        } else if (!tmpl[0]) {
+        } else {   /* another profile (the player's, or the dedicated server's own): the template, and a name no bot gets */
             char p[MAX_PATH];
             snprintf(p, sizeof p, "%s\\%s\\profile", dir, fd.cFileName);
-            if (GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES) snprintf(tmpl, sizeof tmpl, "%s\\%s", dir, fd.cFileName);
+            if (GetFileAttributesA(p) == INVALID_FILE_ATTRIBUTES) continue;
+            if (!tmpl[0]) snprintf(tmpl, sizeof tmpl, "%s\\%s", dir, fd.cFileName);
+            if (others < 4) { bot_profile_file_name(p, other[others]); if (other[others][0]) others++; }
         }
     } while (FindNextFileA(fh, &fd));
     FindClose(fh);
@@ -10819,13 +10842,13 @@ static int bot_profiles_ensure(void)
             }
             for (tries = 0; tries < mine_n && !nm; tries++) {
                 for (i = 0; i < have && i < BOT_PROFILES; i++) if (!strcmp(used[i], mine[tries])) break;
-                if (i == have || i == BOT_PROFILES) nm = mine[tries];
+                if ((i == have || i == BOT_PROFILES) && !bot_name_in(other, others, mine[tries])) nm = mine[tries];
             }
         }
         for (tries = 0; tries < 50 && !nm; tries++) {
             const char *c = names[rand() % BOT_BUILTIN_N];
             for (i = 0; i < have && i < BOT_PROFILES; i++) if (!strcmp(used[i], c)) break;
-            if (i == have || i == BOT_PROFILES) nm = c;
+            if ((i == have || i == BOT_PROFILES) && !bot_name_in(other, others, c)) nm = c;
         }
         if (!nm) nm = "Spartan Bot";
         memcpy(pr, prof, sizeof pr);
