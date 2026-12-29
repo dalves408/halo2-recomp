@@ -1207,9 +1207,11 @@ static void trace_player(void)
 static void balance_teams(void);
 static void host_name_apply(void);
 static void join_team_apply(void);
+static volatile LONG s_frames;   /* game frames so far (h2_server_frame): a slow PC's menus are slow in frames */
 void h2_server_frame(void)
 {
     if (s_on != 1) return;   /* h2_server_init (co-op setup) set it up */
+    InterlockedIncrement(&s_frames);
     if (s_trace_player) trace_player();
     if (s_want_setup && !s_setup_done && s_in_lobby) { do_setup(); InterlockedExchange(&s_setup_done, 1); }
     if (s_in_lobby) balance_teams();
@@ -1555,8 +1557,9 @@ static DWORD WINAPI srv_thread(void *arg)
     DWORD screen_since = GetTickCount(), last_press = screen_since, enough_since = 0, last_status = screen_since - 60001;
     int cursor = 0;            /* main menu: 0 Campaign, 1 Xbox Live, 2 Split Screen, 3 System Link, 4 Settings */
     int join_in = 0, join_wait = 0;   /* join=1: with players from other PCs; waiting for a game in the list */
-    DWORD alone_t = 0;
-    int join_left = 0;                 /* the host went away: this PC's players are leaving its lobby */
+    DWORD alone_t = 0, listed_t = 0;  /* listed_t: when the list last went from no game to a game */
+    LONG listed_f = 0;                /* ...and the game frame then */
+    int join_left = 0;                 /* the host went away (or never came): leaving the lobby */
     int matches = 0, ever_lobby = 0, on_boxes = 0;   /* on_boxes: on the four boxes (a bot's profile list may be over them) */
     /* the server's own profile (names above). The profile list starts on the profile the game remembers for pad 0
      * (data\Cache\preferences.dat); with none remembered (the frame moves the file aside when it remembers another one)
@@ -1836,8 +1839,15 @@ static DWORD WINAPI srv_thread(void *arg)
                 }
                 if (s_join && !games_listed()) {
                     if (on > 3000 && !join_wait) { join_wait = 1; srv_log("join: no game listed yet: waiting for a host\n"); }
+                    listed_t = 0;
                     break;
                 }
+                /* join=1: the search finds a game a moment before the menu's list shows it. Down at once did nothing
+                 * then, and A was Create New Game (2026-12-29: both servers started together, the joining one sat in
+                 * a lobby of its own). The game has to be listed for 3 s and 90 game frames first (the menu is drawn
+                 * once a frame, so a slow PC waits longer); if A still makes a game, case 14 leaves it. */
+                if (s_join && !listed_t) { listed_t = now | 1; listed_f = s_frames; }
+                if (s_join && (now - listed_t < 3000 || s_frames - listed_f < 90)) break;
                 if (on > 2000) {
                     /* join=1: the first game listed under Create New Game instead */
                     if (s_join) { press(D_DOWN, 0, 0); press(0, B_A, 1500); join_wait = 0; srv_log("join: Down, A (the first game listed)\n"); last_press = now + 15000; }
@@ -1845,15 +1855,20 @@ static DWORD WINAPI srv_thread(void *arg)
                 }
                 break;
             case 14:
+                listed_t = 0;                                     /* in a lobby: back at the list, the wait starts again (case 13) */
                 if (s_join && lobby_players() > local_players()) {
                     if (!join_in)
                         srv_log("join: in the host's lobby (%u player(s)); my own player is %s\n", lobby_players(),
                                 s_bots >= 4 ? "a bot" : "idle");
                     join_in = 1; join_left = 0; alone_t = now;
-                } else if (s_join && join_in && on > 10000 && now - alone_t > 10000) {   /* on: not the moment a match ends */
-                    /* the host is gone and left this PC the lobby: everyone here backs out of it (B takes out the
+                } else if (s_join && on > 10000 && (!join_in || now - alone_t > 10000)) {   /* on: not the moment a match ends */
+                    /* the host is gone and left this PC the lobby, or there never was one: A was Create New Game after
+                     * all, and no host joins a joining server's game. Everyone here backs out of it (B takes out the
                      * player who pressed it; the last one is asked), and it waits at the list for a host again */
-                    if (!join_left) srv_log("join: the host is gone: leaving its lobby\n");
+                    if (!join_left)
+                        srv_log(join_in ? "join: the host is gone: leaving its lobby\n"
+                                        : "join: this lobby has only this PC's players (A was Create New Game): "
+                                          "leaving it\n");
                     join_left = 1;
                     if (local_players() > 1) {
                         int k;
