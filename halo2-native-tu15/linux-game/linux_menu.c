@@ -46,6 +46,7 @@
 
 /* android/app_menu.c */
 int app_menu_setting_count(void);
+extern int g_halo2_single_vblank;       /* 1 = 60 fps now (app_menu.c) */
 const char *app_menu_setting(int i, int *value, int *lo, int *hi, int *step);
 void app_menu_setting_set(int i, int value);
 int app_menu_match_display_x100(void);
@@ -88,7 +89,7 @@ static const Text TEXTS[] = {
       "Match display draws at the screen's own height (Steam Deck: 1.67x). 1x, the Xbox's 480 lines, is the "
       "lightest; up to 5x is sharper than the screen, for fast GPUs." },
     { "frame_rate", "Frame rate",
-      "60 fps adds a frame between each of the game's own (smooth motion). 30 fps is the Xbox's speed and the "
+      "Auto plays at 60 fps and drops to 30 if this PC can't keep up. 30 fps is the Xbox's speed and the "
       "lightest on battery." },
     { "vsync", "VSync", "Waits for the monitor's refresh, so the picture doesn't tear." },
     { "widescreen", "Widescreen",
@@ -498,7 +499,10 @@ static void value_text(int r, char *out, size_t n)
         if (v == 1) snprintf(out, n, T("Match display (%.2fx)"), app_menu_match_display_x100() / 100.0);
         else if (v >= 2 && !(v & 1)) snprintf(out, n, "%d.5x", v / 2);     /* 2 = 1.5x, 4 = 2.5x ... */
         else snprintf(out, n, "%dx", v >= 2 ? (v + 1) / 2 : 1);          /* 0 = 1x, 3 = 2x ... 9 = 5x */
-    } else if (!strcmp(name, "frame_rate")) snprintf(out, n, "%d fps", v ? 60 : 30);
+    } else if (!strcmp(name, "frame_rate")) {
+        if (v == 2) snprintf(out, n, T("Auto (%d fps)"), g_halo2_single_vblank ? 60 : 30);     /* what it plays at now */
+        else snprintf(out, n, "%d fps", v ? 60 : 30);
+    }
     else if (!strcmp(name, "fov")) snprintf(out, n, "%d\xC2\xB0", v);
     else if (!strcmp(name, "anisotropy")) { if (v < 2) snprintf(out, n, "%s", T("Off")); else snprintf(out, n, "%dx", v); }
     else if (!strcmp(name, "draw_distance") || !strcmp(name, "mouse_sens") || !strcmp(name, "gyro_sens") || !strncmp(name, "vol_", 4)

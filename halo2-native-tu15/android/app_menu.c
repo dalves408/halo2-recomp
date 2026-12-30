@@ -4,6 +4,10 @@
  * (xbox_input_hold, the toolkit's xinput_device.c), and a single-player campaign is paused with its sound muted,
  * as the PC menu does. Settings: <install>/settings.txt, one name=value a line, applied at start (app_menu_boot) and
  * as they change; the resolution change is made on the game's render thread at its next frame (app_menu_frame). */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE             /* clock_gettime in the Linux build (-std=c11) */
+#endif
+#include <time.h>
 #ifdef __ANDROID__
 #include <jni.h>
 #endif
@@ -102,11 +106,7 @@ static Setting s_set[S_ALL] = {
 #else
     { "resolution", 1, 0, 9, 1 },       /* the desktop (Steam Deck 1280x800 -> 1.67x): match the display */
 #endif
-#ifdef __ANDROID__
     { "frame_rate", 2, 0, 2, 1 },       /* 2 Auto: 60, or 30 where 60 cannot be held (auto_rate) */
-#else
-    { "frame_rate", 0, 0, 1, 1 },
-#endif
     { "show_fps", 0, 0, 1, 1 },
     { "hires_textures", 1, 0, 1, 1 },
     { "fov", 70, 60, 120, 5 },
@@ -296,6 +296,9 @@ static void apply(int id, int boot)
     switch (id) {
     case S_RES:
         if (!boot) s_res_pending = (int)(res_scale(v) * 100000.0 + 0.5);
+#ifndef __ANDROID__
+        if (!boot && s_set[S_FPS].value == 2 && s_set[S_RATELOW].value) apply(S_FPS, 0);    /* another load: judge afresh */
+#endif
         break;
     case S_HIRES:
         if (boot) texpack_set_active(v);        /* before the first texture */
@@ -461,6 +464,8 @@ void app_menu_boot(void)
     }
 #ifdef __ANDROID__
     if (!s_set[S_RATEKNOWN].value && s_set[S_FPS].value == 0) s_set[S_FPS].value = 2;
+#else
+    s_set[S_RATELOW].value = 0;         /* a PC: for one session, as on Windows (what else it was doing passes) */
 #endif
     s_set[S_RATEKNOWN].value = 1;
     if (getenv("RECOMP_HALO2_SINGLE_VBLANK"))     /* test: 1 = 60 fps, 0 = 30 */
@@ -502,11 +507,11 @@ void app_menu_boot(void)
 /* Between frames on the render thread (part6.c d3d_flip, where the PC applies its settings): hi-res textures on or
  * off. It drops cached textures, so never mid-frame: a draw still holding one crashed (a level, the switch turned
  * off, on and off). */
-#ifdef __ANDROID__
 /* Auto, as on the PC (src/main.c halo2_fps_policy): 60 fps, and 30 once four 5-second windows of play in a row stayed
  * under 52 fps and 45 on average. A window with a pause in it (a load, the menu) is not judged, nor one in which new
  * shaders were still being built (a Unisoc T7280 tablet's first level, 2026-12-25: 30 fps for good after it). Kept for the next
- * start: a device that cannot hold 60 would stutter through the first 20 seconds of every game. */
+ * start: a device that cannot hold 60 would stutter through the first 20 seconds of every game. The Linux game
+ * (2026-12-29) judges each session afresh, and not while its window is behind another one. */
 int app_auto_rate_60(void) { return s_set[S_FPS].value == 2 && g_halo2_single_vblank; }
 void app_auto_rate_drop(const char *why)
 {
@@ -521,6 +526,8 @@ static void auto_rate(void)
     extern int h2_game_in_map(void) __attribute__((weak));
     static struct timespec t0, tl;
     extern unsigned vkr_pipes_behind(void);
+    extern int app_linux_in_front(void) __attribute__((weak));
+    extern int linux_menu_open(void) __attribute__((weak));
     static int frames, slow, paused;
     static unsigned behind;
     static double sum;
@@ -531,6 +538,7 @@ static void auto_rate(void)
     gap = (double)(t.tv_sec - tl.tv_sec) + (t.tv_nsec - tl.tv_nsec) / 1e9;
     tl = t;
     if (gap > 0.5 || !h2_game_in_map || !h2_game_in_map()) paused = 1;
+    if ((app_linux_in_front && !app_linux_in_front()) || (linux_menu_open && linux_menu_open())) paused = 1;
     if (!t0.tv_sec) { t0 = t; frames = 0; paused = 0; behind = vkr_pipes_behind(); return; }
     frames++;
     dt = (double)(t.tv_sec - t0.tv_sec) + (t.tv_nsec - t0.tv_nsec) / 1e9;
@@ -550,13 +558,10 @@ static void auto_rate(void)
     frames = 0;
     paused = 0;
 }
-#endif
 
 void app_menu_flip(void)
 {
-#ifdef __ANDROID__
     auto_rate();
-#endif
     int hr = s_hires_pending, an = s_aniso_pending;
 #ifndef __ANDROID__
     if (an) {

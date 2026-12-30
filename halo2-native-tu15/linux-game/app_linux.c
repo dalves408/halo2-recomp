@@ -80,6 +80,9 @@ int linux_input_wait_ms(int normal);
 void linux_mouse_tick(SDL_Window *w);
 
 static SDL_Window *s_window;
+/* the game's window has the keyboard: the frame rate Auto judges only play the player is watching (app_menu.c) */
+static volatile int s_in_front;
+int app_linux_in_front(void) { return s_in_front; }
 static float s_wide_full = 1.0f, s_squeeze_full = 1.0f, s_cut_amount;
 
 /* ---- the Vulkan presenter's window hooks (src/gpu/vk/vk_core.c, vk_output.c) ---- */
@@ -569,6 +572,10 @@ int main(int argc, char **argv)
         linux_input_flush();            /* keys held back on a Steam Deck (linux_mouse.c) */
         got = SDL_WaitEventTimeout(&e, linux_input_wait_ms(50));
         linux_mouse_tick(s_window);
+        {
+            SDL_WindowFlags wf = SDL_GetWindowFlags(s_window);
+            s_in_front = (wf & SDL_WINDOW_INPUT_FOCUS) && !(wf & SDL_WINDOW_MINIMIZED);
+        }
         if (s_launch) quit_now();
         if (!got) continue;
         if (linux_input_filter(&e)) continue;

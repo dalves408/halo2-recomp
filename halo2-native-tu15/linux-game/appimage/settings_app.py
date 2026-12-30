@@ -67,8 +67,8 @@ ROWS = {
         ('vsync', 'VSync', ONOFF, 1, "Waits for the monitor's refresh, so the picture doesn't tear.", 0),
         ('widescreen', 'Widescreen', [(0, 'Off (4:3)'), (1, 'Auto (monitor)'), (2, '16:9'), (3, '16:10'),
                                       (4, '21:9')], 1, WIDE_HELP, 1),
-        ('frame_rate', 'Frame rate', [(0, '30 fps'), (1, '60 fps')], 0,
-         "60 fps adds a frame between each of the game's own (smooth motion). 30 fps is the Xbox's speed and the "
+        ('frame_rate', 'Frame rate', [(2, 'Auto'), (1, '60 fps'), (0, '30 fps')], 2,
+         "Auto plays at 60 fps and drops to 30 if this PC can't keep up. 30 fps is the Xbox's speed and the "
          "lightest on battery.", 0),
         ('cutscene_fill', 'Full-screen cutscenes', ONOFF, 1,
          "Cutscenes fill the screen instead of showing the black bars of the Xbox's widescreen picture.", 0)],
