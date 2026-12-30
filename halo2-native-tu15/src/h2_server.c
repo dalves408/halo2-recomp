@@ -1342,6 +1342,18 @@ static void host_name_apply(void)
  * (requested properties at +0, current at +0x90, team at +0x7C of each; the machine id at -0x14). People keep the
  * team they picked; the players on this PC (its bots, and its own player when it is a bot) go, one by one, to
  * whichever of red and blue has fewer. ---- */
+/* A local player's requested team is set from its profile (0x55D770 + profile * 0xC74, team at +0x1FC, -1 none) each
+ * time the game builds that player's properties again (sub_00192BAA, called by sub_00192CB7), which it also does in a
+ * match. Setting only the properties' byte, a bot could be moved back to its profile's team (red) in the middle of a
+ * match (2026-12-29: one of a joining server's four blue bots went to red in 2 of 4 test matches). So both are set.
+ * The properties' slot keeps its profile's index at +0x10 of 0x4DA128 + slot * 0xD0 (sub_000658C0). */
+static void own_team_set(uint32_t k, int team)
+{
+    uint32_t u = 0x4DA13C + k * 0xD0, p = MEM32(0x4DA138 + k * 0xD0);
+    if (MEM8(u + 0x7C) != team) MEM8(u + 0x7C) = (uint8_t)team;
+    if (p < 4 && MEM32(0x55D770 + p * 0xC74 + 0x1FC) != (uint32_t)team) MEM32(0x55D770 + p * 0xC74 + 0x1FC) = (uint32_t)team;
+}
+
 static void balance_teams(void)
 {
     static DWORD t;
@@ -1369,7 +1381,7 @@ static void balance_teams(void)
         if (k == 0 && s_bots < 4) continue;        /* the server's own player, not a bot: left alone */
         want = cnt[1] < cnt[0] ? 1 : 0;
         cnt[want]++;
-        if (MEM8(u + 0x7C) != want) MEM8(u + 0x7C) = (uint8_t)want;
+        own_team_set(k, want);
         wide_to_ascii(u, 16, nm, sizeof nm);
         if (o < 180) o += snprintf(line + o, sizeof line - o, "%s%s %s", o ? ", " : "", nm, want ? "blue" : "red");
     }
@@ -1395,7 +1407,7 @@ static void join_team_apply(void)
     for (k = 0; k < 4; k++) {
         uint32_t u = 0x4DA13C + k * 0xD0;
         if (!MEM16(u)) continue;
-        if (MEM8(u + 0x7C) != s_join_team) MEM8(u + 0x7C) = (uint8_t)s_join_team;
+        own_team_set(k, s_join_team);
         n++;
     }
     if (n * 2 + s_join_team != said) {
