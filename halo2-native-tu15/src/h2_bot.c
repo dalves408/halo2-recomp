@@ -11100,7 +11100,9 @@ corner_done: ;
 #ifdef H2_BOT_REMOTE
         if (!in_vehicle && s_cur_wk >= 0 && remote_single(s_wk[s_cur_wk].key) && now % 200 >= 100) s_out_analog &= ~0x80;
 #else
-        if (s_newf && !in_vehicle && s_cur_wk >= 0 && now % 200 >= 100) {      /* one shot a pull: let go in between (held, 24 shots a minute) */
+        /* one shot a pull: let go in between (held, 24 shots a minute). In multiplayer too: there a held battle rifle
+         * fired one burst and then about one every 10-20 s (2026-12-29, both teams) */
+        if ((s_newf || s_mp) && !in_vehicle && s_cur_wk >= 0 && now % 200 >= 100) {
             const char *k = s_wk[s_cur_wk].key;
             if (!strcmp(k, "magnum") || !strcmp(k, "plasma_pistol") || !strcmp(k, "covenant_carbine") || !strcmp(k, "sniper_rifle") || !strcmp(k, "beam_rifle") ||
                 !strcmp(k, "battle_rifle") || !strcmp(k, "brute_shot") || (s_solo && !strcmp(k, "shotgun")) /* held: 29 a minute, with gaps 39 (223 shots, 2026-12-28) */)
@@ -11116,7 +11118,13 @@ corner_done: ;
             if (in == 0 && more > 0) fill = 1; else if (in >= 4 || more <= 0) fill = 0;
             if ((fill && !(in > 0 && target->d < 2.5f)) || target->d > 8.0f) s_out_analog &= ~0x80;
         }
-        if (s_newf && !in_vehicle && s_cur_wk >= 0 && !strcmp(s_wk[s_cur_wk].key, "beam_rifle") && now % 1000 >= 200) s_out_analog &= ~0x80;     /* two quick shots overheat it */
+        if ((s_newf || s_mp) && !in_vehicle && s_cur_wk >= 0 && !strcmp(s_wk[s_cur_wk].key, "beam_rifle")) {
+            /* two quick shots overheat it. In multiplayer the next one waits for the gun's heat (+0x180, 1.0 is overheated)
+             * to fall: 69 shots a minute and none overheated (one a second: 48; a pull every 0.2 s: 59, over a third of them
+             * overheated it; four bots on Lockout, 2026-12-29) */
+            uint32_t bi, bw = current_weapon(mine, &bi);
+            if (s_mp ? bw && MEMF(bw + 0x180) > 0.2f : now % 1000 >= 200) s_out_analog &= ~0x80;
+        }
 #endif
         if (!in_vehicle && s_dry_t) {   /* every gun empty: no trigger (2026-12-06: Chief "fired" an empty SMG for minutes) */
             static DWORD said;
