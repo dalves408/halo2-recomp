@@ -3225,6 +3225,50 @@ static void nav_link_check(void)
         at++;
     }
 }
+/* 2026-12-29: a bot that fell into a pit left a chain of points in the air, one about 1 under the other, and each link of it
+ * is short enough to pass for a walk down: on Lockout 1,236 of 3,239 points and on Ascension 612 of 2,757 led off a fall of
+ * over 4, the bots followed them over the edge, and each fall made more of them (falls a match on Ascension: 0, 7, 16).
+ * Multiplayer, with the floor scanned: such a point that has no scanned floor is air. Again when the points change. */
+extern int g_h2_ng_gen;      /* h2_nav_grid.inc */
+static uint8_t s_nav_sky[NAV_MAX];
+static int s_nav_sky_n;
+static int nav_steep(int a, int b)      /* straight down, not a slope */
+{
+    float dz = s_nav[a].z - s_nav[b].z;
+    return dz > 0.6f && dist2d(v3(s_nav[a].x, s_nav[a].y, 0), v3(s_nav[b].x, s_nav[b].y, 0)) < dz * 1.2f;
+}
+static void nav_pit_check(DWORD now)
+{
+    static float dep[NAV_MAX];
+    static int was_n = -1, was_gen = -1;
+    static DWORD was_t;
+    static char was_map[64];
+    int i, k, go = 1, turn, n = s_nav_n;
+    if (!s_mp || !ng_on()) { if (s_nav_sky_n) { memset(s_nav_sky, 0, sizeof s_nav_sky); s_nav_sky_n = 0; } was_n = -1; return; }
+    if (n > NAV_MAX || (n == was_n && g_h2_ng_gen == was_gen && !strcmp(was_map, s_mem_map)) || (was_n >= 0 && now - was_t < 5000 && !strcmp(was_map, s_mem_map))) return;
+    was_n = n; was_gen = g_h2_ng_gen; was_t = now; snprintf(was_map, sizeof was_map, "%s", s_mem_map);
+    memset(dep, 0, sizeof dep); memset(s_nav_sky, 0, sizeof s_nav_sky); s_nav_sky_n = 0;
+    for (turn = 0; go && turn < 40; turn++)
+        for (go = 0, i = 0; i < n; i++)
+            for (k = 0; k < s_nav[i].n; k++) {
+                int b = s_nav[i].nb[k];
+                float d;
+                if (b < 0 || b >= n || !nav_steep(i, b)) continue;
+                d = dep[b] + s_nav[i].z - s_nav[b].z;
+                if (d > dep[i] + 0.01f) { dep[i] = d; go = 1; }
+            }
+    for (i = 0; i < n; i++) if (dep[i] > 4.0f) s_nav_sky[i] = 1;
+    for (go = 1, turn = 0; go && turn < 40; turn++)      /* ...and what is under them on the way down */
+        for (go = 0, i = 0; i < n; i++)
+            if (s_nav_sky[i]) for (k = 0; k < s_nav[i].n; k++) {
+                int b = s_nav[i].nb[k];
+                if (b >= 0 && b < n && !s_nav_sky[b] && nav_steep(i, b)) { s_nav_sky[b] = 1; go = 1; }
+            }
+    for (i = 0; i < n; i++) if (s_nav_sky[i]) {
+        if (ng_near(v3(s_nav[i].x, s_nav[i].y, s_nav[i].z), 0.7f, 0.6f) >= 0) s_nav_sky[i] = 0; else s_nav_sky_n++;
+    }
+    bot_log("[BOT] route: %d of %d points are in the air of a deep fall: not used\n", s_nav_sky_n, n);
+}
 static int nav_path(int a, int b)
 {
     static float g[NAV_MAX];
@@ -3280,6 +3324,7 @@ static int nav_path(int a, int b)
             int nb = s_nav[cur].nb[k];
             float cost;
             if ((s_nav[cur].fail[k] >= 3 && !s_nav_any) || closed[nb]) continue;
+            if (s_nav_sky_n && s_nav_sky[nb]) continue;
             if (s_mp && !NAVMAP && !s_nav_any && s_lk[cur].nb[k] == nb && s_lk[cur].v[k] == 2) continue;
             {   /* links are learned both ways, but a drop off a ledge can't be walked back up: no climbing a ledge
                  * (over 0.6 up and steeper than 0.7 up per 1 across; stairs climb in small steps between nodes). The
@@ -3358,6 +3403,7 @@ static int nav_next(V3 me, V3 goal, DWORD now, V3 *wp)
     int i;
     if (ng_on() && (i = ng_next(me, goal, now, wp)) >= 0) return i;
     if (!s_mem_on || s_nav_n < 2) return 0;
+    nav_pit_check(now);
     if (!s_route_n || now - s_route_t > 1500 || dist3d(goal, s_route_goal) > 2.5f) {
         int a = nav_find_floor(me, 3.0f, 0.9f), b = nav_find_floor(goal, 5.0f, 2.5f);   /* start on its own floor first */
         if (a < 0) a = nav_find(me, 3.0f, 1.5f);
@@ -7699,7 +7745,7 @@ static void bot_step(DWORD now)
             if (now - hist_t[hn ? hn - 1 : 5] >= 250) { hist[hn] = me; hist_t[hn] = now; hn = (hn + 1) % 6; }
         } else memset(hist_t, 0, sizeof hist_t);
     }
-    if (s_solo && !in_vehicle && ng_on()) {      /* alone nobody is left up there: off the scanned floor and 3.5 below where it stood */
+    if ((s_solo || s_mp) && !in_vehicle && ng_on()) {      /* alone nobody is left up there: off the scanned floor and 3.5 below where it stood */
         static V3 stood;
         static DWORD stood_t;
         if (ng_near(me, 0.8f, 0.3f) >= 0) { stood = me; stood_t = now; }
@@ -7710,7 +7756,13 @@ static void bot_step(DWORD now)
         }
     }
     last_me = me;
-    if (!in_vehicle && now - s_key_t > 1000) nav_learn(&s_nav_prev_me, me); else s_nav_prev_me = -1;
+    {
+        static float fall_z;
+        static DWORD fall_t, falling_t;
+        if (now - fall_t >= 60) { if (s_mp && now - fall_t < 400 && (fall_z - me.z) * 1000.0f > 2.6f * (float)(now - fall_t)) falling_t = now; fall_z = me.z; fall_t = now; }
+        if (in_vehicle || now - s_key_t <= 1000) s_nav_prev_me = -1;
+        else if (!falling_t || now - falling_t > 150) nav_learn(&s_nav_prev_me, me);
+    }
     if (s_mp && !in_vehicle) ng_lift_watch(me, now);
 
     if (leader) {
@@ -10877,7 +10929,7 @@ corner_done: ;
                             if (now - s_hole_dir_t[j] <= 3000 && s_hole_dir_v[j].x * s_hole_dir_v[k].x + s_hole_dir_v[j].y * s_hole_dir_v[k].y > 0.5f) apart = 0;
                         dirs += apart;
                     }
-                    if (dirs >= 3) {
+                    if (dirs >= 3 && !(s_mp && deep && ng_on() && ng_near(me, 1.6f, 0.9f) >= 0)) {
                         s_probe_off_until = now + 5000;
                         memset(s_hole_dir_t, 0, sizeof s_hole_dir_t);
                         bot_log("[BOT] no floor found in three directions: the floor here must be an object; not probing for 5 s\n");
@@ -10895,6 +10947,10 @@ corner_done: ;
                         if (dist2d(s_trail[i], p) < 1.2f && fabsf(s_trail[i].z - me.z) < 0.6f) drop_ok = 1;
                     if (!drop_ok && leader && dist2d(lead, p) < 1.5f && fabsf(lead.z - me.z) < 0.6f) drop_ok = 1;
                     /* on the scanned floor's way: the drops on it are meant */
+                    /* multiplayer: over the lip already, the look under its own feet finds nothing either (7 of 10 falls on Ascension
+                     * began that way): the scanned floor it came from is right there, so back on to it */
+                    int rim = s_mp && deep && ng_on() && !(s_route_used && now - s_ng_follow_t < 300) && ng_near(v3(p.x, p.y, me.z - 1.0f), 0.6f, 2.4f) < 0 &&
+                              !machine_under(p, me.z, now) ? ng_near(me, 1.6f, 0.9f) : -1;
                     int brink = s_solo && deep && foes_end() && ng_on() && ng_near(v3(p.x, p.y, me.z - 1.0f), 0.45f, 2.2f) < 0;      /* nothing to land on for a long way down (Gravemind's prison) */
                     if (!drop_ok && s_route_used && now - s_ng_follow_t < 300 && !brink) drop_ok = 1;
                     if (!drop_ok && s_solo && ng_on() && ng_near(v3(p.x, p.y, me.z + 1.2f), 0.7f, 0.9f) >= 0) drop_ok = 1;      /* a step up: the look down began inside it (Gravemind, the sunken floor under the shaft, 2026-12-29) */
@@ -10906,17 +10962,18 @@ corner_done: ;
                     if (!drop_ok && s_route_used && s_route_b >= 0 && s_route_b < s_nav_n &&
                         seg_dist2d(p, me, v3(s_nav[s_route_b].x, s_nav[s_route_b].y, 0)) < 1.2f &&
                         s_nav[s_route_b].z > me.z - 2.0f) drop_ok = 1;
-                    if (!drop_ok && under && !(s_solo && ng_on() && ng_near(me, 0.7f, 0.7f) >= 0)) {      /* its own scan has the floor here and none there: a bridge's edge */
+                    if (!drop_ok && under && !((s_solo || s_mp) && ng_on() && ng_near(me, 0.7f, 0.7f) >= 0)) {      /* its own scan has the floor here and none there: a bridge's edge */
                         static DWORD said;
                         drop_ok = 1;
                         if (now - said > 10000) { said = now; bot_log("[BOT] floor check: no floor seen even under its own feet at %.1f %.1f (an object floor): not trusting it here\n", me.x, me.y); }
                     }
                     /* ...and where a player walked (route map) or an enemy stood, at about this height: the ray skips
                      * objects, so rubble and scenery floors read as holes (2026-12-06 Outskirts, by the Hunter door) */
-                    if (!drop_ok && s_mem_on && nav_find(v3(p.x, p.y, me.z), 0.8f, 0.6f) >= 0) drop_ok = 1;
+                    if (!drop_ok && s_mem_on && (i = nav_find(v3(p.x, p.y, me.z), 0.8f, 0.6f)) >= 0 && !(s_nav_sky_n && s_nav_sky[i])) drop_ok = 1;
                     for (i = 0; !drop_ok && i < s_spot_n; i++)
                         if (s_spots[i].kind == SPOT_ENEMY && dist2d(v3(s_spots[i].x, s_spots[i].y, 0), v3(p.x, p.y, 0)) < 1.5f &&
                             fabsf(s_spots[i].z - me.z) < 0.8f) drop_ok = 1;
+                    if (rim >= 0) drop_ok = 0;      /* a pit (Ascension) */
                     if (brink && !fore_plat(p, me) && !(now - s_sw_drop_t < 300) && !(fabsf(me.y + 172.0f) < 3.0f && me.x > -72.0f) && !machine_under(p, me.z, now)) drop_ok = 0;      /* whatever was seen there once: in the air, on the way down (the cars' docks apart) */
                     /* leading: floor within 5 under the feet is a drop it survives (the walkthrough's "jump off the
                      * building" on Outskirts), unless it fell or died near there before */
@@ -10965,6 +11022,13 @@ corner_done: ;
 #endif
                         s_out_stick[0] = s_out_stick[1] = 0;
                         s_jump_until = 0;
+                        if (rim >= 0 && under) {
+                            static DWORD said;
+                            V3 b = ng_v(rim);
+                            float bx = b.x - me.x, by = b.y - me.y, bl = sqrtf(bx * bx + by * by);
+                            if (bl > 0.1f) { bx /= bl; by /= bl; s_out_stick[0] = stick(bx * fy - by * fx); s_out_stick[1] = stick(bx * fx + by * fy); }
+                            if (now - said > 4000) { said = now; bot_log("[BOT] on the lip at %.1f %.1f %.1f: back on to the floor\n", me.x, me.y, me.z); }
+                        }
                         if (now - s_hole_log > 2000) {
                             s_hole_log = now;
                             bot_log("[BOT] opening ahead at %.1f %.1f (no floor under %.1f): not stepping in\n", p.x, p.y, q.z);
