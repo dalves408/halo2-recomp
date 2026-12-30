@@ -11100,7 +11100,9 @@ corner_done: ;
 #ifdef H2_BOT_REMOTE
         if (!in_vehicle && s_cur_wk >= 0 && remote_single(s_wk[s_cur_wk].key) && now % 200 >= 100) s_out_analog &= ~0x80;
 #else
-        if (s_newf && !in_vehicle && s_cur_wk >= 0 && now % 200 >= 100) {      /* one shot a pull: let go in between (held, 24 shots a minute) */
+        /* one shot a pull: let go in between (held, 24 shots a minute). In multiplayer too: there a held battle rifle
+         * fired one burst and then about one every 10-20 s (2026-12-29, both teams) */
+        if ((s_newf || s_mp) && !in_vehicle && s_cur_wk >= 0 && now % 200 >= 100) {
             const char *k = s_wk[s_cur_wk].key;
             if (!strcmp(k, "magnum") || !strcmp(k, "plasma_pistol") || !strcmp(k, "covenant_carbine") || !strcmp(k, "sniper_rifle") || !strcmp(k, "beam_rifle") ||
                 !strcmp(k, "battle_rifle") || !strcmp(k, "brute_shot") || (s_solo && !strcmp(k, "shotgun")) /* held: 29 a minute, with gaps 39 (223 shots, 2026-12-28) */)
