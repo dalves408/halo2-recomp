@@ -3702,6 +3702,13 @@ static const WKind s_wk[] = {
 #define WK_N ((int)(sizeof s_wk / sizeof s_wk[0]))
 static float s_wrec_k[WK_N], s_wrec_d[WK_N];   /* kills / deaths with each kind on this map in matches before (x0.9 a match) */
 static int s_wk_kills[WK_N], s_wk_deaths[WK_N];
+static int wk_single(int k)      /* one shot a pull */
+{
+    static const char *n[] = { "magnum", "plasma_pistol", "covenant_carbine", "sniper_rifle", "beam_rifle", "battle_rifle", "brute_shot" };
+    int i;
+    for (i = 0; k >= 0 && i < 7; i++) if (!strcmp(s_wk[k].key, n[i])) return 1;
+    return 0;
+}
 static DWORD s_wk_ms[WK_N];
 static int s_cur_wk = -1, s_oth_wk = -1;     /* the kind in its hands, and the other one it carries (-1: none / not known) */
 static DWORD s_last_kill_t;
@@ -3726,10 +3733,24 @@ static float solo_pow(int k, uint32_t foe)
 }
 static uint32_t s_rush_unit; static DWORD s_rush_t, s_rush_on, s_camo_last, s_fetch_on; static int s_ndl;      /* cloaked and at one of them with a punch */
 static const char *wk_name(int k) { return k >= 0 ? s_wk[k].name : "weapon"; }
+/* 2026-12-29: what each kind of gun did for this PC's bots on every map (data\\bot_memory\\_guns.txt: kills, deaths; x0.98 a
+ * match). The strength given by hand sent them after battle rifles they died with (25 kills, 80 deaths) and past plasma
+ * rifles they won with (406 to 227): in multiplayer the strength is only the first guess, the record decides. */
+static float s_gun_k[WK_N], s_gun_d[WK_N];
+static float gun_worth(int k)
+{
+    float g = s_gun_d[k] > 20.0f ? 20.0f / s_gun_d[k] : 1.0f, m = s_wrec_d[k] > 15.0f ? 7.5f / s_wrec_d[k] : 0.5f;
+    float v = (s_wk_kills[k] + m * s_wrec_k[k] + g * s_gun_k[k] + 4.0f * (0.7f + 1.5f * s_wk[k].power)) /
+              (s_wk_deaths[k] + m * s_wrec_d[k] + g * s_gun_d[k] + 4.0f);
+    return v > 3.0f ? 3.0f : v;
+}
 static float wk_pull(int k, int as_new)
 {
     float rec;
     if (k < 0) return 0.0f;
+#ifndef H2_BOT_REMOTE
+    if (s_mp) return 0.45f * gun_worth(k) + (as_new && s_gun_k[k] + s_gun_d[k] < 10.0f && !s_wk_ms[k] ? 0.15f : 0.0f);
+#endif
 #ifdef H2_BOT_REMOTE
     /* strong weapons by their worth, no trying out of weak ones while losing (plasma pistol, needler, magnum) */
     if (as_new && s_wk[k].power < 0.30f) return 0.0f;
@@ -3779,12 +3800,19 @@ static int dm_kills(int slot)
     k = (int16_t)MEM16(st + 0x308 + slot * 0x1C + 4);
     return k < 0 || k > 9999 ? -1 : k;
 }
-/* 0: the game has it down for no death yet this match (a new map's start is a jump too, and counted as one each time) */
+/* 1: the game's own count of its deaths went up since the last one learned. 2026-12-29: before its slot was known (each match's
+ * start is a jump too) every start counted as a death with the starting gun: 760 of 3,452 in a day of matches */
 static int dm_died_once(void)
 {
+    static int was;
     uint32_t st = MEM32(0x4F63B8);
-    if (s_my_slot < 0 || s_my_slot >= DM_P || st < 0x80000000u || st >= 0x84000000u) return 1;
-    return (int16_t)MEM16(st + 0x308 + s_my_slot * 0x1C + 6) != 0;
+    int d;
+    if (s_my_slot < 0 || s_my_slot >= DM_P || st < 0x80000000u || st >= 0x84000000u) return 0;
+    d = (int16_t)MEM16(st + 0x308 + s_my_slot * 0x1C + 6);
+    if (d == was) return 0;
+    if (d < was) { was = d; return d > 0; }
+    was = d;
+    return 1;
 }
 static int s_hide = -1, s_hot = -1, s_hot_done[8], s_hot_i;
 static DWORD s_hide_t, s_hunted_t, s_hot_t;
@@ -4467,7 +4495,7 @@ static void chal_map_reset(void)
 static void chal_write(FILE *f)
 {
     int i;
-    for (i = 0; i < WK_N; i++) if (s_wrec_k[i] + s_wrec_d[i] > 0.05f) fprintf(f, "wkills %s %.2f %.2f\n", s_wk[i].key, s_wrec_k[i], s_wrec_d[i]);
+    for (i = 0; i < WK_N; i++) if (s_wrec_k[i] + s_wrec_d[i] > 0.05f) fprintf(f, "%s %s %.2f %.2f\n", wk_single(i) ? "wsingle" : "wkills", s_wk[i].key, s_wrec_k[i], s_wrec_d[i]);
     for (i = 0; i < s_wsp_n; i++) fprintf(f, "wspot %s %.2f %.2f %.2f %d %.0f\n", s_wk[s_wsp[i].k].key, s_wsp[i].at.x, s_wsp[i].at.y,
                                           s_wsp[i].at.z, s_wsp[i].count, s_wsp[i].resp);
     for (i = 0; i < s_botset_n; i++) fprintf(f, "bot %s\n", s_botset[i]);
@@ -4494,7 +4522,8 @@ static int chal_line(const char *line, int merge)
     char key[32];
     float a, b, x, y, z, r;
     int k, c, n;
-    if (sscanf(line, "wkills %31s %f %f", key, &a, &b) == 3) {
+    if (sscanf(line, "wkills %31s %f %f", key, &a, &b) == 3 && wk_single(wk_by_key(key))) return 1;      /* the trigger held: before 2026-12-29 */
+    if (sscanf(line, "wkills %31s %f %f", key, &a, &b) == 3 || sscanf(line, "wsingle %31s %f %f", key, &a, &b) == 3) {
         if ((k = wk_by_key(key)) >= 0 && (!merge || a + b > s_wrec_k[k] + s_wrec_d[k])) { s_wrec_k[k] = a; s_wrec_d[k] = b; }
         return 1;
     }
@@ -4538,7 +4567,7 @@ static int chal_line(const char *line, int merge)
 static void wsp_seen(int k, V3 at, DWORD now)
 {
     WSpot *w;
-    if (k < 0 || s_wk[k].power < 0.3f || !(w = wsp_find(k, at, 1))) return;
+    if (k < 0 || (s_wk[k].power < 0.3f && !(s_mp && wk_pull(k, 0) > 0.72f)) || !(w = wsp_find(k, at, 1))) return;
     if (!w->seen_t || now - w->seen_t > 60000) { w->count++; s_mem_dirty = 1; }
     if (w->taken_t && now - w->taken_t > 8000) {
         float secs = (now - w->taken_t) / 1000.0f;   /* back within this (it may have been back sooner, unseen) */
@@ -4602,6 +4631,29 @@ static int dm_power_goal(V3 me, DWORD now, V3 *g)
     return 1;
 }
 
+static void guns_file(int add)      /* add: this match goes in (each bot of this PC adds its own) */
+{
+    char path[MAX_PATH], line[200], key[32];
+    FILE *f;
+    float a, b;
+    int i, k;
+    mem_file(path, sizeof path, "_guns");
+    mem_lock();
+    memset(s_gun_k, 0, sizeof s_gun_k); memset(s_gun_d, 0, sizeof s_gun_d);
+    if ((f = fopen(path, "r")) != NULL) {
+        while (fgets(line, sizeof line, f)) if (sscanf(line, "gun %31s %f %f", key, &a, &b) == 3 && a >= 0 && b >= 0 && (k = wk_by_key(key)) >= 0) { s_gun_k[k] = a; s_gun_d[k] = b; }
+        fclose(f);
+    }
+    if (add) {
+        for (i = 0; i < WK_N; i++) { s_gun_k[i] = s_gun_k[i] * 0.98f + s_wk_kills[i]; s_gun_d[i] = s_gun_d[i] * 0.98f + s_wk_deaths[i]; }
+        if ((f = fopen(path, "w")) != NULL) {
+            fprintf(f, "# multiplayer: kills and deaths with each kind of gun, every map (written by the bots)\n");
+            for (i = 0; i < WK_N; i++) if (s_gun_k[i] + s_gun_d[i] > 0.05f) fprintf(f, "gun %s %.2f %.2f\n", s_wk[i].key, s_gun_k[i], s_gun_d[i]);
+            fclose(f);
+        }
+    }
+    mem_unlock();
+}
 static void skill_load(void)
 {
     char path[MAX_PATH], line[200];
@@ -4625,6 +4677,7 @@ static void chal_match_start(DWORD now)
     memset(s_up_t, 0, sizeof s_up_t);
     botset_load();
     skill_load();
+    guns_file(0);
     skill_pick();
     for (i = 0; i < s_wsp_n; i++) s_wsp[i].taken_t = 0;
     /* the power weapons it knows from matches before: remembered as seen, so it goes for them when it wants one */
@@ -4654,6 +4707,7 @@ static void chal_match_end(DWORD now, const char *why)
         s_wrec_k[i] = s_wrec_k[i] * 0.9f + s_wk_kills[i];
         s_wrec_d[i] = s_wrec_d[i] * 0.9f + s_wk_deaths[i];
     }
+    if (LEARN_ON && s_mp && !s_fix_match) guns_file(1);
     tm_match_end();
     s_mem_dirty = 1;
     if (!s_vh_named) {
@@ -4877,7 +4931,7 @@ static void tm_result(int kill, V3 at)
 {
     if (!s_team) return;
     if (kill) {
-        if (s_tm_near < 15.0f) { s_tm_kp++; mem_spot(SPOT_TSETUP, at); } else s_tm_ka++;
+        if (s_tm_near < 20.0f) { s_tm_kp++; mem_spot(SPOT_TSETUP, at); } else s_tm_ka++;
     } else {
         if (s_tm_near < 20.0f) s_tm_dp++; else { s_tm_da++; mem_spot(SPOT_TALONE, at); }
     }
@@ -5284,7 +5338,9 @@ static int dm_weapon_goal(V3 me, DWORD now, V3 *g)
     const char *why;
     float open = dm_openness(now, &why), best = 0.0f;
     int i, pick = -1;
-    if (s_dm_strat == DM_LEADER || open < 0.45f || s_pick_idx != NONE_IDX) { going = -1; return 0; }
+    int calm = s_mp && open < 0.45f;
+    if (s_dm_strat == DM_LEADER || (open < 0.45f && !calm) || s_pick_idx != NONE_IDX) { going = -1; return 0; }
+    if (calm) { best = 0.15f; if (now - s_visible_t < 3000) { going = -1; return 0; } }
     if (going >= 0 && going < s_wseen_n) {
         if (dist2d(me, s_wseen[going].at) < 2.5f) { s_wseen[going].went = now; going = -1; return 0; }   /* there: the pickup takes it if it's still there */
         if (now - s_wseen[going].trip < 30000) { *g = s_wseen[going].at; return 1; }
@@ -5295,7 +5351,7 @@ static int dm_weapon_goal(V3 me, DWORD now, V3 *g)
     for (i = 0; i < s_wseen_n; i++) {
         const WSeen *w = &s_wseen[i];
         float d = dist2d(me, w->at), sc;
-        if (w->k == s_cur_wk || w->k == s_oth_wk || now - w->t > 300000 || (w->went && now - w->went < 60000) || d > 45.0f || d < 2.5f) continue;
+        if (w->k == s_cur_wk || w->k == s_oth_wk || now - w->t > 300000 || (w->went && now - w->went < 60000) || d > (calm ? 20.0f : 45.0f) || d < 2.5f) continue;
         sc = wk_pull(w->k, 1) - wk_pull(s_cur_wk, 0) - d * 0.005f;
         if (sc > best) { best = sc; pick = i; }
     }
@@ -7607,7 +7663,7 @@ static void bot_step(DWORD now)
         static DWORD last_ok;
         static float last_body = 1.0f;
         if ((dist3d(me, last_me) > 5.0f || (s_solo && last_ok && now - last_ok > 2000 && dist3d(me, last_me) > 0.3f)) && !in_vehicle) {      /* solo: it comes back where it saved, however near that is */
-            if (last_ok && (!s_mp || dm_died_once()) && (now - last_ok > 2000 || last_body < 0.3f) && (last_me.x != 0.0f || last_me.y != 0.0f)) {
+            if (last_ok && (now - last_ok > 2000 || last_body < 0.3f) && (last_me.x != 0.0f || last_me.y != 0.0f) && (!s_mp || dm_died_once())) {
                 s_run_deaths++; s_mem_deaths++;
                 if (s_mp && last_ok - s_in_veh_t < 1500) { s_veh_deaths++; bot_log("[BOT] vehicles: died in a vehicle (%d kills, %d deaths in vehicles this match)\n", s_veh_kills, s_veh_deaths); }
                 if (s_mp && s_cur_wk >= 0) {
@@ -9549,6 +9605,7 @@ static void bot_step(DWORD now)
                         s_wseen[j].at = at; s_wseen[j].t = now;
                         wsp_seen(k, at, now);
                         want = wk_pull(k, 1) - wk_pull(s_cur_wk, 0) + open * 0.8f + (other ? 0.0f : s_solo ? 1.2f : 0.35f) - 0.45f;
+                        if (s_mp) want = wk_pull(k, 1) - wk_pull(s_cur_wk, 0) + open * 0.6f + (other ? 0.0f : 0.3f) - 0.2f;
                         if (s_solo && other && s_cur_wk >= 0 && s_oth_wk >= 0) {
                             int gone = other_rounds == 0 && !sword_in(other);      /* the other one is empty */
                             int weak_oth = gone || s_wk[s_oth_wk].power < s_wk[s_cur_wk].power;
@@ -10160,6 +10217,17 @@ static void bot_step(DWORD now)
                 if (sy > 1.0f) sy = 1.0f;
                 if (sy < -1.0f) sy = -1.0f;
                 pw = want_pitch; pp = pitch; psy = sy; pt = now; pu = un;
+            }
+            if (s_mp && !in_vehicle) {      /* the gun climbs as it fires and a small error is within the stick's dead zone: what stays wrong adds up until it moves */
+                static float ip;
+                static DWORD it;
+                static uint32_t iu = 0xFFFFFFFFu;
+                uint32_t un = aim_target && target ? target->unit : 0xFFFFFFFFu;
+                float dt = (float)(now - it) / 1000.0f;
+                if (un == 0xFFFFFFFFu || un != iu || dt > 0.2f) ip = 0;
+                else if (dt > 0 && fabsf(perr) < 0.3f) { if (perr * ip < 0 && fabsf(perr) > 0.02f) ip *= 0.8f; ip = clampf(ip + perr * dt * 14.0f, -0.6f, 0.6f); }
+                if (un != 0xFFFFFFFFu) sy = clampf(sy + ip, -1.0f, 1.0f);
+                it = now; iu = un;
             }
             prev_yaw = yaw; prev_sx = sx; g_t = now;
         }
