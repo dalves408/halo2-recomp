@@ -132,6 +132,7 @@ set(H2_SERVER_SOURCES
     ${H2_ROOT}/src/h2_interp.c
     ${H2_ROOT}/src/h2_taps.c
     ${H2_ROOT}/src/h2_pace.c
+    ${H2_ROOT}/src/h2_aim_assist.c
     ${H2_ROOT}/src/h2_checkpoint.c
     ${H2_ROOT}/src/h2_account.c
     ${H2_ROOT}/src/h2_content.c

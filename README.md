@@ -328,6 +328,8 @@ Turn on **Mouse aim** in the F1 menu, or in `config.exe` (CONTROLS).
     while you aim.
   - Relative and absolute mouse input both work (absolute: remote desktop, KVMs,
     tablets).
+  - No aim assist with the mouse: nothing pulls the view, and shots go where the crosshair
+    points. Homing, lock-on and the sword's lunge still work. A controller keeps its aim assist.
 - **Menus:** outside play (intros, menus, cutscenes, pause), left click is Start and
   right click is B.
 - **In play:** the mouse buttons and the wheel are bindings in the key map. Rebind them

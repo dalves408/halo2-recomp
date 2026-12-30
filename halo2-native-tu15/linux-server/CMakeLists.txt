@@ -59,6 +59,7 @@ set(H2_SERVER_SOURCES
     ${H2_ROOT}/src/recomp_manual.c
     ${H2_ROOT}/src/h2_switch_cases.c
     ${H2_ROOT}/src/h2_pace.c
+    ${H2_ROOT}/src/h2_aim_assist.c
     ${H2_ROOT}/src/h2_checkpoint.c
     ${H2_ROOT}/src/h2_coop.c
     ${H2_ROOT}/src/h2_coop_net.c

@@ -127,6 +127,9 @@ static void refresh(void)
 
 int h2_mouse_live_rules(void) { return (int)s_live_rules; }
 
+/* The first player aims with the mouse, not with a controller picked up while mouse aim is on (h2_aim_assist.c). */
+int h2_mouse_aiming(void) { return s_active && g_h2_input_kind == 3; }
+
 void h2_mouse_pad_begin(void)
 {
     if (s_inited)

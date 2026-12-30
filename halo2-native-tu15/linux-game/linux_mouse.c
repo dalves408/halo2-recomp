@@ -65,6 +65,9 @@ void linux_mouse_apply(int on, int sens, int invert)
 /* ---- the game thread ---- */
 int h2_mouse_live_rules(void) { return s_live_rules; }
 
+/* the first player aims with the mouse, not with a controller picked up while mouse aim is on (h2_aim_assist.c) */
+int h2_mouse_aiming(void) { return s_active && g_h2_input_kind == 3; }
+
 /* Main menu choices (entry hooks, analysis/apply-gen-patches.py): 1 XBOX LIVE, 0 Campaign, Split Screen or System
  * Link. */
 void h2_mouse_live_menu(int live) { s_live_menu = live != 0; }

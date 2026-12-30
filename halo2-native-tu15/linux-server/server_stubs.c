@@ -117,6 +117,10 @@ int halo2_in_play(void)
 void sub_0018A300_enter(void) {}
 #endif
 
+#if !defined(H2_APP) || defined(H2_ANDROID)   /* no mouse (h2_aim_assist.c); the Linux game has linux_mouse.c */
+int h2_mouse_aiming(void) { return 0; }
+#endif
+
 /* h2_buttons.c (button prompts) and h2_draw_distance.c: the server draws no text and keeps the map's own model
  * distances, so the hooks in the generated code and h2_interp.c have nothing to do here (the games build the real files) */
 #if !defined(H2_APP)                           /* the Android app builds h2_buttons.c too (issue #53) */
