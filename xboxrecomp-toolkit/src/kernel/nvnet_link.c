@@ -90,11 +90,11 @@ typedef int nvl_socklen;
 #include <unistd.h>
 #include <errno.h>
 #include <sys/stat.h>
+#include <sys/ioctl.h>
 #if !defined(__ANDROID__)
 #include <sys/un.h>
 #include <sys/time.h>
 #define NVL_TS_SOCKET 1                         /* the Tailscale service's socket (Linux; Android apps cannot reach it) */
-#include <sys/ioctl.h>
 #include <linux/if_packet.h>
 #include <linux/filter.h>
 #include <pthread.h>
@@ -167,6 +167,12 @@ static SOCKET s_sock = INVALID_SOCKET;
 static struct sockaddr_in s_dest[LINK_MAX_DEST];
 static unsigned char s_dest_uni[LINK_MAX_DEST];   /* 1: one machine (not a broadcast): gets the hello */
 static int s_ndest;
+static int link_send(const char *buf, int n, const struct sockaddr_in *to);
+#if defined(_WIN32)
+#define SEND_NOW 0
+#else
+#define SEND_NOW MSG_DONTWAIT   /* a send must never make the game wait (see link_send) */
+#endif
 static CRITICAL_SECTION s_dest_lock;           /* s_dest while scan_dests rebuilds it (the hello reads it elsewhere) */
 static volatile LONG s_dest_ready;
 static char *volatile s_extra_peers;           /* nvlink_set_extra_peers (host[:port],...) */
@@ -898,7 +904,7 @@ static void scan_dests(void)
 static void kai_send_text(const char *s)
 {
     if (s_kai != INVALID_SOCKET)
-        sendto(s_kai, s, (int)strlen(s), 0, (const struct sockaddr *)&s_kai_to, sizeof s_kai_to);
+        sendto(s_kai, s, (int)strlen(s), SEND_NOW, (const struct sockaddr *)&s_kai_to, sizeof s_kai_to);
 }
 
 static void kai_set_state(LONG st, const char *why)
@@ -1099,6 +1105,48 @@ static void peer_line(const LinkPeer *p, const char *what, DWORD now)
     else fprintf(stderr, "\n");
     (void)now;
 }
+/* Every datagram of s_sock. Linux keeps what is sent to an address on the local network that nobody has in the socket's
+ * send queue for the 3 s it looks for that machine; a full queue then made the next send wait, and the game with it, up
+ * to 2.9 s at a time (a saved player who is off, 2026-12-30). So a send never waits; and when a quarter of the queue is
+ * taken, an address not heard from in the last 3 s is left out, so the rest stays free for the players who are there
+ * (without that, 80 of 100 of their frames were lost). Windows does not wait here. */
+#define HEARD_MS 3000
+static int link_send(const char *buf, int n, const struct sockaddr_in *to)
+{
+#if !defined(_WIN32)
+    static int room, said, blind;               /* room: a quarter of the queue */
+    int used = 0;
+    if (!room) {
+        int size = 0;
+        socklen_t sl = sizeof size;
+        room = getsockopt(s_sock, SOL_SOCKET, SO_SNDBUF, &size, &sl) == 0 && size > 0 ? size / 4 : 1 << 30;
+    }
+    if (!blind && ioctl(s_sock, TIOCOUTQ, &used) != 0) {   /* no way to tell: send as before, waiting */
+        blind = 1;
+        fprintf(stderr, "  [NVNET] the send queue cannot be read (error %d)\n", errno);
+    }
+    if (blind) return (int)sendto(s_sock, buf, n, 0, (const struct sockaddr *)to, sizeof *to);
+    if (used > room && s_peer_ready) {
+        DWORD now = GetTickCount();
+        int i, heard = 0, broadcast = to->sin_addr.s_addr == htonl(INADDR_BROADCAST) ||
+                                  (ntohl(to->sin_addr.s_addr) >> 24) == 127;   /* this PC itself */
+        for (i = 0; i < s_ndest && !broadcast; i++)
+            broadcast = !s_dest_uni[i] && s_dest[i].sin_addr.s_addr == to->sin_addr.s_addr;
+        if (!broadcast) {
+            EnterCriticalSection(&s_peer_lock);
+            for (i = 0; i < PEER_MAX && !heard; i++)
+                heard = s_peer[i].first && s_peer[i].ip == to->sin_addr.s_addr && s_peer[i].port == to->sin_port &&
+                        now - s_peer[i].last <= HEARD_MS;
+            LeaveCriticalSection(&s_peer_lock);
+            if (!heard) {
+                if (!said) { said = 1; fprintf(stderr, "  [NVNET] send queue filling (%d of %d bytes): addresses that do not answer are left out\n", used, room * 4); }
+                return 0;
+            }
+        }
+    }
+#endif
+    return (int)sendto(s_sock, buf, n, SEND_NOW, (const struct sockaddr *)to, sizeof *to);
+}
 /* 2: the machine is heard on a second path lately (the LAN and a VPN, two VPNs), so the caller drops a frame it
  * already delivered (frame_dup). Not the whole second path (2026-12-21): Wi-Fi does not retry broadcasts, so on a
  * Wi-Fi server the LAN copies were lost in runs while the VPN copies arrived and were dropped as "the second path",
@@ -1201,7 +1249,7 @@ static void hello_tick(void)
     memcpy(msg, HELLO_MAGIC, 4);
     memcpy(msg + 4, s_mac, 6);
     for (i = 0; i < n; i++)
-        sendto(s_sock, msg, sizeof msg, 0, (const struct sockaddr *)&to[i], sizeof to[i]);
+        link_send(msg, (int)sizeof msg, &to[i]);
 }
 
 void nvlink_ping_enable(int on) { s_ping_on = on; }
@@ -1233,7 +1281,7 @@ int nvlink_say(const char *text)
     memcpy(msg + 14, text, (size_t)len);
     for (k = 0; k < 3; k++)
         for (i = 0; i < n; i++)
-            sendto(s_sock, msg, 14 + len, 0, (const struct sockaddr *)&to[i], sizeof to[i]);
+            link_send(msg, 14 + len, &to[i]);
     return n;
 }
 
@@ -1263,7 +1311,7 @@ int nvlink_map_send(const NvlinkAddr *to, const void *msg, int n)
     memcpy(b + 4, msg, (size_t)n);
     memset(&a, 0, sizeof a);
     a.sin_family = AF_INET; a.sin_addr.s_addr = to->ip; a.sin_port = to->port;
-    return sendto(s_sock, b, n + 4, 0, (const struct sockaddr *)&a, sizeof a) == n + 4;
+    return link_send(b, n + 4, &a) == n + 4;
 }
 static void map_heard(const char *buf, int n, const struct sockaddr_in *from)
 {
@@ -1332,7 +1380,7 @@ static void ping_tick(void)
     memcpy(msg + 10, &seq, 4);
     memcpy(msg + 14, &now, 4);
     for (i = 0; i < n; i++)
-        sendto(s_sock, msg, sizeof msg, 0, (const struct sockaddr *)&to[i], sizeof to[i]);
+        link_send(msg, (int)sizeof msg, &to[i]);
 }
 static void pong_heard(const char *buf)
 {
@@ -1835,7 +1883,7 @@ static void con_send(const uint8_t *frame, int len)
         char buf[4 + NVLINK_MAX_FRAME];
         memcpy(buf, CON_MAGIC, 4);
         memcpy(buf + 4, frame, (size_t)len);
-        if (sendto(s_sock, buf, 4 + len, 0, (const struct sockaddr *)&s_con_helper, sizeof s_con_helper) == 4 + len) s_con_out++;
+        if (link_send(buf, 4 + len, &s_con_helper) == 4 + len) s_con_out++;
     }
 }
 
@@ -1979,19 +2027,19 @@ void nvlink_send(const uint8_t *frame, int len)
     memcpy(buf, LINK_MAGIC, 4);
     memcpy(buf + 4, frame, (size_t)len);
     for (i = 0; i < s_ndest; i++)
-        sendto(s_sock, buf, 4 + len, 0, (const struct sockaddr *)&s_dest[i], sizeof s_dest[i]);
+        link_send(buf, 4 + len, &s_dest[i]);
     {   /* players who found us over a routed VPN: answered directly */
         struct sockaddr_in direct[PEER_MAX];
         int nd = peer_direct(frame, direct, PEER_MAX);
         for (i = 0; i < nd; i++)
-            sendto(s_sock, buf, 4 + len, 0, (const struct sockaddr *)&direct[i], sizeof direct[i]);
+            link_send(buf, 4 + len, &direct[i]);
     }
     if (s_xemu.sin_port)
-        sendto(s_sock, buf + 4, len, 0, (const struct sockaddr *)&s_xemu, sizeof s_xemu);
+        link_send(buf + 4, len, &s_xemu);
     con_send(frame, len);
     if (s_kai != INVALID_SOCKET && s_kai_want && s_kai_state == NVLINK_KAI_CONNECTED) {
         memcpy(buf, "e;e;", 4);                 /* the same buffer: "e;e;" + the frame */
-        sendto(s_kai, buf, 4 + len, 0, (const struct sockaddr *)&s_kai_to, sizeof s_kai_to);
+        sendto(s_kai, buf, 4 + len, SEND_NOW, (const struct sockaddr *)&s_kai_to, sizeof s_kai_to);
     }
 }
 
@@ -2000,7 +2048,7 @@ int nvlink_last_from_xemu(void) { return s_last_xemu; }
 void nvlink_send_xemu(const uint8_t *frame, int len)
 {
     if (s_sock != INVALID_SOCKET && s_xemu.sin_port && len >= 14 && len <= NVLINK_MAX_FRAME)
-        sendto(s_sock, (const char *)frame, len, 0, (const struct sockaddr *)&s_xemu, sizeof s_xemu);
+        link_send((const char *)frame, len, &s_xemu);
 }
 
 int nvlink_recv(uint8_t *frame, int max, int timeout_ms)
@@ -2083,7 +2131,7 @@ int nvlink_recv(uint8_t *frame, int max, int timeout_ms)
                 srv_pinged(&from);
                 memcpy(buf, PONG_MAGIC, 4);
                 memcpy(buf + 4, s_mac, 6);
-                sendto(s_sock, buf, n, 0, (const struct sockaddr *)&from, sizeof from);
+                link_send(buf, n, &from);
             }
             return 0;
         }
