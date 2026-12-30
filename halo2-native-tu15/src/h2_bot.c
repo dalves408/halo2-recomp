@@ -626,7 +626,7 @@ static void nav_link_check(void);
 void h2_ng_scan(const char *map, DWORD now);      /* h2_nav_grid.inc, in pad 0's */
 static char s_mem_map[64];
 static void ng_stuck(DWORD now);
-static DWORD s_ng_follow_t;
+static DWORD s_ng_follow_t, s_ng_drop_t;      /* s_ng_drop_t: its next step is meant to leave the floor (a drop, a leap, a lift) */
 static int ng_on(void);
 /* called by the co-op tick hook at the end of every game tick (game thread); pad 0's calls the other pads' */
 /* work that casts rays, asked for by the bot's own thread: the game's collision code may only run on the game thread (from
@@ -1425,6 +1425,7 @@ static float guide_vehicle(uint32_t tag)
 #define NOWAY_MAX 24
 static V3 s_noway_from[NOWAY_MAX], s_noway_veh[NOWAY_MAX];
 static int s_noway_n, s_noway_next;
+static uint32_t s_nodoor_idx; static DWORD s_nodoor_t;     /* multiplayer: tried a vehicle without ever reaching its door */
 static V3 s_drive_from;
 static float s_drive_best_d;
 static DWORD s_drive_best_t;
@@ -2953,6 +2954,26 @@ static int mem_danger(V3 me)
  * stuck spots seen twice */
 static int ng_near(V3 at, float r, float dz); static int ng_on(void);
 static DWORD s_brd_t;      /* multiplayer: beside a vehicle it is getting into */
+/* multiplayer: a step this way stays on the scanned floor, or comes down on floor with floor round it. A bot drifts 1.5 a second
+ * sideways in the air and can't steer there: off Lockout's middle floor it met the rim of the narrow one below, and slid into the pit
+ * (replayed 2026-12-30: 12 of 12 falls caught at the step, 0 of 8,417 walking steps held up) */
+static int step_lands(V3 me, float cx, float cy)
+{
+    static const float hh[6] = { 1.5f, 2.5f, 3.5f, 5.0f, 7.0f, 9.0f };
+    int k, h;
+    for (k = 1; k <= 2; k++) {
+        float d = 0.4f * k;
+        if (ng_near(v3(me.x + cx * d, me.y + cy * d, me.z), 0.38f, 1.0f) >= 0) continue;
+        for (h = 0; h < 6; h++) {
+            float l = d - 0.1f + 1.5f * sqrtf(hh[h] / 2.75f), px = me.x + cx * l, py = me.y + cy * l, z = me.z - hh[h] - 1.0f;
+            if (ng_near(v3(px, py, me.z - hh[h]), 0.38f, 0.8f) < 0) continue;
+            return ng_near(v3(px + cx * 0.5f, py + cy * 0.5f, z), 0.38f, 2.5f) >= 0 && ng_near(v3(px - cy * 0.5f, py + cx * 0.5f, z), 0.38f, 2.5f) >= 0 &&
+                   ng_near(v3(px + cy * 0.5f, py - cx * 0.5f, z), 0.38f, 2.5f) >= 0;
+        }
+        return 0;
+    }
+    return 1;
+}
 static void mem_steer(V3 *move, V3 me, V3 lead, int have_lead, DWORD now)
 {
     static DWORD said;
@@ -4713,9 +4734,11 @@ static void skill_load(void)
     }
     mem_unlock();
 }
+static int s_air_dud;      /* slayer: a Banshee brought nothing this match: on foot */
 static void chal_match_start(DWORD now)
 {
     int i;
+    s_air_dud = 0;
     s_vh_open = 1; s_match_t = now;
     s_vh_kills = s_vh_deaths = s_vb_kills = s_vb_deaths = s_vh_top = s_vh_mine = s_vh_n = s_vh_named = 0;
     s_vh_humans = 0;
@@ -4912,7 +4935,8 @@ enum { TR_POWER, TR_SUPPORT, TR_SLAYER, TR_N };
 static const char *s_tr_names[TR_N] = { "power weapons and map control", "support", "slayer" };
 typedef struct { int on, slot, team, role, act, tgt; V3 at, goal; float shield; DWORD t; uint32_t unit; } TBot;
 typedef struct { V3 at; DWORD t; uint32_t unit; int src, by; } TCall;
-typedef struct { TBot bot[TB_N]; TCall call[TB_TEAMS][DM_P]; } TBoard;
+typedef struct { V3 at; DWORD t, until; } TPush;      /* the team's way across a big map */
+typedef struct { TBot bot[TB_N]; TCall call[TB_TEAMS][DM_P]; TPush push[TB_TEAMS]; } TBoard;
 #if BOT_PAD == 0
 TBoard g_h2_tboard;
 #else
@@ -5155,6 +5179,44 @@ static int tm_claimed(V3 p, float my_d, DWORD now)
     }
     return 0;
 }
+/* a big map with nobody about: the whole team goes over to where enemies were seen on the far side. Left alone each bot looked at places within
+ * 40 of it, was called back at 30, and both teams stayed home (2026-12-30 Coagulation, 180 long: 15 kills in 8 minutes). A small map
+ * has no place 45 away, so nothing changes there. An enemy seen, heard or called out ends it for that bot */
+static int tm_push(V3 me, DWORD now, V3 *g)
+{
+    static DWORD first, last_call;
+    TPush *p;
+    DWORD seen;
+    int j, tot = 0, pick, best = -1;
+    if (!s_team || s_ob_mode || s_tm_my < 0 || s_tm_my >= TB_TEAMS || s_tm_last) return 0;
+    if (!last_call || now - last_call > 8000) first = now;
+    last_call = now;
+    seen = first;
+    for (j = 0; j < DM_P; j++) if (s_dk[j].known_t && (LONG)(s_dk[j].known_t - seen) > 0) seen = s_dk[j].known_t;
+    p = &g_h2_tboard.push[s_tm_my];
+    if (p->until && (LONG)(p->until - now) > 0 && (LONG)(p->until - now) <= 90000) {
+        if (now - seen < 6000) return 0;
+        if (dist2d(p->at, me) < 8.0f) { p->until = now; return 0; }
+        *g = p->at; s_tm_act = TA_ROAM;
+        return 1;
+    }
+    if (now - seen < (s_tm_state == TS_AHEAD ? 25000u : 12000u) || (p->t && now - p->t < 20000)) return 0;
+    for (pick = -1; pick < 1; pick++) {
+        int left = pick < 0 ? 0 : rand() % (tot ? tot : 1);
+        if (pick == 0 && !tot) break;
+        for (j = 0; j < s_spot_n; j++) {
+            Spot *sp = &s_spots[j]; V3 at = v3(sp->x, sp->y, sp->z);
+            if (sp->kind != SPOT_ENEMY || dist2d(at, me) < 45.0f || (p->t && dist2d(at, p->at) < 40.0f) || nav_find(at, 4.0f, 2.0f) < 0) continue;
+            if (pick < 0) tot += sp->count + 1; else if ((left -= sp->count + 1) < 0) { best = j; break; }
+        }
+    }
+    if (best < 0) { p->t = now; return 0; }
+    p->at = v3(s_spots[best].x, s_spots[best].y, s_spots[best].z); p->t = now; p->until = now + 75000;
+    bot_log("[BOT] team push: nobody seen for %lu s: all of us to %.1f %.1f (%.0f away, enemies seen there %d times)\n", (unsigned long)((now - seen) / 1000), p->at.x, p->at.y,
+            dist2d(p->at, me), s_spots[best].count);
+    *g = p->at; s_tm_act = TA_ROAM;
+    return 1;
+}
 /* where to go as a team (dm_goal, after the power weapons): 1 with *g set */
 static int tm_goal(V3 me, DWORD now, V3 *g)
 {
@@ -5168,6 +5230,7 @@ static int tm_goal(V3 me, DWORD now, V3 *g)
         *g = kk->known_t && now - kk->known_t < 4000 ? kk->known : s_tm_died_at;
         s_tm_act = TA_TRADE; k = 1;
     }
+    if (!k && tm_push(me, now, g)) { s_tm_goal = *g; return 1; }
     /* regroup with its partner (the power player waits less: its partner follows it) */
     if (!k && s_tm_partner >= 0) {
         uint32_t po = tm_slot_obj(s_tm_partner);
@@ -8166,17 +8229,21 @@ static void bot_step(DWORD now)
                 if (dv < s_drive_best_d - 1.5f) { s_drive_best_d = dv; s_drive_best_t = now; }
                 else if (now - s_drive_best_t > 8000) dm_noway = 1;
             }
+            /* beside it, 9 s without a way to its door, and the try did not get it in: that vehicle there is given up for this match
+             * (Zanzibar's Warthog at the wall: tried again all match long, 29 times stuck beside it) */
+            int dm_nodoor = s_mp && dobj && s_drive_tries > 0 && s_nodoor_idx == s_drive_idx && now - s_nodoor_t > 2600 && now - s_nodoor_t < 8000;
             if (s_solo && dobj && is_turret(dobj) && (s_life_t > s_drive_t || (now - s_aboard_t < 1500 && now - s_deck_t > 1500))) {      /* an order from before he died, or he is down on the Scarab: dropped, the gun not banned */
                 s_drive_idx = NONE_IDX; s_drive_keep = 0;
             } else
             if (!dobj || vehicle_taken(s_drive_idx) || now - s_drive_t > (vehicle_level() || s_mp ? 30000u : 15000u) || (s_drive_tries >= 4 && now - s_drive_try_t > 2500) || s_leading ||
-                (leader && !leader_rides && dl < 8.0f && !s_drive_keep) || dm_fight || dm_noway) {
-                bot_log("[BOT] own vehicle: %s\n", dm_fight ? "an enemy close: fighting on foot" :
+                (leader && !leader_rides && dl < 8.0f && !s_drive_keep) || dm_fight || dm_noway || dm_nodoor) {
+                bot_log("[BOT] own vehicle: %s\n", dm_nodoor ? "no way to its door from here: remembered for this match" : dm_fight ? "an enemy close: fighting on foot" :
                         dm_noway ? "no straight way there from here (8 s without getting closer): remembered for this match" : s_drive_tries >= 4 && now - s_drive_try_t > 2500 ? "could not get in (4 sides tried)" :
                         !dobj || vehicle_taken(s_drive_idx) ? "gone or taken" : leader && !leader_rides ? "not needed" : "took too long");
                 if (dobj && s_drive_tries > 0 && !vehicle_taken(s_drive_idx)) vside_note(MEM32(dobj), 0, s_drive_side, 0);
                 if (s_drive_tries >= 4 || now - s_drive_t > (vehicle_level() || s_mp ? 30000u : 15000u)) pick_ban(s_drive_idx, now);
                 if (s_drive_tries >= 4 && dobj && !vehicle_taken(s_drive_idx)) vfail_note(s_drive_idx, now);
+                if (dm_nodoor) { noway_add(me, v3_at(dobj + 0x64)); pick_ban(s_drive_idx, now); s_nodoor_idx = NONE_IDX; }
                 if (dm_noway) { noway_add(s_drive_from, v3_at(dobj + 0x64)); pick_ban(s_drive_idx, now); }
                 s_drive_idx = NONE_IDX; s_drive_keep = 0;
             }
@@ -8223,6 +8290,7 @@ static void bot_step(DWORD now)
             uint32_t v;
             s_drive_scan = now;
             v = find_empty_vehicle(me, r, now, &d);
+            if (v != NONE_IDX && s_air_dud && is_flyer(object_ptr(v))) { pick_ban(v, now); v = NONE_IDX; }
             if (v != NONE_IDX && noway_has(me, v3_at(object_ptr(v) + 0x64))) { pick_ban(v, now); v = NONE_IDX; }   /* learned: no way there from here */
             if (v != NONE_IDX) {
                 const char *vn = tag_name(MEM32(object_ptr(v))), *sl = vn ? strrchr(vn, '\\') : NULL;
@@ -8918,6 +8986,17 @@ static void bot_step(DWORD now)
                 bot_log("[BOT] deathmatch: %s (vehicle %.2f, shields %.2f): bailing out\n", why, vh, sh);
             }
         }
+        /* slayer: a bot circled Ascension in a Banshee for 96% of a match, 0 kills and 0 deaths, and its team lost 3 against 4 (2026-12-29).
+         * 40 s in the air without a kill: down, as soon as there is floor close under it, and none again this match */
+        if (s_mp && !s_ob_mode && flyer) {
+            static DWORD air_in, air_seen;
+            if (now - air_seen > 2000) air_in = now;
+            air_seen = now;
+            if (now - air_in > 40000 && now - s_last_kill_t > 40000 && now > s_exit_until + 3000 && ng_on() && ng_near(v3(vp.x, vp.y, vp.z - 1.5f), 0.7f, 1.8f) >= 0) {
+                s_exit_until = now + 900; s_turret_left = vehicle; s_air_dud = 1;
+                bot_log("[BOT] flying: 40 s without a kill: down at %.1f %.1f %.1f, on foot for the rest of this match\n", vp.x, vp.y, vp.z);
+            }
+        }
         if (s_solo && fly_stay()) s_exit_until = 0;
         if (now < s_exit_until) { hold_x = 1; s_drive_throttle = 0; }
     } else if (in_vehicle) {
@@ -9084,6 +9163,7 @@ static void bot_step(DWORD now)
             if (now > s_drive_try_t + (wr && !s_mp ? 2000 : 3000)) {
                 if (s_drive_tries > 0) vside_note(MEM32(dvo), 0, s_drive_side, 0);   /* the last try did not get it in */
                 s_drive_try_t = now; s_board_until = now + (s_newv && (s_mp || gh) ? 2300 : 1500); s_drive_tries++; s_drive_side = k;
+                if (s_mp && big && !at_door) { s_nodoor_idx = s_drive_idx; s_nodoor_t = now; }
                 if (big) { V3 q = v3_at(dvo + 0x70); float ax = me.x - vp.x, ay = me.y - vp.y; bot_log("[BOT] own vehicle: %.1f ahead, %.1f left of its middle%s\n", ax * q.x + ay * q.y, ay * q.x - ax * q.y, at_door ? "" : " (no way to its door in 9 s)"); }
                 bot_log("[BOT] own vehicle: %s, %s rules: getting in (try %d, %s side; %.1f from its middle, %.1f from the seat point, height %+.1f)\n", dvk, s_newv ? "new" : "old", s_drive_tries, s_side_names[k], dist2d(me, vp), dist2d(me, dest), vp.z - me.z);
             }
@@ -10895,6 +10975,22 @@ corner_done: ;
             }
 #undef FLR
         }
+        /* multiplayer: the same look before every step beside a pit, in a fight above all. The ray's answer below is a tick old and stops
+         * the bot when it already slides off the lip: 7 of 7 falls on Ascension at three platform edges (2026-12-29). A drop of up to
+         * 3.6 is still a way down */
+        if (s_mp && ng_on() && !s_vt_t && !(s_route_used && now - s_ng_follow_t < 300) && ng_near(me, 0.7f, 0.7f) >= 0) {
+            float wx = my * fx + mx * fy, wy = my * fy - mx * fx, wl = sqrtf(wx * wx + wy * wy);
+#define FLR(cx, cy) (ng_near(v3(me.x + (cx) * 0.6f, me.y + (cy) * 0.6f, me.z - 1.2f), 0.45f, 2.4f) >= 0 && ng_near(v3(me.x + (cx) * 1.2f, me.y + (cy) * 1.2f, me.z - 1.2f), 0.5f, 2.4f) >= 0)
+            if (wl > 0.05f && !FLR(wx / wl, wy / wl) && !machine_under(v3(me.x + wx / wl, me.y + wy / wl, me.z), me.z, now)) {
+                static DWORD bent; float a0 = atan2f(wy, wx), a1 = 0; int t, ok = 0;
+                for (t = 1; t <= 14 && !ok; t++) { a1 = a0 + ((t & 1) ? 0.4f : -0.4f) * ((t + 1) / 2); ok = FLR(cosf(a1), sinf(a1)); }
+                wx = ok ? cosf(a1) * wl : 0; wy = ok ? sinf(a1) * wl : 0;
+                mx = wx * fy - wy * fx; my = wx * fx + wy * fy; s_jump_until = 0;
+                if (now - bent > 5000) bot_log("[BOT] pit: no floor ahead at %.1f %.1f %.1f: %s\n", me.x, me.y, me.z, ok ? "round it" : "standing");
+                bent = now;
+            }
+#undef FLR
+        }
         if (s_solo && now - s_slow_t < 150) k *= 0.45f;
         s_out_stick[0] = stick(mx * k);
         s_out_stick[1] = stick(my * k);
@@ -11122,6 +11218,37 @@ corner_done: ;
     }
     if (BOT_RM && now < s_jump_until && s_probe_hole && now - s_probe_ans_t < 1500) s_jump_until = now;     /* no jump beside a drop */
 #endif
+    /* multiplayer: the last word on the stick, whoever moved it: no step to where the scanned floor ends over a pit. On the floor map's
+     * way the looks above are off, and the ways out of a stuck spot come after them: 8 of 8 falls (Lockout, Ascension, 2026-12-30) */
+    if (s_mp && ng_on() && !in_vehicle && !s_vt_t && now - s_ng_drop_t > 400 && ng_near(me, 0.7f, 0.7f) >= 0) {
+        float ox = s_out_stick[0] / 32767.0f, oy = s_out_stick[1] / 32767.0f, jfx = cosf(yaw), jfy = sinf(yaw);
+        float wx = oy * jfx + ox * jfy, wy = oy * jfy - ox * jfx, wl = sqrtf(wx * wx + wy * wy);
+#define FLR(cx, cy) step_lands(me, cx, cy)
+        if (wl > 0.15f && !FLR(wx / wl, wy / wl) && !machine_under(v3(me.x + wx / wl * 0.8f, me.y + wy / wl * 0.8f, me.z), me.z, now)) {
+            static DWORD said; float a0 = atan2f(wy, wx), a1 = 0; int t, ok = 0;
+            for (t = 1; t <= 14 && !ok; t++) { a1 = a0 + ((t & 1) ? 0.4f : -0.4f) * ((t + 1) / 2); ok = FLR(cosf(a1), sinf(a1)); }
+            wx = ok ? cosf(a1) * wl : 0; wy = ok ? sinf(a1) * wl : 0;
+            s_out_stick[0] = stick(wx * jfy - wy * jfx); s_out_stick[1] = stick(wx * jfx + wy * jfy); s_jump_until = now;
+            if (now - said > 4000) { said = now; bot_log("[BOT] pit: held at %.1f %.1f %.1f (%s): %s\n", me.x, me.y, me.z, now - s_ng_follow_t < 300 ? "on the floor map's way" : "another move", ok ? "along the edge" : "standing"); }
+        }
+#undef FLR
+    }
+    static V3 s_jp; static DWORD s_jpt; static float jx, jy;
+    if (now - s_jpt > 60) { if (now - s_jpt < 400) { jx = me.x - s_jp.x; jy = me.y - s_jp.y; } else jx = jy = 0; s_jp = me; s_jpt = now; }
+    if (s_mp && now < s_jump_until && ng_on() && !in_vehicle) {      /* multiplayer: no jump that comes down in a pit (Lockout, Ascension) */
+        float ox = s_out_stick[0] / 32767.0f, oy = s_out_stick[1] / 32767.0f, wx, wy, wl, jfx = cosf(yaw), jfy = sinf(yaw); int jk, pit = 0;
+        wx = oy * jfx + ox * jfy; wy = oy * jfy - ox * jfx; wl = sqrtf(wx * wx + wy * wy);
+        if (wl < 0.2f) { wx = jx; wy = jy; wl = sqrtf(wx * wx + wy * wy); }
+        if (wl > 0.05f) {
+            wx /= wl; wy /= wl;
+            for (jk = 1; jk <= 3; jk++) if (ng_near(v3(me.x + wx * jk, me.y + wy * jk, me.z - 1.2f), 0.7f, 2.8f) < 0) pit++;
+            if (pit >= 2 && ng_near(me, 1.2f, 1.0f) >= 0 && !(s_route_used && now - s_ng_follow_t < 300)) {
+                static DWORD said;
+                s_jump_until = now;
+                if (now - said > 4000) { said = now; bot_log("[BOT] pit: no jump at %.1f %.1f %.1f: nothing to land on\n", me.x, me.y, me.z); }
+            }
+        }
+    }
     if (now < s_jump_until) s_out_analog |= 1;          /* A: jump */
 
     /* deathmatch, a seat with no gun (a Warthog's driver): the vehicle's record (vval: damage a second, what the bots
@@ -11855,6 +11982,7 @@ static void addbot_key(int remove)
 {
     DWORD now = GetTickCount();
     uint32_t count = MEM32(0x56B000);
+    LONG seq0 = g_h2_screen_seq;     /* before the press: on a slow disk the list opened while the file below was read */
     char p[MAX_PATH], nm[16];
     int pad;
     if (s_add_pad >= 0) {
@@ -11923,7 +12051,7 @@ static void addbot_key(int remove)
             bot_log("[BOT] add bot: player %d's controller remembers \"%s\", not a bot: Down first\n", pad + 1, was);
         }
     }
-    s_add_stage = remove ? 2 : 1; s_add_seq = g_h2_screen_seq;
+    s_add_stage = remove ? 2 : 1; s_add_seq = seq0;
     s_add_bots = bots_signed_in();
 }
 /* the name local player `e` signed in with: UTF-16 at 0x51DB4C + e * 0x40 (found 2026-12-07 a test PC from the add-bot
