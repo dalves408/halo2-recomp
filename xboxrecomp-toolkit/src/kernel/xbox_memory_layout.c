@@ -4498,6 +4498,10 @@ uint32_t xbox_AllocThreadTib(void)
     *(uint32_t *)TIB_VA(tib + 0x00) = 0xFFFFFFFFu;   /* own SEH chain    */
     *(uint32_t *)TIB_VA(block)      = thread_data;   /* slot 0           */
     *(uint32_t *)TIB_VA(tib + 0x04) = block + total; /* fs:[4], see above*/
+    /* KPCR.Irql, fs:[0x24]: a new thread starts at PASSIVE_LEVEL, whatever the
+     * main thread's level was when its TIB was copied. DirectSound's lock reads it
+     * and takes nothing at DISPATCH_LEVEL. */
+    *(uint8_t *)TIB_VA(tib + 0x24) = 0;
 
     return tib;
     #undef TIB_VA
