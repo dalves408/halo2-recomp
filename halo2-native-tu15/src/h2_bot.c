@@ -1992,6 +1992,7 @@ static V3 vel_at(uint32_t obj)
     return v;
 }
 static int s_ng_tank;
+static int s_corr_off;      /* the gun in hand is aimed without its learned correction */
 static void proj_watch(V3 eye, V3 dir, DWORD now)
 {
     uint32_t size, hw, data, i;
@@ -2046,6 +2047,7 @@ static void proj_watch(V3 eye, V3 dir, DWORD now)
                 float mu = mx * ux + my * uy + mz * uz, mr = mx * rx + my * ry;
                 int b = miss_band(td);
                 if (fabsf(mu) < 3.0f && fabsf(mr) < 3.0f) {
+                    if (s_corr_off) { s_mem_dirty = 1; continue; }
                     /* the correction is already in the aim: move it by part of what is still missed */
                     w->cu[b] -= 0.05f * mu; w->cr[b] -= 0.05f * mr;
                     if (w->cu[b] > 1.0f) w->cu[b] = 1.0f; else if (w->cu[b] < -1.0f) w->cu[b] = -1.0f;
@@ -9996,6 +9998,11 @@ static void bot_step(DWORD now)
                 float nx = ax / ad, ny = ay / ad, nz = az / ad, rx = ay / rl, ry = -ax / rl;
                 float ux = -ry * nz, uy = rx * nz, uz = ry * nx - rx * ny;
                 miss_corr(ws, ad, &cu, &cr);
+                /* multiplayer, on foot: no learned correction for the SMG and the plasma rifle. Theirs wandered up to 1.0 to
+                 * either side and changed sign from match to match, where the other guns' stay near 0. Without it: 2.4 kills
+                 * a death instead of 1.4 (23 matches, half the bots each way, 2026-12-31) */
+                s_corr_off = s_mp && !in_vehicle && SPRAYS(s_cur_wk);
+                if (s_corr_off) cu = cr = 0;
                 at.x += ux * cu + rx * cr; at.y += uy * cu + ry * cr; at.z += uz * cu;
             }
         }
