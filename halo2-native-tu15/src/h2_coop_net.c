@@ -152,6 +152,7 @@ static DWORD WINAPI udp_thread(LPVOID p)
             h2_rs_log("[COOP] resync: %s checkpoint slot %u (%u bytes) for request %u in %lu ms\n",
                       ok ? "sent" : "FAILED to send", slot, size, r.seq, (unsigned long)(GetTickCount() - t0));
             free(buf);
+            if (!ok) s_last_served = 0;      /* the next request tries again */
             h2_rs_host_sent(r.seq, ok);
         }
     }

@@ -4032,6 +4032,7 @@ int h2_coop_resync_desync(uint32_t update)
     if (s_rs_state == RS_IDLE) {
         if (rs_recent(now) >= RS_MAX_PER_MAP) {
             coop_log("[COOP] resync: %d resyncs in a few minutes (%d on this map), leaving instead\n", s_rs_recent, s_rs_count);
+            coop_notice("Co-op: the two games kept falling out of sync, so this one left.");
             s_rs_left = 1;
             return 0;
         }
@@ -4047,6 +4048,7 @@ int h2_coop_resync_desync(uint32_t update)
     }
     if (now - s_rs_since > RS_WAIT_MS) {
         coop_log("[COOP] resync: nothing after %u s (state %ld), leaving\n", RS_WAIT_MS / 1000, (long)s_rs_state);
+        coop_notice("Co-op: could not get back in sync with the host. A firewall on this PC may block the game.");
         rs_drop();
         return 0;
     }
