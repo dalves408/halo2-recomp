@@ -9,14 +9,14 @@ Linux (including the Steam Deck) and Android, built on the xboxrecomp toolkit. T
 code is lifted to C, and a reimplemented Xbox kernel, NV2A GPU (Direct3D 11 on Windows, Vulkan
 on Linux and Android), APU and USB stack run it.
 
-**Version 1.2.8** is out, from
+**Version 1.2.9** is out, from
 [Releases](https://github.com/dalves408/halo2-recomp/releases/latest):
 
 | Platform | Download |
 | --- | --- |
-| Windows | `Halo2-Recomp-Setup-1.2.8.exe` (installer) or `Halo2-Recomp-v1.2.8-Windows-x64.zip` (unpack and play), or RecompLauncher / Decomp Buddy (badges above) |
-| Linux, Steam Deck | `Halo2-Recomp-1.2.8-x86_64.AppImage` ([below](#linux-and-steam-deck)) |
-| Android | `Halo2-Recomp-1.2.8-Android-arm64.apk` ([below](#android)) |
+| Windows | `Halo2-Recomp-Setup-1.2.9.exe` (installer) or `Halo2-Recomp-v1.2.9-Windows-x64.zip` (unpack and play), or RecompLauncher / Decomp Buddy (badges above) |
+| Linux, Steam Deck | `Halo2-Recomp-1.2.9-x86_64.AppImage` ([below](#linux-and-steam-deck)) |
+| Android | `Halo2-Recomp-1.2.9-Android-arm64.apk` ([below](#android)) |
 | Dedicated server | Windows: `h2server.exe` in the game; Linux and Raspberry Pi AppImages, Docker and Unraid ([below](#dedicated-server)) |
 
 The optional
@@ -81,7 +81,7 @@ difference between the disc's executables and the update's.
 
 ## Linux and Steam Deck
 
-`Halo2-Recomp-1.2.8-x86_64.AppImage` is Setup and the game in one file (64-bit Linux with
+`Halo2-Recomp-1.2.9-x86_64.AppImage` is Setup and the game in one file (64-bit Linux with
 Vulkan; from 1.2.2). Make it executable (`chmod +x`, or Properties > Permissions) and start it.
 
 - **Setup window:** it sets the game up from your Halo 2 disc image (and the Map Pack disc image,
@@ -113,7 +113,7 @@ Vulkan; from 1.2.2). Make it executable (`chmod +x`, or Properties > Permissions
 
 ## Android
 
-`Halo2-Recomp-1.2.8-Android-arm64.apk`, for 64-bit Android with Vulkan (from 1.2.2). A controller
+`Halo2-Recomp-1.2.9-Android-arm64.apk`, for 64-bit Android with Vulkan (from 1.2.2). A controller
 is recommended; on-screen touch controls are there too (a Fire button, or double tap as a setting).
 
 - **First start:** choose your Halo 2 disc image, and the Map Pack disc image if you have it (put
@@ -197,7 +197,7 @@ Click **Report a problem** in `config.exe`. It opens:
 
 Describe what happened and drag the log onto the issue (GitHub needs a free account).
 
-On Android (after 1.2.8), choose **Report a problem** on the menu's Game page. If the game does not start,
+On Android (from 1.2.9), choose **Report a problem** on the menu's Game page. If the game does not start,
 hold your finger on the app's icon instead. It saves one ZIP in Downloads with the newest logs, why the app
 closed, the settings and the device. Network addresses are hidden, and nothing is sent until you share it.
 
@@ -354,9 +354,9 @@ Turn on **Mouse aim** in the F1 menu, or in `config.exe` (CONTROLS).
 
 True widescreen, 16:9 by default. Change it in F1 or Config.exe: Off (4:3), Auto (the
 monitor's shape), 16:9, 16:10 or 21:9. It takes effect at the next start. Linux and Android fill
-the display by default; Android has the setting too after 1.2.8 (**Widescreen** on the menu's Display page).
+the display by default; Android has the setting too from 1.2.9 (**Widescreen** on the menu's Display page).
 
-**Borders** (after 1.2.8, on by default): when the picture's shape is not the screen's, such as 4:3 on a 16:9 screen, a
+**Borders** (from 1.2.9, on by default): when the picture's shape is not the screen's, such as 4:3 on a 16:9 screen, a
 border fills the space that would be black. The game makes a `borders` folder where it is installed (Android: in the
 game's own files folder); put your own picture there to use it instead: `4x3.png`, `16x9.png`, `16x10.png`,
 `21x9.png`, or `border.png` for any shape. `borders/README.txt` has the sizes.
