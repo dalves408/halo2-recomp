@@ -4734,11 +4734,12 @@ static void skill_load(void)
     }
     mem_unlock();
 }
+static int s_drive_dud, s_drv_bad; static DWORD s_drv_ms;      /* slayer: driving brought nothing this match: on foot; times stuck and time at the wheel since the last kill from it */
 static int s_air_dud;      /* slayer: a Banshee brought nothing this match: on foot */
 static void chal_match_start(DWORD now)
 {
     int i;
-    s_air_dud = 0;
+    s_air_dud = 0; s_drive_dud = 0; s_drv_bad = 0; s_drv_ms = 0;
     s_vh_open = 1; s_match_t = now;
     s_vh_kills = s_vh_deaths = s_vb_kills = s_vb_deaths = s_vh_top = s_vh_mine = s_vh_n = s_vh_named = 0;
     s_vh_humans = 0;
@@ -5800,6 +5801,13 @@ static int ob_slot_of(uint32_t u)
     int s;
     for (s = 0; s < DM_P; s++) { uint32_t e = dm_datum(s); if (e && MEM16(e) && MEM32(e + 0x2C) == u) return s; }
     return -1;
+}
+static int human_aboard(uint32_t veh)      /* a human sits in this vehicle too */
+{
+    int k; uint32_t e, o;
+    for (k = 0; k < DM_P; k++)
+        if (dm_human(k) && (e = dm_datum(k)) && MEM16(e) && (o = object_ptr(MEM32(e + 0x2C))) && MEM32(o + 0x14) == veh) return 1;
+    return 0;
 }
 /* the flag, ball and bomb now: where, who carries it, whose it is (a flag or bomb: the team of the spawn it was first
  * seen at, kept by its object index) */
@@ -7555,7 +7563,7 @@ static int drive_unstick(V3 vp, float yaw, float *hy, float *thr, DWORD now)
                 int k = vstuck_near(vp, 3.0f);
                 if (k >= 0 && s_spots[k].esc >= 0 && s_vstuck_n == 1) side = s_spots[k].esc == 0 ? 1.0f : -1.0f;
             }
-            mem_spot(SPOT_VSTUCK, vp);
+            mem_spot(SPOT_VSTUCK, vp); s_drv_bad++;
             s_vs_at = vp; s_vs_side = side; s_vs_t = now;
             s_unstick_heading = wrap(yaw + side * 1.2f);
             s_reverse_until = now + 1200; s_turn_until = now + 2700;
@@ -8290,6 +8298,7 @@ static void bot_step(DWORD now)
             uint32_t v;
             s_drive_scan = now;
             v = find_empty_vehicle(me, r, now, &d);
+            if (v != NONE_IDX && s_drive_dud && !is_flyer(object_ptr(v))) { pick_ban(v, now); v = NONE_IDX; }
             if (v != NONE_IDX && s_air_dud && is_flyer(object_ptr(v))) { pick_ban(v, now); v = NONE_IDX; }
             if (v != NONE_IDX && noway_has(me, v3_at(object_ptr(v) + 0x64))) { pick_ban(v, now); v = NONE_IDX; }   /* learned: no way there from here */
             if (v != NONE_IDX) {
@@ -8995,6 +9004,18 @@ static void bot_step(DWORD now)
             if (now - air_in > 40000 && now - s_last_kill_t > 40000 && now > s_exit_until + 3000 && ng_on() && ng_near(v3(vp.x, vp.y, vp.z - 1.5f), 0.7f, 1.8f) >= 0) {
                 s_exit_until = now + 900; s_turret_left = vehicle; s_air_dud = 1;
                 bot_log("[BOT] flying: 40 s without a kill: down at %.1f %.1f %.1f, on foot for the rest of this match\n", vp.x, vp.y, vp.z);
+            }
+        }
+        /* slayer: the same at the wheel. District: 229 of 480 s driving, 34 times stuck a match for each bot, hardly a kill; on all maps 33 kills
+         * against 88 deaths in vehicles (2026-12-30). 5 times stuck or 45 s without a kill from it: on foot for this match. Not with a human aboard */
+        if (s_mp && !s_ob_mode && !flyer && !is_turret(object_ptr(vehicle))) {
+            static DWORD seen; static int kills;
+            if (now - seen < 500) s_drv_ms += now - seen;
+            seen = now;
+            if (s_veh_kills != kills) { kills = s_veh_kills; s_drv_ms = 0; s_drv_bad = 0; }
+            if ((s_drv_ms > 45000 || s_drv_bad >= 5) && now > s_exit_until + 3000 && !human_aboard(vehicle)) {
+                if (!s_drive_dud) bot_log("[BOT] driving: %lu s and %d times stuck without a kill: on foot for the rest of this match\n", (unsigned long)(s_drv_ms / 1000), s_drv_bad);
+                s_drive_dud = 1; s_exit_until = now + 900; s_turret_left = vehicle;
             }
         }
         if (s_solo && fly_stay()) s_exit_until = 0;
