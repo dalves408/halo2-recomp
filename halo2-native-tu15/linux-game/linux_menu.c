@@ -94,6 +94,8 @@ static const Text TEXTS[] = {
     { "vsync", "VSync", "Waits for the monitor's refresh, so the picture doesn't tear." },
     { "widescreen", "Widescreen",
       "Widens the 3D view; the HUD and menus keep their shape. Online with Xbox consoles it shows at most 16:9, as an Xbox does." },
+    { "borders", "Borders",
+      "Fills the space that would be black when the picture's shape is not the screen's. For a picture of your own, see README.txt in the game's borders folder." },
     { "aa", "Anti-aliasing", "SMAA smooths jagged edges at little cost." },
     { "show_fps", "Show FPS", "The frames per second in the top left corner." },
     { "hires_textures", "Hi-res textures",
@@ -176,7 +178,7 @@ static const Text TEXTS[] = {
 };
 /* each tab's settings, in order (names: settings.txt's); "*fullscreen" and "*gear" are the window and touch rows */
 static const char *const TAB_ROWS[TAB_COUNT][16] = {
-    { "resolution", "*fullscreen", "vsync", "widescreen", "frame_rate",
+    { "resolution", "*fullscreen", "vsync", "widescreen", "borders", "frame_rate",
 #ifdef H2_BUGCAPTURE
       "show_fps",       /* the capture build only (1.2.7) */
 #endif

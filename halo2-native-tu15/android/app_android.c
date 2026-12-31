@@ -64,6 +64,7 @@ static float s_wide_full = 1.0f, s_squeeze_full = 1.0f, s_cut_amount;
  * is not squeezed, and the presenter zooms the picture vertically by the same widening, so its shape is kept and
  * the bars fall outside the screen. The view follows the bars as they slide. Off: the settings menu (app_menu.c),
  * or RECOMP_HALO2_CUTSCENE_FILL=0. */
+extern int g_app_widescreen;         /* app_menu.c: the menu's "Widescreen" */
 extern int g_app_cutscene_fill;      /* app_menu.c: the menu's "Full-screen cutscenes" */
 /* The controller used last, for the button prompts' "Match device" (src/h2_buttons.c, issue #53; the PC's is in
  * overrides/xinput_device.c): -1 none yet, 0 Xbox, 1 PlayStation 4, 2 Switch Pro, 4 PlayStation 5, 5 Joy-Con.
@@ -130,6 +131,10 @@ static void widescreen_boot(int w, int h)
         const char *m = getenv("RECOMP_MAX_ASPECT");
         float cap = m && atof(m) > 1.3 ? (float)atof(m) : 64.0f / 27.0f;
         if (aspect > cap) aspect = cap;
+    }
+    {   /* the Widescreen setting (issue #94): 0 off (4:3), 1 the screen's shape, 2 16:9, 3 16:10, 4 21:9, as on the PC */
+        static const float ASPECT[] = { 4.0f / 3.0f, 0, 16.0f / 9.0f, 16.0f / 10.0f, 64.0f / 27.0f };
+        if (g_app_widescreen >= 0 && g_app_widescreen <= 4 && ASPECT[g_app_widescreen] > 0) aspect = ASPECT[g_app_widescreen];
     }
     if (getenv("RECOMP_VIDEO_WIDESCREEN") && getenv("RECOMP_VIDEO_WIDESCREEN")[0] == '0') aspect = 4.0f / 3.0f;
     if (aspect > 1.34f) {

@@ -605,6 +605,42 @@ void gpu_present_set_hcrop(float z)
     s_hcrop = z >= 1.0f && z <= 2.0f ? z : 1.0f;
 }
 
+/* The picture in the bars (gpu_present.h). */
+static volatile GpuPresentBorder s_border_fn;
+static ID3D11ShaderResourceView *s_border_srv;
+static uint32_t s_border_version;
+
+void gpu_present_set_border(GpuPresentBorder fn) { s_border_fn = fn; }
+
+static ID3D11ShaderResourceView *border_view(int px, int py, int pw, int ph)
+{
+    GpuPresentBorder fn = s_border_fn;
+    uint32_t version = 0;
+    const uint8_t *rgba = fn ? fn(s_bw, s_bh, px, py, pw, ph, &version) : NULL;
+    if (!rgba || (s_border_srv && version != s_border_version)) {
+        if (s_border_srv) { ID3D11ShaderResourceView_Release(s_border_srv); s_border_srv = NULL; }
+        if (!rgba) return NULL;
+    }
+    if (!s_border_srv && version != s_border_version) {
+        D3D11_TEXTURE2D_DESC td;
+        D3D11_SUBRESOURCE_DATA data;
+        ID3D11Texture2D *tex = NULL;
+        ZeroMemory(&td, sizeof td);
+        ZeroMemory(&data, sizeof data);
+        td.Width = s_bw; td.Height = s_bh; td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_IMMUTABLE; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        data.pSysMem = rgba; data.SysMemPitch = s_bw * 4;
+        s_border_version = version;             /* a failure is not tried again every frame: black bars */
+        if (SUCCEEDED(ID3D11Device_CreateTexture2D(s_dev, &td, &data, &tex)) && tex) {
+            if (FAILED(ID3D11Device_CreateShaderResourceView(s_dev, (ID3D11Resource *)tex, NULL, &s_border_srv)))
+                s_border_srv = NULL;
+            ID3D11Texture2D_Release(tex);
+        }
+    }
+    return s_border_srv;
+}
+
 void gpu_present_set_picture_aspect(float aspect)
 {
     if (aspect >= 1.0f && aspect <= 4.0f)
@@ -863,23 +899,41 @@ static int gpu_present_frame_impl(const uint32_t *pixels, int allow_shared,
      * 640x480, squeezed across, as the Xbox sent it to a widescreen TV). */
     {
         uint32_t pw, ph;
+        int cut;
+        ID3D11ShaderResourceView *border;
         float hz = s_hcrop, keep = s_picture_aspect;
         (void)sx; (void)sy;
         if (hz > 1.0f) s_picture_aspect = keep / hz;   /* the fit at the cropped shape */
         if (!picture_size(s_bw, s_bh, &pw, &ph)) { pw = s_bw; ph = s_bh; }
         s_picture_aspect = keep;
+        border = border_view((int)(s_bw - pw) / 2, (int)(s_bh - ph) / 2, (int)pw, (int)ph);
+        cut = hz > 1.0f || (border && s_vzoom > 1.0f);     /* what is zoomed out of the picture must not cover it */
         vp.Width = (float)pw * hz;         /* cropped: the sides fall outside the scissor */
         vp.Height = (float)ph * s_vzoom;   /* a cutscene's bars zoomed out of the window */
-        if (hz > 1.0f && !s_rs_scissor) {
+        if (cut && !s_rs_scissor) {
             D3D11_RASTERIZER_DESC rd;
             memset(&rd, 0, sizeof rd);
             rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = TRUE; rd.ScissorEnable = TRUE;
             if (FAILED(ID3D11Device_CreateRasterizerState(s_dev, &rd, &s_rs_scissor))) s_rs_scissor = NULL;
         }
-        if (hz > 1.0f && s_rs_scissor) {
+        if (border) {
+            D3D11_VIEWPORT all;
+            all.TopLeftX = all.TopLeftY = 0; all.Width = (float)s_bw; all.Height = (float)s_bh;
+            all.MinDepth = 0; all.MaxDepth = 1;
+            ID3D11DeviceContext_RSSetState(s_ctx, NULL);
+            ID3D11DeviceContext_RSSetViewports(s_ctx, 1, &all);
+            ID3D11DeviceContext_IASetPrimitiveTopology(s_ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ID3D11DeviceContext_IASetInputLayout(s_ctx, NULL);
+            ID3D11DeviceContext_VSSetShader(s_ctx, s_vs, NULL, 0);
+            ID3D11DeviceContext_PSSetShader(s_ctx, s_ps, NULL, 0);
+            ID3D11DeviceContext_PSSetShaderResources(s_ctx, 0, 1, &border);
+            ID3D11DeviceContext_PSSetSamplers(s_ctx, 0, 1, &s_samp);
+            ID3D11DeviceContext_Draw(s_ctx, 3, 0);
+        }
+        if (cut && s_rs_scissor) {
             D3D11_RECT sr;
             sr.left = (LONG)(((float)s_bw - (float)pw) * 0.5f); sr.right = sr.left + (LONG)pw;
-            sr.top = 0; sr.bottom = (LONG)s_bh;
+            sr.top = (LONG)(s_bh - ph) / 2; sr.bottom = sr.top + (LONG)ph;
             ID3D11DeviceContext_RSSetState(s_ctx, s_rs_scissor);
             ID3D11DeviceContext_RSSetScissorRects(s_ctx, 1, &sr);
         } else
@@ -896,7 +950,7 @@ static int gpu_present_frame_impl(const uint32_t *pixels, int allow_shared,
     ID3D11DeviceContext_PSSetShaderResources(s_ctx, 0, 1, &frame);
     ID3D11DeviceContext_PSSetSamplers(s_ctx, 0, 1, &s_samp);
     ID3D11DeviceContext_Draw(s_ctx, 3, 0);
-    if (s_hcrop > 1.0f) ID3D11DeviceContext_RSSetState(s_ctx, NULL);   /* the overlays after it draw unclipped */
+    ID3D11DeviceContext_RSSetState(s_ctx, NULL);   /* the overlays after it draw unclipped */
     /* Hand the shared frame back as soon as its draw is queued, not after
      * Present: Present waits for the vblank (up to 16 ms), and a frame the
      * title finished in that time found the texture still held and went out
@@ -964,6 +1018,8 @@ void gpu_present_shutdown(void)
     ReleaseSRWLockExclusive(&s_shared_lock);
     release_shared_resources();
     release_keep();
+    if (s_border_srv) { ID3D11ShaderResourceView_Release(s_border_srv); s_border_srv = NULL; }
+    s_border_version = 0;
     if (s_ps)    { ID3D11PixelShader_Release(s_ps);           s_ps = NULL; }
     if (s_vs)    { ID3D11VertexShader_Release(s_vs);          s_vs = NULL; }
     if (s_samp)  { ID3D11SamplerState_Release(s_samp);        s_samp = NULL; }

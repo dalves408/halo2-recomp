@@ -41,10 +41,12 @@ void halo2_gpu_set_hires(int on);              /* gpu/vk port part2.c: render th
 void texpack_set_active(int on);                /* gpu/vk/vk_tex_pack.c */
 
 int g_app_cutscene_fill = 1;
+int g_app_widescreen = 1;                       /* the picture's shape at this start (app_android.c widescreen_boot; issue #94) */
 int g_app_bot;                                  /* h2_bot.c bot_allowed */
 extern int g_halo2_single_vblank;               /* linux-server/server_main.c: 1 = 60 fps */                    /* app_android.c halo2_cutscene_view */
 
 #include "h2_padmap.h"
+#include "h2_borders.h"
 typedef struct { const char *name; int value, lo, hi, step; } Setting;
 /* resolution: 0 = 1x (the Xbox's 640x480 made wider), 1 = match the display (its height over 480: a 720-line phone
  * 1.5x). Only these two: a scale above the screen's own draws pixels it cannot show (the Moto G 5G at 2x: 2133x960
@@ -73,10 +75,10 @@ typedef struct { const char *name; int value, lo, hi, step; } Setting;
  * "how to open the settings" hint was shown once. */
 enum { S_RES, S_FPS, S_SHOWFPS, S_HIRES, S_FOV, S_CROSS, S_BLUR, S_CUT, S_BOT, S_SHARE, S_LANG, S_PUBLIC,
        S_TOUCH, S_TOUCH_ALPHA, S_TOUCH_SIZE, S_TOUCH_LOOK, S_TOUCH_TAP,
-       S_GYRO, S_GSENS, S_GINVX, S_GINVY, S_COUNT, S_ASKED = S_COUNT, S_RATELOW, S_RATEKNOWN, S_GEAR, S_HINT,
+       S_GYRO, S_GSENS, S_GINVX, S_GINVY, S_WIDE, S_BORDERS, S_COUNT, S_ASKED = S_COUNT, S_RATELOW, S_RATEKNOWN, S_GEAR, S_HINT,
        S_MOUSE, S_MSENS, S_MINV, S_DRAW, S_PROMPTS, S_SMOOTH, S_ANISO,
        S_SPEAKERS, S_REVERB, S_VMASTER, S_VMUSIC, S_VDIALOGUE, S_VEFFECTS, S_VAMBIENT, S_VIBRATION, S_CROUCH, S_ZOOM,
-       S_FULL, S_KAI, S_CONSOLES, S_VSYNC, S_WIDE, S_AA, S_COOP, S_BOTDIFF, S_FPSCOUNTER,
+       S_FULL, S_KAI, S_CONSOLES, S_VSYNC, S_AA, S_COOP, S_BOTDIFF, S_FPSCOUNTER,
        S_MIC, S_MICVOL, S_MICAUTO, S_MICNOISE, S_MICECHO,
        S_PAD, S_PADLAST = S_PAD + H2P_COUNT - 1, S_ALL };
 /* pad_*: the player's own controller buttons, in h2_padmap.h's order (the PC's CONTROLLER tab) */
@@ -126,6 +128,8 @@ static Setting s_set[S_ALL] = {
     { "gyro_sens", 100, 25, 500, 25 },
     { "gyro_invert_x", 0, 0, 1, 1 },
     { "gyro_invert_y", 0, 0, 1, 1 },
+    { "widescreen", 1, 0, 4, 1 },       /* the next start: 0 4:3, 1 the monitor's shape, 2 16:9, 3 16:10, 4 21:9 */
+    { "borders", 1, 0, 1, 1 },          /* a picture in place of the black bars (h2_borders.c) */
     { "share_asked", 0, 0, 1, 1 },
     { "auto_rate_low", 0, 0, 1, 1 },    /* Auto found this device cannot hold 60 fps */
     { "auto_rate_known", 0, 0, 1, 1 },  /* 0: settings from a build without Auto, where 0 was only the default */
@@ -152,7 +156,6 @@ static Setting s_set[S_ALL] = {
     { "xlinkkai", 1, 0, 1, 1 },         /* used only while XLink Kai runs on this PC */
     { "syslink_consoles", 0, 0, 1, 1 }, /* System Link with real Xbox consoles and xemu (issue #47) */
     { "vsync", 1, 0, 1, 1 },            /* vk_output.c */
-    { "widescreen", 1, 0, 4, 1 },       /* the next start: 0 4:3, 1 the monitor's shape, 2 16:9, 3 16:10, 4 21:9 */
     { "aa", 0, 0, 1, 1 },               /* 1 SMAA (vk_smaa.c) */
     { "systemlink_coop", 1, 0, 1, 1 },
     { "bot_difficulty", 0, 0, 6, 1 },  /* the PC's Bot difficulty (h2_bot.c): 0 auto, 1 easy .. 5 mythic, 6 mixed */
@@ -313,6 +316,14 @@ static void apply(int id, int boot)
     case S_CROSS: g_h2_center_crosshair = v; break;
     case S_BLUR: halo2_gpu_set_motion_blur(v); break;
     case S_CUT: g_app_cutscene_fill = v; break;
+    case S_BORDERS:
+        if (boot) h2_borders_boot(getenv("H2_DIR"));
+        h2_borders_set(v);
+        break;
+    case S_WIDE:
+        if (boot) g_app_widescreen = v;
+        else fprintf(stderr, "[MENU] widescreen %d: from the next start\n", v);
+        break;
     case S_LANG:
         h2_tr_set(v);                           /* the menu's own text: at once */
         if (boot) {

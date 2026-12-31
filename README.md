@@ -353,7 +353,13 @@ Turn on **Mouse aim** in the F1 menu, or in `config.exe` (CONTROLS).
 ## Widescreen
 
 True widescreen, 16:9 by default. Change it in F1 or Config.exe: Off (4:3), Auto (the
-monitor's shape), 16:9 or 16:10. It takes effect at the next start.
+monitor's shape), 16:9, 16:10 or 21:9. It takes effect at the next start. Linux and Android fill
+the display by default; Android has the setting too after 1.2.8 (**Widescreen** on the menu's Display page).
+
+**Borders** (after 1.2.8, on by default): when the picture's shape is not the screen's, such as 4:3 on a 16:9 screen, a
+border fills the space that would be black. The game makes a `borders` folder where it is installed (Android: in the
+game's own files folder); put your own picture there to use it instead: `4x3.png`, `16x9.png`, `16x10.png`,
+`21x9.png`, or `border.png` for any shape. `borders/README.txt` has the sizes.
 
 - **3D view:** wider (Hor+), with more at the sides and the same vertical view. The
   projection's aspect is multiplied in the game's own camera code (a hand patch on the

@@ -67,6 +67,8 @@ ROWS = {
         ('vsync', 'VSync', ONOFF, 1, "Waits for the monitor's refresh, so the picture doesn't tear.", 0),
         ('widescreen', 'Widescreen', [(0, 'Off (4:3)'), (1, 'Auto (monitor)'), (2, '16:9'), (3, '16:10'),
                                       (4, '21:9')], 1, WIDE_HELP, 1),
+        ('borders', 'Borders', ONOFF, 1,
+         "Fills the space that would be black when the picture's shape is not the screen's. For a picture of your own, see README.txt in the game's borders folder.", 0),
         ('frame_rate', 'Frame rate', [(2, 'Auto'), (1, '60 fps'), (0, '30 fps')], 2,
          "Auto plays at 60 fps and drops to 30 if this PC can't keep up. 30 fps is the Xbox's speed and the "
          "lightest on battery.", 0),

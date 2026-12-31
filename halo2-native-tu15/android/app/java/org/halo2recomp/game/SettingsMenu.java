@@ -52,7 +52,7 @@ final class SettingsMenu extends Dialog {
     }
     /* each page's rows in order; a setting that is on none of them goes to Game */
     private static final String[][] ROWS = {
-        { "resolution", "frame_rate", "show_fps", "hires_textures", "texture_pack" },
+        { "resolution", "widescreen", "borders", "frame_rate", "show_fps", "hires_textures", "texture_pack" },
         { "fov", "center_crosshair", "motion_blur", "cutscene_fill", "language", "voice_pack", "add_maps", "report", "bot" },
         { "button_prompts", "touch_controls", "touch_layout", "touch_opacity", "touch_size", "touch_look", "touch_double_tap",
           "gyro_aim", "gyro_sens", "gyro_invert_x", "gyro_invert_y" },
@@ -109,6 +109,8 @@ final class SettingsMenu extends Dialog {
     private static String label(String key) {
         switch (key) {
         case "resolution": return "Resolution";
+        case "widescreen": return "Widescreen";
+        case "borders": return "Borders";
         case "frame_rate": return "Frame rate";
         case "hires_textures": return "Hi-res textures";
         case "fov": return "Field of view";
@@ -164,6 +166,9 @@ final class SettingsMenu extends Dialog {
         switch (key) {
         case "resolution": return "How sharp the 3D view is. 1x: the Xbox's own size made wider (fastest). Match display: "
                 + "as sharp as this screen; costs more GPU, and the game steps down by itself if the GPU falls behind.";
+        case "widescreen": return "The shape of the picture. Match display fills this screen; "
+                + "the other shapes leave space where it is wider or taller. Changes the next time the game starts.";
+        case "borders": return "Fills the space that would be black when the picture's shape is not the screen's. For a picture of your own, see README.txt in the game's borders folder.";
         case "frame_rate": return "60 fps is twice as smooth as the game's own 30. Auto plays at 60 and changes to 30 if this "
                 + "device cannot keep up. 30 saves battery.";
         case "hires_textures": return "On: the texture pack's sharper textures (the pack goes in the game's "
@@ -207,6 +212,10 @@ final class SettingsMenu extends Dialog {
         if (isPad(r)) return tr(PAD[r.value & 15]);
         switch (r.key) {
         case "resolution": return r.value != 0 ? tr("Match display") : "1x";
+        case "widescreen": {
+            final String[] names = { "Off (4:3)", "Match display", "16:9", "16:10", "21:9" };
+            return r.value >= 0 && r.value < names.length ? tr(names[r.value]) : "?";
+        }
         case "frame_rate": return r.value == 2 ? tr("Auto") : r.value != 0 ? "60 fps" : "30 fps";
         case "bot": return r.value != 0 ? tr("Yes") : tr("No");
         case "language": {
@@ -231,7 +240,7 @@ final class SettingsMenu extends Dialog {
         return !r.action && r.lo == 0 && r.hi == 1 && !r.key.equals("resolution") && !r.key.equals("frame_rate");
     }
     private static boolean isSlider(Row r) {
-        return !r.action && !isPad(r) && r.step > 0 && (r.hi - r.lo) / r.step >= 4 && !r.key.equals("button_prompts") &&
+        return !r.action && !isPad(r) && r.step > 0 && (r.hi - r.lo) / r.step >= 4 && !r.key.equals("button_prompts") && !r.key.equals("widescreen") &&
                !r.key.equals("language");
     }
 

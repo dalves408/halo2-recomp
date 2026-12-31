@@ -58,6 +58,7 @@ int gpu_scale_set_native(void);
 /* Widescreen: the picture's width / height (4/3 is off). Surfaces get
  * aspect / (4/3) more pixels across. Set once at start, before surfaces. */
 void gpu_scale_set_widescreen(float picture_aspect);
+float gpu_scale_picture_aspect(void);
 int gpu_scale_integer(void);
 #ifndef VKR_NO_D3D
 int gpu_scale_blit(ID3D11ShaderResourceView *source, UINT source_width, UINT source_height,

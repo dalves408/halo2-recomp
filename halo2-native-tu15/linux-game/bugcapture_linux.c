@@ -655,7 +655,7 @@ static void write_info(const char *when)
     static const char *const names[] = { "resolution", "frame_rate", "show_fps", "hires_textures", "fov",
         "center_crosshair", "motion_blur", "smooth_motion", "anisotropy", "draw_distance", "cutscene_fill", "mouse_aim",
         "mouse_sens", "mouse_invert", "button_prompts", "vibration", "language", "public_server", "speakers", "reverb",
-        "vol_master", "touch_gear" };
+        "vol_master", "touch_gear", "widescreen", "borders" };
     FILE *f;
     size_t i;
     snprintf(path, sizeof path, "%s/info.txt", s_dir);

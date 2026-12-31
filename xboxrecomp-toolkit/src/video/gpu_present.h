@@ -46,6 +46,10 @@ void  gpu_present_set_picture_aspect(float aspect);
 void  gpu_present_set_vzoom(float z);
 /* Show only the middle 1/z of the picture's width (1 = all), at that narrower shape with bars at the sides. */
 void  gpu_present_set_hcrop(float z);
+/* A picture in place of the black bars: asked for before each frame, for a w x h window with the game's picture at
+ * px, py, pw x ph. RGBA8, w * 4 bytes a row; NULL for black. *version changes with the picture. */
+typedef const uint8_t *(*GpuPresentBorder)(uint32_t w, uint32_t h, int px, int py, int pw, int ph, uint32_t *version);
+void  gpu_present_set_border(GpuPresentBorder fn);
 float gpu_present_picture_aspect(void);
 uint64_t xbox_FramebufferWindowNextFrameId(void);
 int  gpu_present_submit_shared(HANDLE handle, uint32_t width, uint32_t height,

@@ -133,6 +133,7 @@ set(H2_GAME_SOURCES
     ${H2_ROOT}/src/keybinds.c
     ${H2_ROOT}/src/h2_keys.c
     ${H2_ROOT}/src/h2_padmap.c
+    ${H2_ROOT}/src/h2_borders.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game_stubs.c
 )
 add_executable(halo2 ${H2_GAME_SOURCES} ${H2_COREMATH_OBJECTS} $<TARGET_OBJECTS:h2_gen> $<TARGET_OBJECTS:h2_vk> $<TARGET_OBJECTS:h2_vk_hlsl>)

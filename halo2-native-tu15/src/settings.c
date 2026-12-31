@@ -85,6 +85,7 @@ void halo2_settings_defaults(Halo2Settings *s)
     s->anisotropy = 1;
     s->aa = 1;            /* SMAA */
     s->widescreen = 2;     /* 16:9 by default */
+    s->borders = 1;
     s->hires_textures = 1;
     s->mouse_aim = 0;
     s->mouse_sens = 100;
@@ -127,6 +128,7 @@ extern int g_h2_draw_distance;    /* h2_draw_distance.c */
 static int clamp_draw(int v) { return v < 100 ? 100 : (v > 300 ? 300 : v); }
 /* gpu/d3d11_backend.c: motion blur (read every frame) */
 extern void halo2_gpu_set_motion_blur(int on);
+#include "h2_borders.h"
 extern volatile int g_h2_vibration_off;   /* overrides/xinput_device.c */
 void h2_audio_apply(const Halo2Settings *s, int at_start);   /* h2_audio.c */
 static int clamp_vol(int v) { return v < 0 ? 0 : (v > 100 ? 100 : v); }
@@ -161,6 +163,7 @@ static void view_settings(const Halo2Settings *s)
     g_h2_button_prompts = s->button_prompts >= 0 && s->button_prompts <= 6 ? s->button_prompts : 0;
     g_h2_draw_distance = clamp_draw(s->draw_distance);
     halo2_gpu_set_motion_blur(s->motion_blur);
+    h2_borders_set(s->borders);
 }
 
 /* The install folder: the exe's folder, or its parent when that is build-ninja. */
@@ -227,6 +230,7 @@ int halo2_settings_load(Halo2Settings *s)
     s->aa = cfg_get("aa", 1, path) != 0;
     s->widescreen = cfg_get("widescreen", 2, path);
     if (s->widescreen < 0 || s->widescreen > 4) s->widescreen = 2;
+    s->borders = cfg_get("borders", 1, path) != 0;
     s->hires_textures = cfg_get("hires_textures", 1, path) != 0;
     s->mouse_aim = cfg_get_input("mouse_aim", 0, path) != 0;
     s->mouse_sens = clamp_sens(cfg_get_input("mouse_sens", 100, path));
@@ -306,6 +310,7 @@ int halo2_settings_save(const Halo2Settings *s)
     cfg_put("anisotropy", clamp_aniso(s->anisotropy), path);
     cfg_put("aa", s->aa ? 1 : 0, path);
     cfg_put("widescreen", s->widescreen >= 0 && s->widescreen <= 4 ? s->widescreen : 2, path);
+    cfg_put("borders", s->borders ? 1 : 0, path);
     cfg_put("hires_textures", s->hires_textures ? 1 : 0, path);
     cfg_put("frame_rate", s->frame_rate >= 0 && s->frame_rate <= 2 ? s->frame_rate : 0, path);
     cfg_put("smooth_motion", s->smooth_motion ? 1 : 0, path);
@@ -581,6 +586,8 @@ void halo2_settings_boot(void)
     h2_interp_set_enabled(s_cur.smooth_motion);   /* RECOMP_HALO2_INTERP=0/1 overrides it (test builds) */
     view_settings(&s_cur);
     widescreen_boot(s_cur.widescreen);
+    h2_borders_boot(NULL);                      /* the borders folder beside the game */
+    gpu_present_set_border(h2_borders_pixels);
     public_servers_apply(s_cur.public_server);
     g_h2_bot_difficulty = h2_bot_difficulty_of_choice(s_cur.bot_difficulty);   /* then the shared file's, if any */
     h2_bot_difficulty_follow(1);
@@ -679,6 +686,7 @@ int halo2_settings_apply(const Halo2Settings *s, int save)
     t.anisotropy = clamp_aniso(t.anisotropy);
     t.aa = t.aa ? 1 : 0;
     if (t.widescreen < 0 || t.widescreen > 4) t.widescreen = 2;
+    t.borders = t.borders ? 1 : 0;
     t.hires_textures = t.hires_textures ? 1 : 0;
     t.mouse_aim = t.mouse_aim ? 1 : 0;
     t.mouse_sens = clamp_sens(t.mouse_sens);

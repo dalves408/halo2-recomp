@@ -353,6 +353,53 @@ static void overlay_draw(VkCommandBuffer c, VkImage dst)
     }
 }
 
+/* The picture in the bars (src/h2_borders.c, issue #94); weak: the server has none. */
+extern const uint8_t *h2_borders_pixels(uint32_t w, uint32_t h, int px, int py, int pw, int ph, uint32_t *version)
+    __attribute__((weak));
+static VkrImage *s_border;
+static VkCommandBuffer border_draw(VkCommandBuffer c, VkImage dst, int32_t px, int32_t py, int32_t pw, int32_t ph)
+{
+    static uint32_t had;
+    uint32_t version = 0, w = s_sc_extent.width, h = s_sc_extent.height;
+    const uint8_t *p = h2_borders_pixels ? h2_borders_pixels(w, h, px, py, pw, ph, &version) : NULL;
+    VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    VkImageBlit b[4];
+    /* left, right, above, below the picture */
+    const int32_t r[4][4] = { { 0, 0, px, (int32_t)h }, { px + pw, 0, (int32_t)w, (int32_t)h },
+                              { px, 0, px + pw, py }, { px, py + ph, px + pw, (int32_t)h } };
+    uint32_t n = 0;
+    int i;
+    if (s_border && (!p || s_border->w != w || s_border->h != h)) { vkr_image_release(s_border); s_border = NULL; }
+    if (!p) return c;
+    if (!s_border) {
+        s_border = vkr_image_create(w, h, 1, 1, VK_FORMAT_R8G8B8A8_UNORM, VKR_IMG_SAMPLED, 1);
+        if (!s_border) return c;
+        had = version - 1;
+    }
+    if (had != version) {
+        vkr_image_upload(s_border, 0, 0, 0, 0, w, h, p, w * 4);
+        c = vkr_cmd();
+        had = version;
+    }
+    mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+    memset(b, 0, sizeof b);
+    for (i = 0; i < 4; i++) {
+        if (r[i][2] <= r[i][0] || r[i][3] <= r[i][1]) continue;
+        b[n].srcSubresource.aspectMask = b[n].dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        b[n].srcSubresource.layerCount = b[n].dstSubresource.layerCount = 1;
+        b[n].srcOffsets[0].x = b[n].dstOffsets[0].x = r[i][0]; b[n].srcOffsets[0].y = b[n].dstOffsets[0].y = r[i][1];
+        b[n].srcOffsets[1].x = b[n].dstOffsets[1].x = r[i][2]; b[n].srcOffsets[1].y = b[n].dstOffsets[1].y = r[i][3];
+        b[n].srcOffsets[1].z = b[n].dstOffsets[1].z = 1;
+        n++;
+    }
+    if (n) vkCmdBlitImage(c, s_border->img, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, n, b,
+                          VK_FILTER_NEAREST);
+    s_border->busy = vkr_serial();
+    return c;
+}
+
 static void sc_barrier(VkCommandBuffer c, VkImage img, VkImageLayout from, VkImageLayout to)
 {
     VkImageMemoryBarrier b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
@@ -568,6 +615,7 @@ static int present_window(VkrImage *img, uint32_t w, uint32_t h)
     VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
     float sx, sy, s;
     int32_t ow, oh, ox, oy;
+    static int32_t s_at[4];         /* where the last picture went */
     double t0;
 
 #if defined(__ANDROID__) && defined(VK_GOOGLE_display_timing)
@@ -585,7 +633,10 @@ static int present_window(VkrImage *img, uint32_t w, uint32_t h)
     black.float32[3] = 1.0f;
     vkCmdClearColorImage(c, s_sc_img[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &all);
     sc_barrier(c, s_sc_img[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    if (!img) goto overlays;        /* vkr_output_idle: black with the app's pictures on it */
+    if (!img) {                     /* vkr_output_idle: black with the app's pictures on it, and the border it had */
+        if (s_at[2]) c = border_draw(c, s_sc_img[idx], s_at[0], s_at[1], s_at[2], s_at[3]);
+        goto overlays;
+    }
     /* fit, keeping the frame's shape (cropped across: the shape of its middle part) */
     sx = (float)s_sc_extent.width / ((float)w / s_hcrop);
     sy = (float)s_sc_extent.height / (float)h;
@@ -601,6 +652,8 @@ static int present_window(VkrImage *img, uint32_t w, uint32_t h)
             lw = w; lh = h; lo = ow; lq = oh;
         }
     }
+    s_at[0] = ox; s_at[1] = oy; s_at[2] = ow; s_at[3] = oh;
+    c = border_draw(c, s_sc_img[idx], ox, oy, ow, oh);
     memset(&b, 0, sizeof b);
     b.srcSubresource.aspectMask = b.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     b.srcSubresource.layerCount = b.dstSubresource.layerCount = 1;
@@ -795,11 +848,18 @@ static void png_frame(VkrImage *img, uint32_t w, uint32_t h)
 /* ======================================================================== */
 /* vk_output.h                                                              */
 /* ======================================================================== */
+/* The size the picture has in the window: all of it, or the largest of the picture's shape (gpu_present.c
+ * picture_size). The whole window was given for any shape, so 16:9 chosen on a 16:10 screen, and 4:3 above 1x, came
+ * out stretched over it (2026-12-30). A shape within 1% of the window's fills it. */
+float gpu_scale_picture_aspect(void);           /* render_scale.c */
 int vkr_output_size(uint32_t *width, uint32_t *height)
 {
     if (s_sc && s_sc_extent.width) {
+        float shape = gpu_scale_picture_aspect(), win = (float)s_sc_extent.width / (float)s_sc_extent.height;
         *width = s_sc_extent.width;
         *height = s_sc_extent.height;
+        if (win > shape * 1.01f) *width = (uint32_t)((float)*height * shape + 0.5f);
+        else if (win < shape * 0.99f) *height = (uint32_t)((float)*width / shape + 0.5f);
         return 1;
     }
     return 0;

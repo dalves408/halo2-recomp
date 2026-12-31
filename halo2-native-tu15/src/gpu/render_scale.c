@@ -40,6 +40,8 @@ void gpu_scale_set_widescreen(float picture_aspect)
     s_wide_x = picture_aspect > 1.34f ? picture_aspect * 0.75f : 1.0f;
 }
 
+float gpu_scale_picture_aspect(void) { return 4.0f / 3.0f * s_wide_x; }
+
 static int picture_size(uint32_t width, uint32_t height, uint32_t *pw, uint32_t *ph)
 {
     double aspect = 4.0 / 3.0 * s_wide_x;

@@ -18,6 +18,9 @@
     {"id": "widescreen", "c": "WIDESCREEN", "tab": "DISPLAY", "label": "Widescreen", "ini": "display/widescreen",
      "choices": [["Off (4:3)", 0], ["Auto (monitor)", 1], ["16:9", 2], ["16:10", 3], ["21:9", 4]], "default": 2, "next_start": true,
      "help": "Widens the 3D view; the HUD and menus keep their shape. Online with Xbox consoles it shows at most 16:9, as an Xbox does."},
+    {"id": "borders", "c": "BORDERS", "tab": "DISPLAY", "label": "Borders", "ini": "display/borders",
+     "choices": "toggle", "default": 1,
+     "help": "Fills the space that would be black when the picture's shape is not the screen's. For a picture of your own, see README.txt in the game's borders folder."},
 
     {"id": "aa", "c": "AA", "tab": "GRAPHICS", "label": "Anti-aliasing", "ini": "display/aa",
      "choices": [["Off", 0], ["SMAA", 1]], "default": 1,
