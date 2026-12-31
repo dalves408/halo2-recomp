@@ -283,7 +283,10 @@ int SDL_main(int argc, char **argv)
     {   /* the log goes to the install's data/logs (h2_diag.c); early lines to a file beside it */
         char early[1024];
         snprintf(early, sizeof early, "%s/app_start.log", ext);
-        freopen(early, "w", stderr);
+        /* dup2 swaps the file in one step. freopen closes the old one first, and a file that another thread opens just
+         * then gets its number: Android then stops the app (seen on a tablet, "failed to exchange ownership of fd 2") */
+        int fd = open(early, O_WRONLY | O_CREAT | O_TRUNC, 0660);
+        if (fd >= 0) { dup2(fd, 2); close(fd); }
         setvbuf(stderr, NULL, _IONBF, 0);
     }
     fprintf(stderr, "[APP] install folder %s\n", ext);
