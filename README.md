@@ -526,6 +526,11 @@ playlist. Players join it from **System Link** like any game, including xemu, Xb
   person make 4v4.
 - **Map vote** (from 1.2.7): after a match the players choose the next map from three cards. `vote` is the
   seconds to vote (0 turns it off) and `vote_from` what is offered; both are on the web page too.
+- **Weapons:** `start_weapon`, `second_weapon`, `map_weapons` (the game's own weapon sets, such as No Sniping)
+  and `ban_weapons` (Rocket Launcher, Energy Sword) hold for the whole playlist; `start=`, `second=`, `weapons=`
+  and `ban=` in a playlist line hold for that map. Where the map would place a banned weapon lies the nearest
+  allowed one (`ban_replace`: a weapon's name for always that one, `none` for an empty spot), for every player,
+  real consoles too. All of it is on the web page.
 - A web page (`[web]` `port`, default 8080) shows the lobby and players, edits the playlist,
   kicks or bans players and restarts the server. With no password set yet, the first visit
   from your own network asks you to create one. A device signs in once and stays signed in.

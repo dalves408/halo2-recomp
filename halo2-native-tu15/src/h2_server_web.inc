@@ -17,6 +17,7 @@
  *   GET  /api/catalog                the game's option catalog (setting index, name, values), read in the lobby
  *   GET  /api/values?type=Slayer     a game type's own option values
  *   POST /api/playlist list=         playlist lines, "Type | Map | host | score=N | time=M | o<setting>=<value>"
+ *   POST /api/weapons start= second= set= ban= replace=   the whole playlist's weapons (-1: the game type's own)
  *   POST /api/server                 min_players, start_delay, countdown, host
  *   POST /api/goto i=  /api/skip  /api/start  /api/end
  *   POST /api/kick slot=  /api/ban slot=  /api/unban i=  /api/lock on= /api/shuffle on= /api/vote secs= from=
@@ -594,6 +595,24 @@ static void srv_set_vote(int secs, const char *from, const char *who)
                 : !_stricmp(s_vote_from, "any") ? "any map, any game type" : s_vote_from);
     }
 }
+/* the whole playlist's weapons (-1: the game type's own); saved to [server], used from the next match on */
+static void srv_set_weapons(int start, int second, int set, const char *ban, const char *replace, const char *who)
+{
+    char t[400];
+    s_def_start = weap_start_name(start)[0] ? start : -1;
+    s_def_second = weap_start_name(second)[0] ? second : -1;
+    s_def_set = set >= 0 && set < N_WSET && s_wset[set] ? set : -1;
+    s_def_ban = weap_ban(ban);
+    WritePrivateProfileStringA("server", "start_weapon", weap_start_name(s_def_start), s_ini);
+    WritePrivateProfileStringA("server", "second_weapon", weap_start_name(s_def_second), s_ini);
+    WritePrivateProfileStringA("server", "map_weapons", s_def_set >= 0 ? s_wset[s_def_set] : "", s_ini);
+    weap_ban_text(s_def_ban, t, sizeof t);
+    WritePrivateProfileStringA("server", "ban_weapons", t, s_ini);
+    if (replace[0]) { ban_replace_set(replace); WritePrivateProfileStringA("server", "ban_replace", ban_replace_name(), s_ini); }
+    srv_log("%s: weapons for the playlist: start %s, second %s, on the map %s, banned: %s (in their place: %s)\n", who,
+            s_def_start >= 0 ? weap_start_name(s_def_start) : "the game type's own", s_def_second >= 0 ? weap_start_name(s_def_second) : "the game type's own",
+            s_def_set >= 0 ? s_wset[s_def_set] : "the game type's own", t[0] ? t : "none", ban_replace_name());
+}
 static void srv_settings(int mp, int sd, int cd, const char *host, const char *who)
 {
     char v[32];
@@ -1131,6 +1150,11 @@ static void entry_line(const SrvEntry *e, char *out, int n)
     if (e->score >= 0) o += snprintf(out + o, n - o, " | score=%d", e->score);
     if (e->minutes >= 0) o += snprintf(out + o, n - o, " | time=%d", e->minutes);
     for (k = 0; k < e->opt_n && o < n - 16; k++) o += snprintf(out + o, n - o, " | o%d=%d", e->opt_idx[k], e->opt_val[k]);
+    if (e->ban_set && o < n - 16) {
+        char b[400];
+        weap_ban_text(e->ban, b, sizeof b);
+        snprintf(out + o, n - o, " | ban=%s", b);
+    }
 }
 static void api_state(Sb *b)
 {
@@ -1144,6 +1168,19 @@ static void api_state(Sb *b)
          s_locked ? "true" : "false", (long)s_after_at, (long)(s_cur_screen == 14 && !s_start_done ? s_enough_at : -1));
     sb_f(b, "\"vote\":%d,\"voting\":%d,\"vote_from\":", s_vote_secs, s_vote_st == VOTE_ON);
     sb_j(b, s_vote_from);
+    {   /* the whole playlist's weapons, and the names to choose from */
+        char t[400];
+        int k;
+        weap_ban_text(s_def_ban, t, sizeof t);
+        sb_f(b, ",\"weapons\":{\"start\":%d,\"second\":%d,\"set\":%d,\"ban\":", s_def_start, s_def_second, s_def_set);
+        sb_j(b, t);
+        sb_s(b, ",\"replace\":"); sb_j(b, ban_replace_name());
+        sb_s(b, "},\"weapon_names\":[");
+        for (k = 0; k < N_WEAP; k++) { sb_f(b, "%s[%d,%d,", k ? "," : "", s_weap[k].start, s_weap[k].bits != 0); sb_j(b, s_weap[k].name); sb_s(b, "]"); }
+        sb_s(b, "],\"weapon_sets\":[");
+        for (k = 0; k < N_WSET; k++) if (s_wset[k]) { sb_f(b, "%s[%d,", k ? "," : "", k); sb_j(b, s_wset[k]); sb_s(b, "]"); }
+        sb_s(b, "]");
+    }
     sb_s(b, ",");
     if (s_voted) {                              /* the vote chose something that is not in the playlist */
         SrvEntry e;
@@ -1556,6 +1593,11 @@ static void handle(SOCKET c, WebReq *q)
             if (!n) { reply_json(c, 400, "{\"error\":\"no valid entries (each line: Type | Map ...)\"}"); return; }
             srv_log("web: playlist saved (%d entries)\n", n);
             snprintf(msg, sizeof msg, "{\"ok\":true,\"entries\":%d}", n);
+        } else if (!strcmp(path, "/api/weapons")) {
+            char ban[400], rep[48];
+            form_get(body, "ban", ban, sizeof ban);
+            if (!form_get(body, "replace", rep, sizeof rep)) rep[0] = 0;
+            srv_set_weapons(form_int(body, "start", -1), form_int(body, "second", -1), form_int(body, "set", -1), ban, rep, "web");
         } else if (!strcmp(path, "/api/server")) {
             char host[16];
             srv_settings(form_int(body, "min_players", s_min_players), form_int(body, "start_delay", s_start_delay),

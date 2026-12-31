@@ -804,6 +804,7 @@ static const char *screen_name(uint32_t id)
  * other screen ends it (the companion bot's add-bot key, h2_bot.c) */
 volatile LONG g_h2_profile_screen;
 volatile LONG g_h2_screen_id, g_h2_screen_seq;   /* the last screen opened, and a count of them */
+volatile LONG g_h2_screen_prev = -1;             /* the one before it */
 
 void h2_mouse_screen_opened(uint32_t id);
 void h2_maps_link_list(void);            /* h2_maps.c */
@@ -817,6 +818,7 @@ void h2_diag_screen(uint32_t id, uint32_t arg2)
     (void)arg2;
     if (id == 30) g_h2_profile_screen = 1;
     else if (id != 10 && id != 7 && id != 167) g_h2_profile_screen = 0;   /* 7: its "Sign out?" box; 167: the name keyboard */
+    g_h2_screen_prev = g_h2_screen_id;
     g_h2_screen_id = (LONG)id;
     h2_mouse_screen_opened(id);   /* h2_mouse.c: the START menu (195) holds the mouse back while it lives */
     InterlockedIncrement(&g_h2_screen_seq);

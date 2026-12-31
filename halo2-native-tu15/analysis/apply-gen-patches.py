@@ -1631,3 +1631,11 @@ aim("0013C40A",
      "    MEMF(ebx + 0x20) = h2_aim_shown(eax, 0);\n    MEMF(ebx + 0x24) = h2_aim_shown(eax, 1);\n", 1))
 aim("0013DC44", ("    xmm0 = XMM_SCALAR(MEMF(esi + 0x1C)); /* movss */\n",
                  "    xmm0 = XMM_SCALAR(h2_aim_shown(esi - 0x1C8u, 0)); /* movss */\n", 2))
+
+# 72. Weapons a dedicated server bans (issue #95, src/h2_server.c): sub_0015D060 swaps each weapon the map places by the game
+#     type's weapon set (ecx: its number in the game's weapon list, -1 none). A banned one
+#     becomes another weapon, or none.
+p72 = find("void sub_0015D060(void)\n{")
+patch(p72, "loc_0015D22C: ;\n", "loc_0015D22C: ;\n    ecx = h2_server_weapon_place(ecx);   /* hand hook: patch 72 */\n",
+      "h2_server_weapon_place(ecx)")
+patch(p72, "#include <math.h>\n", "#include <math.h>\n\nuint32_t h2_server_weapon_place(uint32_t i);\n", "uint32_t h2_server_weapon_place(uint32_t i);")

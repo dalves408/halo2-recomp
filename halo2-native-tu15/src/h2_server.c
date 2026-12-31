@@ -21,6 +21,7 @@
  * Guest calls run only on the game thread (registers are thread-local): h2_server_frame() is called from the
  * network update (sub_0006EDF0 entry). The menu walk only presses buttons, from its own thread. */
 #include <windows.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -49,7 +50,7 @@
 #include "h2_embed_webui.h"
 #include "h2_embed_profile.h"
 
-extern volatile LONG g_h2_screen_id, g_h2_screen_seq;   /* h2_diag.c */
+extern volatile LONG g_h2_screen_id, g_h2_screen_seq, g_h2_screen_prev;   /* h2_diag.c */
 extern void (*g_usb_gamepad_report_filter)(int pad, uint8_t *report);
 void sub_00194EE5(void);
 void sub_00194F1B(void);
@@ -64,6 +65,8 @@ typedef struct {
     int score, minutes, opt_n;
     short opt_idx[SRV_MAX_OPTS];
     int opt_val[SRV_MAX_OPTS];
+    int ban_set;                /* ban= is there: these weapons, in place of [server] ban_weapons */
+    uint32_t ban;               /* the weapons that never lie on the map, bits of the game's weapon list */
 } SrvEntry;
 static CRITICAL_SECTION s_list_cs;   /* s_list: the web page can replace it while the game thread reads it */
 
@@ -103,6 +106,139 @@ static void vote_from_set(const char *v)
 }
 /* the vote chose something that is not in the playlist: it is played in place of s_list[s_list_at] (s_list_cs) */
 static volatile LONG s_voted;
+/* Weapons (GitHub issue #95): for the whole playlist, [server] start_weapon, second_weapon, map_weapons and ban_weapons;
+ * an entry's own o89, o94, o83 (or start=, second=, weapons=) and ban= go first. The first three are the game's own
+ * settings, with the game's own values. Where the map would place a banned weapon, another lies (h2_server_weapon_place,
+ * gen patch 72; [server] ban_replace): only the host places a map's weapons, so it holds for every player, real consoles too. */
+#define OPT_MAP_WEAPONS 83
+#define OPT_START_WEAPON 89
+#define OPT_SECOND_WEAPON 94
+static const struct { const char *name; int start; uint32_t bits; } s_weap[] = {   /* start: the value of o89 / o94 */
+    { "Battle Rifle", 3, 1u << 3 }, { "Magnum", 4, 1u << 0 }, { "SMG", 5, 1u << 1 }, { "Shotgun", 9, 1u << 2 },
+    { "Sniper Rifle", 10, 1u << 4 }, { "Rocket Launcher", 8, 1u << 5 | 1u << 15 }, { "Plasma Pistol", 6, 1u << 6 },
+    { "Plasma Rifle", 7, 1u << 7 }, { "Brute Plasma Rifle", 18, 1u << 8 }, { "Needler", 12, 1u << 9 },
+    { "Carbine", 13, 1u << 10 }, { "Beam Rifle", 14, 1u << 13 }, { "Brute Shot", 11, 1u << 12 },
+    { "Energy Sword", 17, 1u << 14 }, { "Sentinel Beam", 19, 1u << 16 },
+    { "Map Default", 0, 0 }, { "None", 1, 0 }, { "Random", 2, 0 },
+};
+static const char *const s_wset[] = { "Map Default", "None", "Rockets", "Shotguns", "Swords", "Brute Shots", "Halo Classic",
+    "New Classic", "Heavy Weapons", "All Duals", "No Duals", "Rifles", "Sniping", "No Sniping", "Pistols", "Plasma", "Human",
+    "Covenant", NULL, "Random Set" };
+#define N_WEAP ((int)(sizeof s_weap / sizeof s_weap[0]))
+#define N_WSET ((int)(sizeof s_wset / sizeof s_wset[0]))
+static int s_def_start = -1, s_def_second = -1, s_def_set = -1;    /* -1: the game type's own */
+static uint32_t s_def_ban;
+#define BAN_AUTO (-1)               /* the nearest weapon that is allowed */
+#define BAN_EMPTY (-2)              /* the place stays empty */
+static int s_ban_replace = BAN_AUTO;        /* or a number in the game's weapon list */
+static volatile LONG s_ban_now;     /* the match's (do_setup) */
+static void trim(char *s);
+static void srv_log(const char *fmt, ...);
+/* the same letters and digits: "battle rifle", "Battle Rifle" and "battle_rifle" are one */
+static int weap_same(const char *a, const char *b)
+{
+    for (;;) {
+        while (*a && !isalnum((unsigned char)*a)) a++;
+        while (*b && !isalnum((unsigned char)*b)) b++;
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
+        if (!*a) return 1;
+        a++; b++;
+    }
+}
+static int weap_start(const char *v)    /* a name or a number; -1: neither */
+{
+    int i;
+    for (i = 0; i < N_WEAP; i++) if (weap_same(v, s_weap[i].name)) return s_weap[i].start;
+    if (isdigit((unsigned char)*v)) for (i = 0; i < N_WEAP; i++) if (s_weap[i].start == atoi(v)) return atoi(v);
+    return -1;
+}
+static int weap_set(const char *v)
+{
+    int i;
+    for (i = 0; i < N_WSET; i++) if (s_wset[i] && weap_same(v, s_wset[i])) return i;
+    return isdigit((unsigned char)*v) && atoi(v) < N_WSET && s_wset[atoi(v)] ? atoi(v) : -1;
+}
+static uint32_t weap_ban(const char *v)     /* names with commas between; an unknown one is logged */
+{
+    char t[48];
+    uint32_t m = 0;
+    while (*v) {
+        size_t n = strcspn(v, ",");
+        int i;
+        snprintf(t, sizeof t, "%.*s", (int)(n < 47 ? n : 47), v);
+        trim(t);
+        for (i = 0; i < N_WEAP && !weap_same(t, s_weap[i].name); i++) ;
+        if (i < N_WEAP) m |= s_weap[i].bits;
+        else if (t[0]) srv_log("weapons: \"%s\" is not a weapon's name: not banned\n", t);
+        v += n;
+        if (*v) v++;
+    }
+    return m;
+}
+static void weap_ban_text(uint32_t m, char *out, int n)
+{
+    int i, o = 0;
+    out[0] = 0;
+    for (i = 0; i < N_WEAP; i++)
+        if (s_weap[i].bits & m) o += snprintf(out + o, o < n ? (size_t)(n - o) : 0, "%s%s", o ? ", " : "", s_weap[i].name);
+}
+static const char *weap_start_name(int v)
+{
+    int i;
+    for (i = 0; i < N_WEAP; i++) if (s_weap[i].start == v) return s_weap[i].name;
+    return "";
+}
+/* the match's weapons, on the map and in hands, a few seconds after its start: what the settings above came to */
+static void weapons_log(uint32_t size, uint32_t hw, uint32_t data)
+{
+    uint32_t ui = MEM32(0x4ECC1C), tags = MEM32(0x4F0414), g, list, i, obj;
+    int count[32] = { 0 }, k, n, o = 0;
+    char out[600] = "";
+    if (!ui || !tags || !data || hw > 0x4000) return;
+    g = MEM32(tags + (MEM32(ui + 0x16C) & 0xFFFF) * 16 + 8);        /* the multiplayer globals, as sub_0015D060 finds them */
+    if (!g || !(g = MEM32(g + 0xC)) || !(list = MEM32(g + 0x6C)) || (n = (int)MEM32(g + 0x68)) > 32) return;
+    for (i = 0; i < hw; i++)
+        if (MEM16(data + i * size) && MEM8(data + i * size + 3) == 2 && (obj = MEM32(data + i * size + 8)) != 0)
+            for (k = 0; k < n; k++) if (MEM32(list + (uint32_t)k * 8 + 4) == MEM32(obj)) { count[k]++; break; }
+    for (i = 0; i < (uint32_t)N_WEAP; i++) {
+        int c = 0;
+        for (k = 0; k < 32; k++) if (s_weap[i].bits >> k & 1) c += count[k];
+        if (c && o < (int)sizeof out - 40) o += snprintf(out + o, sizeof out - (size_t)o, "%s%d %s", o ? ", " : "", c, s_weap[i].name);
+    }
+    srv_log("match: weapons on the map and in hands: %s\n", out[0] ? out : "none");
+}
+/* asked for each weapon the map would place (gen patch 72, sub_0015D060): its number in the game's weapon list, -1 none;
+ * the answer lies there. A banned weapon's place goes to the first allowed one of its row: the same kind, mostly the
+ * other side's (the pairs the game's own Human and Covenant sets swap), then others as strong. */
+uint32_t h2_server_weapon_place(uint32_t i)
+{
+    static const signed char next[17][7] = {
+        { 6, 1, 7, 9, 8, 3, 10 }, { 7, 8, 9, 0, 6, 3, 10 }, { 14, 12, 3, 10, 1, 7, -1 },    /* magnum, SMG, shotgun */
+        { 10, 1, 7, 9, 0, 6, 8 }, { 13, 3, 10, 12, 1, 7, -1 }, { 12, 2, 14, 4, 13, 3, 10 }, /* battle rifle, sniper, rockets */
+        { 0, 1, 7, 9, 8, 3, 10 }, { 1, 8, 9, 6, 0, 10, 3 }, { 7, 1, 9, 6, 0, 10, 3 },       /* plasma pistol, plasma rifle, brute's */
+        { 1, 7, 8, 0, 6, 10, 3 }, { 3, 9, 7, 1, 6, 0, 8 }, { -1, -1, -1, -1, -1, -1, -1 },  /* needler, carbine */
+        { 5, 2, 14, 3, 10, 1, 7 }, { 4, 10, 3, 12, 1, 7, -1 }, { 2, 12, 3, 10, 1, 7, -1 },  /* brute shot, beam rifle, sword */
+        { 12, 2, 14, 4, 13, 3, 10 }, { 13, 4, 7, 1, 10, 3, -1 } };                          /* rockets again, sentinel beam */
+    uint32_t ban = (uint32_t)s_ban_now;
+    int k, to = s_ban_replace;
+    if (i >= 17 || !(ban >> i & 1) || to == BAN_EMPTY) return i < 32 && (ban >> i & 1) ? 0xFFFFFFFFu : i;
+    if (to >= 0 && !(ban >> to & 1)) return (uint32_t)to;
+    for (k = 0; k < 7; k++) if ((to = next[i][k]) >= 0 && !(ban >> to & 1)) return (uint32_t)to;
+    return 0xFFFFFFFFu;
+}
+static void ban_replace_set(const char *v)
+{
+    int i, k;
+    s_ban_replace = weap_same(v, "none") || weap_same(v, "empty") ? BAN_EMPTY : BAN_AUTO;
+    for (i = 0; i < N_WEAP; i++)
+        if (s_weap[i].bits && weap_same(v, s_weap[i].name)) for (k = 0; k < 17; k++) if (s_weap[i].bits >> k & 1) { s_ban_replace = k; return; }
+}
+static const char *ban_replace_name(void)
+{
+    int i;
+    for (i = 0; s_ban_replace >= 0 && i < N_WEAP; i++) if (s_weap[i].bits >> s_ban_replace & 1) return s_weap[i].name;
+    return s_ban_replace == BAN_EMPTY ? "None" : "Auto";
+}
 static SrvEntry s_voted_e;
 static void entry_now(SrvEntry *e)
 {
@@ -354,6 +490,18 @@ static const SrvIniKey s_ini_keys[] = {
                               "; (5-60). 0: no vote, the playlist goes on by itself. Players need 1.2.7 or later to vote." },
     { "server", "vote_from", "playlist", "What the vote offers. playlist: entries of the playlist. any: any map with any game\n"
                                          "; type. Or game types, comma-separated (Slayer, Team Slayer): any map with one of them." },
+    { "server", "start_weapon", "", "The weapon players start with, on every map of the playlist: Battle Rifle, Magnum, SMG,\n"
+                                    "; Shotgun, Sniper Rifle, Rocket Launcher, Plasma Pistol, Plasma Rifle, Brute Plasma\n"
+                                    "; Rifle, Needler, Carbine, Beam Rifle, Brute Shot, Energy Sword, Sentinel Beam, Random or\n"
+                                    "; Map Default. Empty: the game type's own. One map: start=SMG in its playlist line." },
+    { "server", "second_weapon", "", "The second weapon, the same names, or None. One map: second=." },
+    { "server", "map_weapons", "", "The game's own weapon sets: Map Default, None, Rockets, Shotguns, Swords, Brute Shots,\n"
+                                   "; Halo Classic, New Classic, Heavy Weapons, All Duals, No Duals, Rifles, Sniping,\n"
+                                   "; No Sniping, Pistols, Plasma, Human, Covenant, Random Set. One map: weapons=." },
+    { "server", "ban_weapons", "", "Weapons that never lie on the map, comma-separated (Rocket Launcher, Energy Sword). One\n"
+                                   "; map: ban=, and ban= with nothing after it allows them all there." },
+    { "server", "ban_replace", "auto", "What lies in a banned weapon's place. auto: the nearest allowed weapon (Carbine for a\n"
+                                       "; Battle Rifle, Beam Rifle for a Sniper Rifle). A weapon's name: always that. none: nothing." },
     { "server", "score", "-1", "Score to win, for playlist entries without score= (-1: the game type's own)." },
     { "server", "time", "-1", "Time limit in minutes, for entries without time= (-1: the game type's own, 0: none)." },
     { "server", "join_team", "", "With join=1 (this PC joins another server's lobby with its bots instead of hosting):\n"
@@ -534,6 +682,19 @@ static void load_config(void)
     }
     if (s_min_players < 1) s_min_players = 1;
     if (s_countdown < 3) s_countdown = 3;
+    {   /* the whole playlist's weapons */
+        char v[400];
+        GetPrivateProfileStringA("server", "start_weapon", "", v, sizeof v, s_ini);
+        s_def_start = v[0] ? weap_start(v) : -1;
+        GetPrivateProfileStringA("server", "second_weapon", "", v, sizeof v, s_ini);
+        s_def_second = v[0] ? weap_start(v) : -1;
+        GetPrivateProfileStringA("server", "map_weapons", "", v, sizeof v, s_ini);
+        s_def_set = v[0] ? weap_set(v) : -1;
+        GetPrivateProfileStringA("server", "ban_weapons", "", v, sizeof v, s_ini);
+        s_def_ban = weap_ban(v);
+        GetPrivateProfileStringA("server", "ban_replace", "auto", v, sizeof v, s_ini);
+        ban_replace_set(v);
+    }
     EnterCriticalSection(&s_list_cs);
     s_list_n = 0;
     /* [playlist]: "<n>=<game type> | <map> [| bot|spectator]", in key order */
@@ -564,6 +725,16 @@ static void load_config(void)
                     e->opt_idx[e->opt_n] = (short)idx;
                     e->opt_val[e->opt_n] = atoi(strchr(f[k], '=') + 1);
                     e->opt_n++;
+                }
+            }
+            else if (!_strnicmp(f[k], "ban=", 4)) { e->ban_set = 1; e->ban = weap_ban(f[k] + 4); }
+            else if (!_strnicmp(f[k], "start=", 6) || !_strnicmp(f[k], "second=", 7) || !_strnicmp(f[k], "weapons=", 8)) {
+                const char *w = strchr(f[k], '=') + 1;
+                int set = (f[k][0] | 32) == 'w', val = set ? weap_set(w) : weap_start(w);
+                if (val < 0) srv_log("playlist: \"%s\" is not known: left out\n", f[k]);
+                else if (e->opt_n < SRV_MAX_OPTS) {
+                    e->opt_idx[e->opt_n] = set ? OPT_MAP_WEAPONS : (f[k][1] | 32) == 't' ? OPT_START_WEAPON : OPT_SECOND_WEAPON;
+                    e->opt_val[e->opt_n++] = val;
                 }
             }
             else if (f[k][0]) snprintf(e->host, sizeof e->host, "%s", f[k]);
@@ -1151,6 +1322,9 @@ static void do_setup(void)
         int o;
         for (k = 0; k < 0x130; k += 4) MEM32(copy + k) = MEM32(var + k);
         g_esp = copy - 0x40;
+        if (s_def_start >= 0) option_set(copy, OPT_START_WEAPON, s_def_start);
+        if (s_def_second >= 0) option_set(copy, OPT_SECOND_WEAPON, s_def_second);
+        if (s_def_set >= 0) option_set(copy, OPT_MAP_WEAPONS, s_def_set);
         for (o = 0; o < e->opt_n; o++) option_set(copy, e->opt_idx[o], e->opt_val[o]);
         if (e->score >= 0) MEM32(copy + 0x50) = (uint32_t)e->score;
         if (e->minutes >= 0) MEM32(copy + 0x54) = (uint32_t)e->minutes * 60u;
@@ -1164,6 +1338,12 @@ static void do_setup(void)
     snprintf(s_cur_map, sizeof s_cur_map, "%s", map >= 0 && r2 ? mapname : "");
     LeaveCriticalSection(&s_list_cs);
     s_setup_t = GetTickCount();
+    InterlockedExchange(&s_ban_now, (LONG)(e->ban_set ? e->ban : s_def_ban));
+    if (s_ban_now) {
+        char b[400];
+        weap_ban_text((uint32_t)s_ban_now, b, sizeof b);
+        srv_log("weapons: not on this map: %s (in their place: %s)\n", b, s_ban_replace == BAN_AUTO ? "the nearest allowed" : s_ban_replace == BAN_EMPTY ? "nothing" : ban_replace_name());
+    }
     srv_log(s_voted ? "voted (after playlist %d/%d%s): %s on %s (host %s, rounds %d, score %d, time %d min, %d option(s)): game type %s, map %s (id %d)\n" :
             "playlist %d/%d%s: %s on %s (host %s, rounds %d, score %d, time %d min, %d option(s)): game type %s, map %s (id %d)\n",
             s_list_at % s_list_n + 1, s_list_n, s_shuffle ? " (shuffle)" : "", e->type, e->map, e->host, rounds,
@@ -1286,6 +1466,7 @@ void h2_server_frame(void)
                                 o += snprintf(tags + o, sizeof tags - o, " %04X", MEM32(obj) & 0xFFFF);
                         }
                 srv_log("match: %d vehicle(s) on the map%s%s\n", n, n ? ", tags" : "", tags);
+                if (s_ban_now || s_def_start >= 0 || s_def_second >= 0 || s_def_set >= 0) weapons_log(size, hw, data);
             }
         } else { in_match_t = 0; counted = 0; }
     }
@@ -1675,9 +1856,12 @@ static DWORD WINAPI srv_thread(void *arg)
         DWORD now = GetTickCount();
         LONG seq = g_h2_screen_seq;
         if (seq != seen_seq) {
-            LONG id = g_h2_screen_id;
+            LONG id = g_h2_screen_id, before = g_h2_screen_prev;
+            /* more than one since the last look (a busy PC, 2026-12-31: Available Games was there and gone, the lobby
+             * after it was not known for System Link's, and the server sat in it with no map for good) */
+            int missed = cur >= 0 && seq - seen_seq > 1;
             seen_seq = seq; screen_since = now;
-            prev = cur; cur = id;
+            prev = missed ? before : cur; cur = id;
             srv_log("screen %ld (after %ld)\n", id, prev);
             if (id == 6 || id == 13 || id == 14) on_boxes = 0;   /* off the four boxes */
             /* A match is on, whoever started it: a countdown given up below (30 s in the lobby) that ended in a match

@@ -63,6 +63,10 @@ td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
 #tip { position:fixed; pointer-events:none; background:#0b0f14; border:1px solid var(--line); border-radius:6px; padding:4px 8px; font-size:12px; display:none; z-index:40; }
 .rng button.on { background:#1f6feb; border-color:#1f6feb; }
 .ping-good { color:var(--ok); } .ping-mid { color:var(--warn); } .ping-bad { color:var(--bad); }
+.bans label { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px; }
+.bans input { width: auto; margin: 0; }
+#playlist td:nth-child(4) select { max-width: 118px; }
+#playlist td:last-child { min-width: 104px; }
 </style>
 </head>
 <body>
@@ -122,7 +126,7 @@ td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
 
   <section class="card wide">
     <h2>Playlist <span id="plDirty" class="dirty"></span></h2>
-    <table><thead><tr><th>#</th><th>Game type</th><th>Map</th><th>Server player</th><th>Score to win</th><th>Time (min)</th><th>Options</th><th></th></tr></thead>
+    <table><thead><tr><th>#</th><th>Game type</th><th>Map</th><th title="The weapon players start with on this map. Playlist's: what is set under the table for every map.">Starting weapon</th><th>Server player</th><th>Score to win</th><th>Time (min)</th><th>Options</th><th></th></tr></thead>
     <tbody id="playlist"></tbody></table>
     <div class="row" style="margin-top:10px">
       <button id="bAdd">Add entry</button>
@@ -133,6 +137,14 @@ td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
       <label title="What the players choose between. Playlist entries: with their own score and time, so a Slayer playlist offers only Slayer. Chosen game types: any map this server has, with one of the game types you tick. Anything: any map with any game type.">offers <select id="sVoteFrom"><option value="playlist">playlist entries</option><option value="types">any map, chosen game types</option><option value="any">anything (random)</option></select></label>
       <span id="voteTypes" style="display:none"></span>
       <span class="muted">Empty score or time: the game type's own. Saved to server.ini; the running match keeps its settings.</span>
+    </div>
+ <div class="row" style="margin-top:8px" id="weapRow">
+      <b>Weapons on every map</b>
+      <label title="The weapon players start with, on every map without its own choice in the table.">Start with <select id="wStart"></select></label>
+      <label title="The second weapon players start with.">Second <select id="wSecond"></select></label>
+      <label title="The game's own weapon sets: which weapons lie on the maps.">On the map <select id="wSet"></select></label>
+      <button id="wBan" title="Weapons that never lie on the maps">Banned: none</button>
+      <span class="muted">Used from the next match. A map's own choice (the table, or its Options) goes first.</span>
     </div>
     <div id="community" class="muted" style="margin-top:6px;display:none"></div>
     <div id="packNote" class="muted" style="margin-top:6px;display:none">Maps marked Map Pack need the Halo 2 Multiplayer Map Pack (Uplift and District: the Halo 2 for Windows Vista disc). A player without it doesn't hold the server up: the playlist skips those maps while they're in the lobby. When the players vote for such a map it is played: whoever lacks it is told how to add it and leaves the lobby as it starts. Players see this playlist without the password on this page's sign-in screen.</div>
@@ -303,21 +315,24 @@ $("bLogout").onclick = async () => { await api("/api/logout", {}).catch(() => {}
 /* ---- playlist lines <-> rows ---- */
 function parseLine(line) {
   const f = line.split("|").map(s => s.trim());
-  const e = { type: f[0] || "Slayer", map: f[1] || "Lockout", host: "spectator", score: "", time: "", opts: {} };
+  const e = { type: f[0] || "Slayer", map: f[1] || "Lockout", host: "spectator", score: "", time: "", opts: {}, ban: null };
   for (const x of f.slice(2)) {
     let m;
     if ((m = /^score=(-?\d+)$/i.exec(x))) e.score = m[1];
     else if ((m = /^time=(-?\d+)$/i.exec(x))) e.time = m[1];
     else if ((m = /^o(\d+)=(-?\d+)$/i.exec(x))) e.opts[m[1]] = +m[2];
+    else if ((m = /^ban=(.*)$/i.exec(x))) e.ban = splitBan(m[1]);
     else if (x) e.host = x.toLowerCase();
   }
   return e;
 }
+const splitBan = s => String(s || "").split(",").map(x => x.trim()).filter(Boolean);
 function toLine(e) {
   let s = `${e.type} | ${e.map} | ${e.host}`;
   if (e.score !== "" && e.score != null) s += ` | score=${parseInt(e.score, 10)}`;
   if (e.time !== "" && e.time != null) s += ` | time=${parseInt(e.time, 10)}`;
   for (const k of Object.keys(e.opts).sort((a, b) => a - b)) s += ` | o${k}=${e.opts[k]}`;
+  if (e.ban) s += ` | ban=${e.ban.join(", ")}`;
   return s;
 }
 function setDirty(d) { plDirty = d; $("plDirty").textContent = d ? "unsaved changes" : ""; }
@@ -355,12 +370,13 @@ function renderPlaylist() {
       t.style.display = isPack(e.map) ? "" : "none";
       const w = document.createElement("span"); w.append(s, t); td(w);
     }
+    td(weapSel(START, e.opts[START], "Playlist's", v => { if (v < 0) delete e.opts[START]; else e.opts[START] = v; setDirty(true); renderPlaylist(); }));
     const h = document.createElement("select");
     h.appendChild(opt("spectator", "Spectator", e.host === "spectator")); h.appendChild(opt("bot", "Bot", e.host === "bot"));
     h.onchange = () => { e.host = h.value; setDirty(true); }; td(h);
     td(num(e.score, "default", v => { e.score = v; setDirty(true); }));
     td(num(e.time, "default", v => { e.time = v; setDirty(true); }));
-    const nopt = Object.keys(e.opts).length;
+    const nopt = Object.keys(e.opts).filter(k => +k !== START).length + (e.ban ? 1 : 0);
     td(btn(nopt ? `${nopt} changed` : "Game type's own", "", () => openOptions(i)));
     const a = td(document.createElement("span"));
     a.appendChild(btn("▲", "", () => { if (i) { [pl[i - 1], pl[i]] = [pl[i], pl[i - 1]]; setDirty(true); renderPlaylist(); } }, "Move up"));
@@ -373,6 +389,59 @@ function renderPlaylist() {
     tb.appendChild(tr);
   });
 }
+/* ---- weapons (issue #95): the game's settings 89 start, 94 second, 83 on the map; bans are the server's own ---- */
+const START = 89, SECOND = 94, WSET = 83;
+function weapSel(which, cur, none, onch) {
+  const s = document.createElement("select");
+  fillWeap(s, which, cur, none);
+  s.onchange = () => onch(+s.value);
+  return s;
+}
+function fillWeap(s, which, cur, none) {
+  const list = which === WSET ? (S && S.weapon_sets || []) : (S && S.weapon_names || []).filter(w => which === SECOND || w[0] !== 1).map(w => [w[0], w[2]]);
+  s.textContent = "";
+  s.appendChild(opt("-1", none, cur == null || cur < 0));
+  for (const [v, n] of list) s.appendChild(opt(String(v), n, cur === v));
+}
+function banBoxes(cur, onch) {
+  const g = document.createElement("div"); g.className = "optgrid bans";
+  for (const w of (S && S.weapon_names || []).filter(w => w[1])) {
+    const l = document.createElement("label"), c = document.createElement("input");
+    c.type = "checkbox"; c.checked = cur.includes(w[2]);
+    c.onchange = () => { const i = cur.indexOf(w[2]); if (c.checked && i < 0) cur.push(w[2]); if (!c.checked && i >= 0) cur.splice(i, 1); onch(); };
+    l.append(c, " " + w[2]); g.appendChild(l);
+  }
+  return g;
+}
+async function saveWeapons(ban, rep) {
+  const w = S.weapons || {};
+  try {
+    await api("/api/weapons", { start: $("wStart").value, second: $("wSecond").value, set: $("wSet").value, ban: ban != null ? ban : w.ban || "", replace: rep || w.replace || "Auto" });
+    await refresh(); toast("Weapons saved: used from the next match");
+  } catch (x) { toast(x.message, true); }
+}
+function renderWeapons() {
+  const w = S && S.weapons;
+  $("weapRow").style.display = w ? "" : "none";
+  if (!w || $("weapRow").contains(document.activeElement) && document.activeElement.tagName === "SELECT") return;
+  fillWeap($("wStart"), START, w.start, "Game type's own"); fillWeap($("wSecond"), SECOND, w.second, "Game type's own"); fillWeap($("wSet"), WSET, w.set, "Game type's own");
+  $("wBan").textContent = "Banned: " + (w.ban || "none");
+}
+for (const id of ["wStart", "wSecond", "wSet"]) $(id).onchange = () => saveWeapons();
+$("wBan").onclick = () => {
+  const cur = splitBan(S.weapons.ban), l = document.createElement("label"), r = document.createElement("select");
+  r.appendChild(opt("Auto", "The nearest allowed weapon", true)); r.appendChild(opt("None", "Nothing (an empty spot)", S.weapons.replace === "None"));
+  for (const w of S.weapon_names.filter(w => w[1])) r.appendChild(opt(w[2], w[2], S.weapons.replace === w[2]));
+  l.append("In a banned weapon's place: ", r); l.style.cssText = "display:block;margin-top:14px";
+  l.title = "The nearest allowed weapon: a Carbine for a Battle Rifle, a Beam Rifle for a Sniper Rifle, a Brute Shot for a Rocket Launcher. Holds for every map.";
+  editing = -1;
+  $("mTitle").textContent = "Banned weapons"; $("mClear").style.display = "none";
+  $("mNote").textContent = "Ticked weapons never lie on the maps. Players who start with one still have it: choose another starting weapon for that.";
+  $("mBody").textContent = ""; $("mBody").appendChild(banBoxes(cur, () => {})); $("mBody").appendChild(l);
+  $("modal").style.display = "block";
+  banDone = () => saveWeapons(cur.join(", "), r.value);
+};
+let banDone = null;
 $("bAdd").onclick = () => { pl.push(parseLine(`${tables.types[0] ? tables.types[0].name : "Slayer"} | ${tables.maps[0] || "Lockout"} | ${S ? S.host : "spectator"}`)); setDirty(true); renderPlaylist(); };
 $("bRevert").onclick = () => { setDirty(false); pl = S.playlist.map(parseLine); renderPlaylist(); };
 $("bSavePl").onclick = async () => {
@@ -388,7 +457,7 @@ async function loadCatalog() {
   return c;
 }
 async function openOptions(i) {
-  editing = i;
+  editing = i; banDone = null; $("mClear").style.display = "";
   const e = pl[i];
   $("mTitle").textContent = `Options: ${e.type} on ${e.map}`;
   $("mBody").textContent = "Reading the game's option list…"; $("mNote").textContent = "";
@@ -435,10 +504,17 @@ async function openOptions(i) {
     if (changed) { d.open = true; sm.textContent += ` (${changed} changed)`; }
     d.appendChild(g); body.appendChild(d);
   }
+  const d = document.createElement("details"), sm = document.createElement("summary"), all = splitBan(S.weapons && S.weapons.ban);
+  sm.textContent = "Banned weapons" + (e.ban ? " (changed)" : ""); d.open = !!e.ban; d.appendChild(sm);
+  const ownL = document.createElement("label"), cb = document.createElement("input"), g = document.createElement("div");
+  cb.type = "checkbox"; cb.checked = !!e.ban; ownL.append(cb, " This map has its own list" + (all.length ? ` (else the playlist's: ${all.join(", ")})` : ""));
+  const show = () => { g.textContent = ""; if (e.ban) g.appendChild(banBoxes(e.ban, () => setDirty(true))); };
+  cb.onchange = () => { e.ban = cb.checked ? all.slice() : null; setDirty(true); show(); };
+  show(); d.append(ownL, g); body.appendChild(d);
 }
 const ENG = { 1: "Capture the Flag", 2: "Slayer", 3: "Oddball", 4: "King of the Hill", 7: "Juggernaut", 8: "Territories", 9: "Assault" };
-$("mDone").onclick = () => { $("modal").style.display = "none"; renderPlaylist(); };
-$("mClear").onclick = () => { if (editing >= 0) { pl[editing].opts = {}; setDirty(true); openOptions(editing); } };
+$("mDone").onclick = () => { $("modal").style.display = "none"; if (banDone) { banDone(); banDone = null; } else renderPlaylist(); };
+$("mClear").onclick = () => { if (editing >= 0) { pl[editing].opts = {}; pl[editing].ban = null; setDirty(true); openOptions(editing); } };
 
 /* ---- status ---- */
 const PH = { lobby: "Lobby", match: "In a match", postgame: "Post-game", starting: "Starting up" };
@@ -728,6 +804,7 @@ function renderRest() {
     el.textContent = "Community maps, offered to players who don't have them: " + c.map(m => m.title + " by " + m.author + " (" + m.mb + " MB, " +
       (m.sent === 1 ? "1 download" : m.sent + " downloads") + ")").join("; ");
   }
+  renderWeapons();
   $("packNote").style.display = (S.playlist || []).some(l => (S.pack_maps || []).some(x => x.toLowerCase() === String(parseLine(l).map).toLowerCase())) ? "" : "none";
 }
 for (const id of ["sMin", "sDelay", "sCount", "sBots", "sBotLimit", "sHost", "sName", "sBot1", "sBot2", "sBot3"]) $(id).oninput = () => $("sDirty").textContent = "unsaved changes";
