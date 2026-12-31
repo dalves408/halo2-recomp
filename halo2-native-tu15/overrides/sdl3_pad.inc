@@ -114,6 +114,50 @@ static void sp_describe(int slot, SDL_Gamepad *pad)
             SDL_GetGamepadMapping(pad) ? "found" : "none");
 }
 
+/* The original Xbox's own pads (Controller S, the first big one, and their copies) have no shoulder buttons but Black and
+ * White, which Linux's driver (xpad) reports as BTN_C and BTN_Z; SDL's automatic mapping only looks for BTN_TL and BTN_TR,
+ * so the two did nothing (GitHub issue #97). They become the shoulder buttons SDL knows, Black the left one and White the
+ * right one, as every other pad's shoulders are Black and White here. Part of the mapping, so the menus know them too. */
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/ioctl.h>
+#include <linux/input.h>
+/* SDL's number for a key of this device: its keys in order, those from BTN_JOYSTICK on first; -1: it has none */
+static int sp_key_number(const unsigned char *bits, int key)
+{
+    int i, n = 0;
+#define SP_HAS(k) (bits[(k) >> 3] >> ((k) & 7) & 1)
+    if (key < BTN_JOYSTICK || !SP_HAS(key)) return -1;
+    for (i = BTN_JOYSTICK; i < key; i++) n += SP_HAS(i);
+#undef SP_HAS
+    return n;
+}
+static void sp_black_white(SDL_JoystickID id)
+{
+    unsigned char bits[KEY_MAX / 8 + 1] = { 0 };
+    const char *path = SDL_GetJoystickPathForID(id);
+    char *map = SDL_GetGamepadMappingForID(id), *m;
+    int fd, black, white;
+    if (map && path && !strstr(map, "leftshoulder:") && !strstr(map, "rightshoulder:") &&
+        (fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)) >= 0) {
+        if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof bits), bits) >= 0 && sp_key_number(bits, BTN_TL) < 0 &&
+            (black = sp_key_number(bits, BTN_C)) >= 0 && (white = sp_key_number(bits, BTN_Z)) >= 0 &&
+            SDL_asprintf(&m, "%s%sleftshoulder:b%d,rightshoulder:b%d,", map,
+                         *map && map[strlen(map) - 1] == ',' ? "" : ",", black, white) > 0) {
+            bool ok = SDL_SetGamepadMapping(id, m);
+            fprintf(stderr, "[PAD] original Xbox pad: Black is button %d, White button %d%s%s\n", black, white,
+                    ok ? "" : ", not set: ", ok ? "" : SDL_GetError());
+            SDL_free(m);
+        }
+        close(fd);
+    }
+    SDL_free(map);
+}
+#else
+static void sp_black_white(SDL_JoystickID id) { (void)id; }
+#endif
+
 /* Open every attached gamepad that has no slot yet and that SDL should take. */
 static void sdlpad_open_new(void)
 {
@@ -130,7 +174,9 @@ static void sdlpad_open_new(void)
         if (have || free_slot < 0)
             continue;
         {
-            SDL_Gamepad *pad = SDL_OpenGamepad(ids[i]);
+            SDL_Gamepad *pad;
+            sp_black_white(ids[i]);
+            pad = SDL_OpenGamepad(ids[i]);
             if (!pad) {
                 fprintf(stderr, "[PAD] could not open gamepad %u: %s\n", (unsigned)ids[i], SDL_GetError());
                 continue;
