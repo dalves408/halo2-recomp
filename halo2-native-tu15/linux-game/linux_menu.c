@@ -50,6 +50,7 @@ extern int g_halo2_single_vblank;       /* 1 = 60 fps now (app_menu.c) */
 const char *app_menu_setting(int i, int *value, int *lo, int *hi, int *step);
 void app_menu_setting_set(int i, int value);
 int app_menu_match_display_x100(void);
+int app_menu_follow_file(void);
 int app_menu_value(const char *name);
 void app_menu_shown(int on);
 void app_menu_set_value(const char *name, int value);
@@ -1765,6 +1766,52 @@ static void hold(int dir)
         move(dir);
         s_hold_next = SDL_GetTicks() + 400;
     }
+}
+
+/* path was written by anyone and then left alone for one look: 1, once. The first look only takes its time. */
+typedef struct { int known; struct timespec seen, last; } FileWatch;
+static int same_time(const struct timespec *a, const struct timespec *b) { return a->tv_sec == b->tv_sec && a->tv_nsec == b->tv_nsec; }
+static int file_changed(const char *path, FileWatch *w)
+{
+    struct stat st;
+    memset(&st, 0, sizeof st);
+    if (stat(path, &st) != 0 && w->known) return 0;
+    if (!w->known) { w->known = 1; w->seen = w->last = st.st_mtim; return 0; }
+    if (same_time(&st.st_mtim, &w->seen)) return 0;
+    if (!same_time(&st.st_mtim, &w->last)) { w->last = st.st_mtim; return 0; }
+    w->seen = st.st_mtim;
+    return 1;
+}
+
+/* The Halo 2 Settings app (settings_app.py) saved while the game runs: its changes are taken, and an open menu shows
+ * them, so the menu's next change no longer writes the old values back over them. On the main thread, as every
+ * change of a setting; app_linux.c calls it between events. */
+void linux_menu_follow_files(void)
+{
+    static FileWatch set, keys;
+    static Uint64 last;
+    char root[2048], p[2200];
+    Uint64 now = SDL_GetTicks();
+    int full, was;
+    if (last && now - last < 500) return;
+    last = now ? now : 1;
+    install_root(root, sizeof root);
+    pthread_mutex_lock(&s_lock);
+    if (s_lang_running < 0) s_lang_running = app_menu_value("language");   /* the game's start */
+    was = full = app_menu_value("fullscreen");
+    snprintf(p, sizeof p, "%s/settings.txt", root);
+    if (file_changed(p, &set) && app_menu_follow_file()) {
+        full = app_menu_value("fullscreen");
+        if (s_open) { rows_build(); s_dirty = 1; }
+    }
+    snprintf(p, sizeof p, "%s/data/keymap.ini", root);
+    if (file_changed(p, &keys)) {             /* this menu's own saves come by here too: the same keys again */
+        if (s_open && !s_listen) { keys_load(); s_dirty = 1; }
+        linux_keys_changed();
+        fprintf(stderr, "[MENU] key map read again\n");
+    }
+    pthread_mutex_unlock(&s_lock);
+    if (full != was) app_linux_fullscreen(full);
 }
 
 static void open_menu(void)

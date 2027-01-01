@@ -115,6 +115,16 @@ int  halo2_settings_apply(const Halo2Settings *s, int save);
 
 void halo2_gpu_apply_live(const Halo2Settings *s);
 void halo2_settings_pump(void);
+
+/* Settings changed outside this program while it runs (Config.exe, the window program's F11, a text editor): the
+ * overlay calls this about twice a second. What changed in settings.ini since this program last read or wrote it is
+ * applied as the F1 menu applies it, and copied into edit too (the open menu's values); what this program changed
+ * since stays. Returns how many settings changed. */
+int halo2_settings_follow_file(Halo2Settings *edit);
+/* 1 once after path was written by anyone and then left alone for one call (never half a save); seen is the caller's,
+ * 0 at first, when it answers 1 for the file as it is. */
+typedef struct { unsigned long long seen, last; } H2FileWatch;
+int h2_file_changed(const char *path, H2FileWatch *w);
 const char *halo2_settings_last_apply(void);
 
 #endif

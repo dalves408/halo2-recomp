@@ -221,6 +221,10 @@ static int settings_path(char *out, size_t n)
     return w > 0 && (size_t)w < n;
 }
 
+#ifndef __ANDROID__
+static int s_file[S_ALL];               /* settings.txt as the game last read or wrote it (app_menu_follow_file) */
+#endif
+
 static void settings_save(void)
 {
     char p[1024], tmp[1100];
@@ -233,9 +237,37 @@ static void settings_save(void)
         fprintf(f, "%s=%d\n", s_set[i].name, s_set[i].value);
     if (fclose(f) == 0) rename(tmp, p);
     else remove(tmp);
+#ifndef __ANDROID__
+    for (i = 0; i < S_ALL; i++) s_file[i] = s_set[i].value;
+#endif
 }
 
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+/* settings.txt's values into v, one for each setting (one it does not name stays as it is); 0 without the file */
+static int settings_read(int *v)
+{
+    char p[1024], line[256];
+    FILE *f;
+    int i;
+    if (!settings_path(p, sizeof p) || !(f = fopen(p, "r"))) return 0;
+    while (fgets(line, sizeof line, f)) {
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = 0;
+        for (i = 0; i < S_ALL; i++)
+            if (!strcmp(line, s_set[i].name)) {
+                int n = atoi(eq + 1);
+                if (i == S_RES && n >= 100) n = n > 100;    /* an older build's scale x100 */
+#ifndef __ANDROID__
+                if (i == S_RES && n >= 2 && !(n & 1)) n++;  /* an older build's half step (1.5x..4.5x): the next whole */
+#endif
+                v[i] = clampi(n, s_set[i].lo, s_set[i].hi);
+            }
+    }
+    fclose(f);
+    return 1;
+}
 
 /* The "Server address" setting: one line in <H2_DIR>/data/server_address.txt (host[:port], several with commas) */
 void nvlink_set_extra_peers(const char *peers);  /* toolkit nvnet_link.c */
@@ -440,32 +472,20 @@ int app_menu_saved(const char *name)
  * RECOMP_GPU_SCALE, RECOMP_HALO2_CENTER_CROSSHAIR, RECOMP_HALO2_CUTSCENE_FILL. */
 void app_menu_boot(void)
 {
-    char p[1024], line[256];
-    FILE *f;
-    int i;
+    char p[1024];
+    int i, v[S_ALL];
     {   /* a game set up from another region's disc starts in that disc's language (h2_voices.h) */
         extern int h2_voices_default(const char *root);
         extern void h2_voices_tidy(void);
         h2_voices_tidy();                       /* another disc's files in game_files become a voice pack first */
         s_set[S_LANG].value = h2_voices_default(getenv("H2_DIR"));
     }
-    if (settings_path(p, sizeof p) && (f = fopen(p, "r")) != NULL) {
-        while (fgets(line, sizeof line, f)) {
-            char *eq = strchr(line, '=');
-            if (!eq) continue;
-            *eq = 0;
-            for (i = 0; i < S_ALL; i++)
-                if (!strcmp(line, s_set[i].name)) {
-                    int v = atoi(eq + 1);
-                    if (i == S_RES && v >= 100) v = v > 100;    /* an older build's scale x100 */
+    for (i = 0; i < S_ALL; i++) v[i] = s_set[i].value;
+    if (settings_read(v))
+        for (i = 0; i < S_ALL; i++) s_set[i].value = v[i];
 #ifndef __ANDROID__
-                    if (i == S_RES && v >= 2 && !(v & 1)) v++;  /* an older build's half step (1.5x..4.5x): the next whole */
+    memcpy(s_file, v, sizeof s_file);
 #endif
-                    s_set[i].value = clampi(v, s_set[i].lo, s_set[i].hi);
-                }
-        }
-        fclose(f);
-    }
     if (getenv("RECOMP_GPU_SCALE") && atof(getenv("RECOMP_GPU_SCALE")) >= 1.0)    /* a test scale, as given */
         s_set[S_RES].value = atof(getenv("RECOMP_GPU_SCALE")) > 1.0;
     else {
@@ -679,6 +699,28 @@ void app_menu_set_value(const char *name, int value)
             settings_save();
             fprintf(stderr, "[MENU] %s = %d\n", name, s_set[i].value);
         }
+}
+
+/* settings.txt was written outside the game while it runs (the Halo 2 Settings app, a text editor; linux_menu.c
+ * watches its time): what changed there since the game last read or wrote it is applied as the menu applies it, and
+ * what the game itself changed since stays. Returns how many settings changed. The start's own notes (asked, hint,
+ * what Auto found out) are the game's; the Bot row is for tests. */
+int app_menu_follow_file(void)
+{
+    int i, n = 0, now[S_ALL];
+    memcpy(now, s_file, sizeof now);
+    if (!settings_read(now)) return 0;
+    for (i = 0; i < S_ALL; i++) {
+        int was = s_file[i];
+        s_file[i] = now[i];
+        if (now[i] == was || i == S_ASKED || i == S_RATELOW || i == S_RATEKNOWN || i == S_HINT || i == S_BOT) continue;
+        if (now[i] == s_set[i].value) continue;
+        s_set[i].value = now[i];
+        apply(i, 0);
+        n++;
+        fprintf(stderr, "[MENU] %s = %d (changed outside the game)\n", s_set[i].name, now[i]);
+    }
+    return n;
 }
 
 /* a setting's index by its settings.txt name (for app_menu_setting), -1 for none */

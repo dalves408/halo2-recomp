@@ -1407,6 +1407,39 @@ static void open_settings(void)
     fprintf(stderr, "[OVERLAY] settings\n");
 }
 
+/* Config.exe (or the window program's F11) saved while the game runs: its changes are taken, and an open menu shows
+ * them, so the menu's next change no longer writes the old values back over them. */
+static void settings_follow_tick(void)
+{
+    static DWORD last;
+    static H2FileWatch keys;
+    static int keys_known;
+    char root[MAX_PATH], path[MAX_PATH];
+    DWORD now = GetTickCount();
+    if (now - last < 500)
+        return;
+    last = now;
+    if (s_lang_running < 0)
+        s_lang_running = halo2_settings_get()->language;      /* what the game loaded at its start */
+    if (s_link_running < 0)
+        s_link_running = halo2_settings_get()->syslink_consoles;
+    halo2_settings_follow_file(&s_edit);
+    halo2_install_root(root, sizeof root);
+    h2_data_path(root, "keymap.ini", path, sizeof path);
+    if (!keys_known) {                        /* the keys as the game loaded them; no file yet: any is news */
+        keys_known = 1;
+        h2_file_changed(path, &keys);
+        h2_file_changed(path, &keys);
+        return;
+    }
+    if (!h2_file_changed(path, &keys))
+        return;
+    if (s_mode == MODE_SET && !s_listen)      /* this menu's own saves come by here too: the same keys again */
+        kb_load(root, &s_map);
+    h2_mouse_binds_changed();
+    fprintf(stderr, "[OVERLAY] key map read again\n");
+}
+
 static int clamp_to(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 static int page_rows(void)
@@ -2648,6 +2681,7 @@ static LRESULT CALLBACK overlay_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         maps_tick();
         vote_tick();
 #endif
+        settings_follow_tick();
         fps_tick();
         note_tick();
         feed_tick();

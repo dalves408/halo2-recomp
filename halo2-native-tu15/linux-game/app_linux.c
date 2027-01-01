@@ -70,6 +70,7 @@ void app_menu_set_value(const char *name, int value);
 #include "version.h"                            /* H2N_VERSION */
 void app_menu_request(void);
 void xbox_InputSdlEvent(const SDL_Event *ev);   /* toolkit input/keyboard_sdl.c */
+void linux_menu_follow_files(void);             /* linux_menu.c: settings saved by the settings app */
 int linux_menu_event(const SDL_Event *e);       /* linux_menu.c: 1 when the settings menu took it */
 /* linux_mouse.c */
 void linux_keys_boot(void);
@@ -625,6 +626,7 @@ int main(int argc, char **argv)
         linux_input_flush();            /* keys held back on a Steam Deck (linux_mouse.c) */
         got = SDL_WaitEventTimeout(&e, linux_input_wait_ms(50));
         linux_mouse_tick(s_window);
+        linux_menu_follow_files();
         {
             SDL_WindowFlags wf = SDL_GetWindowFlags(s_window);
             s_in_front = (wf & SDL_WINDOW_INPUT_FOCUS) && !(wf & SDL_WINDOW_MINIMIZED);

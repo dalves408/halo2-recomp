@@ -36,6 +36,8 @@ extern void xbox_FramebufferWindowSetFullscreen(int on);
 extern void h2_mouse_apply(void);       /* h2_mouse.c */
 
 static Halo2Settings s_cur;
+static Halo2Settings s_file;     /* settings.ini as this program last read or wrote it (halo2_settings_follow_file) */
+static int s_file_known;
 static int s_loaded;
 static CRITICAL_SECTION s_pending_lock;
 static int s_pending_inited;
@@ -570,6 +572,8 @@ void halo2_settings_boot(void)
     pending_init();
     h2_voices_tidy();                           /* before the language's default is chosen */
     halo2_settings_load(&s_cur);
+    s_file = s_cur;
+    s_file_known = 1;
     boot_env(&s_cur);
     /* The game's language: Halo 2 reads the console's language setting at start (the toolkit answers it from
      * RECOMP_XC_LANGUAGE, the Xbox number: the index + 1). A developer's RECOMP_XC_LANGUAGE wins; a player
@@ -733,6 +737,10 @@ int halo2_settings_apply(const Halo2Settings *s, int save)
     public_servers_apply(t.public_server);    /* the public servers: listed or not from the next rescan */
     if (save) {
         int ok = halo2_settings_save(&s_cur);
+        halo2_settings_load(&t);
+        EnterCriticalSection(&s_pending_lock);
+        s_file = t;
+        LeaveCriticalSection(&s_pending_lock);
         h2_diag_video("changed in the F1 menu");
         return ok;
     }
@@ -747,10 +755,72 @@ void halo2_settings_set_mic(int mode)
     EnterCriticalSection(&s_pending_lock);
     s_cur.mic_mode = mode;
     s_pending.mic_mode = mode;
+    s_file.mic_mode = mode;
     LeaveCriticalSection(&s_pending_lock);
     xbox_mic_set(s_cur.mic_mode, s_cur.mic_volume, s_cur.mic_auto, s_cur.mic_noise, 1);
     halo2_settings_ini_path(path, sizeof path);
     if (path[0]) cfg_put_in("audio", "mic_mode", mode, path);
+}
+
+int h2_file_changed(const char *path, H2FileWatch *w)
+{
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    unsigned long long t;
+    if (!path[0] || !GetFileAttributesExA(path, GetFileExInfoStandard, &a))
+        return 0;
+    t = ((unsigned long long)a.ftLastWriteTime.dwHighDateTime << 32) | a.ftLastWriteTime.dwLowDateTime;
+    if (t == w->seen)
+        return 0;
+    if (t != w->last) {                       /* still being written, perhaps (one key at a time) */
+        w->last = t;
+        return 0;
+    }
+    w->seen = t;
+    return 1;
+}
+
+int halo2_settings_follow_file(Halo2Settings *edit)
+{
+    enum { N = sizeof(Halo2Settings) / sizeof(int) };         /* every field is an int */
+    static H2FileWatch w;
+    H2FileWatch before = w;
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    char path[MAX_PATH];
+    Halo2Settings now, t;
+    int i, n = 0, lang;
+
+    if (!s_file_known)
+        return 0;
+    halo2_settings_ini_path(path, sizeof path);
+    if (!h2_file_changed(path, &w))
+        return 0;
+    halo2_settings_load(&now);
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &a) ||
+        (((unsigned long long)a.ftLastWriteTime.dwHighDateTime << 32) | a.ftLastWriteTime.dwLowDateTime) != w.seen) {
+        w = before;                           /* written again meanwhile: the next calls read it */
+        return 0;
+    }
+    pending_init();
+    EnterCriticalSection(&s_pending_lock);
+    t = s_cur;
+    lang = t.language;
+    for (i = 0; i < N; i++) {
+        int v = ((const int *)&now)[i];
+        if (v == ((const int *)&s_file)[i])
+            continue;
+        n += v != ((const int *)&t)[i];
+        ((int *)&t)[i] = v;
+        if (edit) ((int *)edit)[i] = v;
+    }
+    s_file = now;
+    LeaveCriticalSection(&s_pending_lock);
+    if (!n)
+        return 0;
+    fprintf(stderr, "[SETTINGS] %d setting%s changed outside the game: taken\n", n, n == 1 ? "" : "s");
+    halo2_settings_apply(&t, 0);
+    if (t.language != lang)
+        h2_tr_set(t.language);                /* the F1 menu at once; the game's text at the next start */
+    return n;
 }
 
 const char *halo2_settings_last_apply(void)

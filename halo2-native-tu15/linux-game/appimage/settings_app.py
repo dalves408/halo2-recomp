@@ -390,6 +390,7 @@ class Settings:
         if have and 0 not in have:
             self.values['language'] = have[0]
         self.load()
+        self.read = dict(self.values)           # save() writes only what was changed here since
 
     def load(self):
         try:
@@ -417,6 +418,11 @@ class Settings:
                 self.values[r[0]] = r[3]
 
     def save(self):
+        # the game's own menu may have saved while this window was open: its changes stay, but for the rows changed here
+        mine, self.kept = {k: v for k, v in self.values.items() if v != self.read.get(k)}, []
+        self.load()
+        self.values.update(mine)
+        self.read = dict(self.values)
         write_whole(self.path, '\n'.join(['%s=%d' % kv for kv in self.values.items()] + self.kept) + '\n')
 
 
@@ -1176,7 +1182,7 @@ class App:
                  EXTRAS: "Your discs' maps and bonus videos.",
                  LIVE: 'Keys and the recovery number are never shown or logged.'}.get(self.page)
             if not s:
-                s = self.t('A running game takes changes made here at its next start. Version %s.') % S.VERSION
+                s = self.t('A running game takes changes saved here at once, the marked ones at its next start. Version %s.') % S.VERSION
         self.wrapped(36, by + 4, room, 34, self.t(s), 13, colour)
 
     # ---- actions ----
@@ -1235,7 +1241,8 @@ class App:
     def save(self):
         try:
             self.settings.save()
-            self.keymap.save()
+            if self.keymap.keys != self.saved[1]:
+                self.keymap.save()
         except OSError as e:
             self.status = self.t('The settings could not be saved: %s') % (e.strerror or e)
             return False

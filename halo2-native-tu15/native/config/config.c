@@ -25,6 +25,8 @@
 /* The settings, as indexes into each row's choices (src/settings_ui.h: the table the F1 menu shares). */
 static int s_v[SU_COUNT];
 static KbMap s_map;
+static int s_v_file[SU_COUNT];        /* as read: SAVE writes only what was changed here since (save_all) */
+static KbMap s_map_file;
 
 /* The window. The first six pages are the table's tabs (SU_TAB_*). */
 enum { PAGE_DISPLAY, PAGE_GRAPHICS, PAGE_GAMEPLAY, PAGE_NETWORK, PAGE_AUDIO, PAGE_PAD, PAGE_LIVE, PAGE_CONTROLS, PAGE_EXTRAS,
@@ -126,11 +128,16 @@ static void load_all(int defaults)
     h2_tr_set(s_v[SU_LANGUAGE]);
     install_root(root, sizeof root);
     if (defaults) kb_load_defaults(root, &s_map); else kb_load(root, &s_map);
+    if (!defaults) {
+        memcpy(s_v_file, s_v, sizeof s_v_file);
+        s_map_file = s_map;
+    }
 }
 
 static int save_all(HWND owner)
 {
     char path[MAX_PATH], dir[MAX_PATH], root[MAX_PATH], *slash;
+    int now[SU_COUNT], i;
     ini_path(path, sizeof path);
     if (!path[0]) {
         MessageBoxA(owner, "Could not find the install folder.", "Halo 2 Native", MB_ICONERROR);
@@ -138,9 +145,13 @@ static int save_all(HWND owner)
     }
     snprintf(dir, sizeof dir, "%s", path);
     if ((slash = strrchr(dir, '\\')) != NULL) { *slash = 0; CreateDirectoryA(dir, NULL); }
-    su_save_ini(path, s_v);
+    /* the game's F1 menu may have saved while this window was open: its changes stay, but for the rows changed here */
+    su_load_ini(path, now, 0);
+    for (i = 0; i < SU_COUNT; i++)
+        if (s_v[i] != s_v_file[i]) now[i] = s_v[i];
+    su_save_ini(path, now);
     install_root(root, sizeof root);
-    if (!kb_save(root, &s_map)) {
+    if (memcmp(&s_map, &s_map_file, sizeof s_map) && !kb_save(root, &s_map)) {
         MessageBoxA(owner, "The controls could not be saved to keymap.ini in the data folder.",
                     "Halo 2 Native", MB_ICONERROR);
         return 0;
@@ -362,7 +373,7 @@ static int live_click(int x, int y)
 static const char *version_note(void)
 {
     static char t[256];
-    snprintf(t, sizeof t, T("A running game takes changes made here at its next start. Version %s."), H2N_VERSION);
+    snprintf(t, sizeof t, T("A running game takes changes saved here at once, the marked ones at its next start. Version %s."), H2N_VERSION);
     return t;
 }
 
