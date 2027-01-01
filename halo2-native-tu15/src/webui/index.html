@@ -133,8 +133,9 @@ td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
       <button id="bSavePl" class="primary">Save playlist</button>
       <button id="bRevert">Undo changes</button>
       <label title="Play the entries in a random order. Every entry is played once before a new order is drawn, and nothing comes twice in a row. Takes effect from the next match."><input id="sShuffle" type="checkbox"> Shuffle</label>
+      <label title="In team games each player who joins goes to the smaller of the red and blue teams, and the teams are evened out in the lobby. Nobody is moved during a match."><input id="sEven" type="checkbox"> Even teams</label>
       <label title="After a match the players in the lobby vote between three random maps of this playlist, never the one just played. The most votes win, a tie is drawn. If nobody votes the playlist goes on as usual. Voting needs game version 1.2.7 or later; older versions and real Xbox consoles just get the winning map. A few seconds less if everybody has voted. 0 turns it off.">Map vote <input id="sVote" type="number" min="0" max="60" style="width:60px"> s (0 = off)</label>
-      <label title="What the players choose between. Playlist entries: with their own score and time, so a Slayer playlist offers only Slayer. Chosen game types: any map this server has, with one of the game types you tick. Anything: any map with any game type.">offers <select id="sVoteFrom"><option value="playlist">playlist entries</option><option value="types">any map, chosen game types</option><option value="any">anything (random)</option></select></label>
+      <label title="What the players choose between. Playlist entries: with their own score and time, so a Slayer playlist offers only Slayer. Chosen game types: any map this server has, with one of the game types you tick. Any team game: any map with any team game type. Anything: any map with any game type.">offers <select id="sVoteFrom"><option value="playlist">playlist entries</option><option value="types">any map, chosen game types</option><option value="teams">any map, any team game</option><option value="any">anything (random)</option></select></label>
       <span id="voteTypes" style="display:none"></span>
       <span class="muted">Empty score or time: the game type's own. Saved to server.ini; the running match keeps its settings.</span>
     </div>
@@ -788,6 +789,7 @@ function renderRest() {
   }
   $("sBot4").value = S.name_bot ? S.name_now || "" : ""; $("sBot4").placeholder = "a built-in name";
   $("sShuffle").checked = !!S.shuffle;
+  $("sEven").checked = !!S.even_teams;
   renderDiff();
   if (document.activeElement !== $("sVote")) $("sVote").value = S.vote;
   renderVote();
@@ -808,6 +810,11 @@ function renderRest() {
   $("packNote").style.display = (S.playlist || []).some(l => (S.pack_maps || []).some(x => x.toLowerCase() === String(parseLine(l).map).toLowerCase())) ? "" : "none";
 }
 for (const id of ["sMin", "sDelay", "sCount", "sBots", "sBotLimit", "sHost", "sName", "sBot1", "sBot2", "sBot3"]) $(id).oninput = () => $("sDirty").textContent = "unsaved changes";
+$("sEven").onchange = async () => {
+  const on = $("sEven").checked;
+  try { await api("/api/even", { on: on ? 1 : 0 }); toast(on ? "Even teams on: who joins goes to the smaller team" : "Even teams off: players pick their own team"); refresh(); }
+  catch (x) { $("sEven").checked = !on; toast(x.message, true); }
+};
 $("sShuffle").onchange = async () => {
   const on = $("sShuffle").checked;
   try { await api("/api/shuffle", { on: on ? 1 : 0 }); toast(on ? "Shuffle on: random order from the next match" : "Shuffle off: top to bottom from the next match"); refresh(); }
@@ -836,7 +843,7 @@ $("sDiff").onchange = async () => {
 // what the map vote offers: "playlist", "any", or game types with commas between
 let voteTypesShown = false;
 function renderVote() {
-  const from = S.vote_from || "playlist", kind = /^(playlist|any)$/i.test(from) ? from.toLowerCase() : "types";
+  const from = S.vote_from || "playlist", kind = /^(playlist|any|teams)$/i.test(from) ? from.toLowerCase() : "types";
   if (kind === "types") voteTypesShown = false;
   if (document.activeElement !== $("sVoteFrom")) $("sVoteFrom").value = voteTypesShown ? "types" : kind;
   const box = $("voteTypes"), show = $("sVoteFrom").value === "types";
@@ -854,7 +861,7 @@ function renderVote() {
 }
 async function saveVoteFrom(v) {
   if (!v) { toast("Tick at least one game type", true); return; }
-  try { await api("/api/vote", { secs: S.vote, from: v }); await refresh(); toast(v === "playlist" ? "The vote offers playlist entries" : v === "any" ? "The vote offers any map and game type" : "The vote offers any map with: " + v); }
+  try { await api("/api/vote", { secs: S.vote, from: v }); await refresh(); toast(v === "playlist" ? "The vote offers playlist entries" : v === "any" ? "The vote offers any map and game type" : v === "teams" ? "The vote offers any map with a team game" : "The vote offers any map with: " + v); }
   catch (x) { toast(x.message, true); }
 }
 $("sVoteFrom").onchange = () => {

@@ -1639,3 +1639,14 @@ p72 = find("void sub_0015D060(void)\n{")
 patch(p72, "loc_0015D22C: ;\n", "loc_0015D22C: ;\n    ecx = h2_server_weapon_place(ecx);   /* hand hook: patch 72 */\n",
       "h2_server_weapon_place(ecx)")
 patch(p72, "#include <math.h>\n", "#include <math.h>\n\nuint32_t h2_server_weapon_place(uint32_t i);\n", "uint32_t h2_server_weapon_place(uint32_t i);")
+
+# 74. Even teams on a dedicated server ([server] even_teams, src/h2_server.c): the host works out each player's team from the
+#     one that player asks for (sub_00066DE0; ebp + 8: the session, ebx: the player).
+p74 = find("void sub_00066DE0(void)\n{")
+patch(p74, "loc_00066FE4: ;\n    SET_LO8(eax, MEM8(ebx + 0x7C));\n",
+      "loc_00066FE4: ;\n    SET_LO8(eax, h2_server_team(MEM32(ebp + 8), ebx, MEM8(ebx + 0x7C)));   /* hand hook: patch 74 */\n",
+      "h2_server_team(MEM32(ebp + 8), ebx, MEM8(ebx + 0x7C))")
+patch(p74, "loc_0006706C: ;\n    SET_LO8(ecx, MEM8(ebx + 0x10C));\n",
+      "loc_0006706C: ;\n    SET_LO8(ecx, h2_server_team(MEM32(ebp + 8), ebx, MEM8(ebx + 0x10C)));   /* hand hook: patch 74 */\n",
+      "h2_server_team(MEM32(ebp + 8), ebx, MEM8(ebx + 0x10C))")
+patch(p74, "#include <math.h>\n", "#include <math.h>\n\nuint32_t h2_server_team(uint32_t s, uint32_t p, uint32_t team);\n", "uint32_t h2_server_team(uint32_t s, uint32_t p, uint32_t team);")

@@ -30,6 +30,7 @@ void nvlink_kai_enable(int on);
  * broadcast) in the last `ms` while Kai is on and connected -- a System Link lobby or match joined through Kai. */
 int  nvlink_kai_playing(unsigned ms);
 int  nvlink_sent_recent(unsigned ms);
+int  nvlink_say_to(const char *text, const uint8_t (*macs)[6], int n);   /* the same, only to these machines */
 int  nvlink_say(const char *text);   /* a server's message to every machine it plays with: how many it went to */
 void nvlink_set_say_handler(void (*cb)(const char *text));   /* a game: show a server's message (any thread) */   /* the game sent a System Link frame within ms (a lobby, browser or game) */
 /* Maps between a server and its players (h2_maps.c): datagrams of up to 1300 bytes to one machine. The handler (network

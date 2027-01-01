@@ -104,6 +104,8 @@ static void vote_from_set(const char *v)
     s_vote_from[o] = 0;
     if (!o) snprintf(s_vote_from, sizeof s_vote_from, "playlist");
 }
+/* [server] even_teams=1: in team games the server puts the players who join on the smaller of red and blue (even_tick) */
+static int s_even_teams;
 /* the vote chose something that is not in the playlist: it is played in place of s_list[s_list_at] (s_list_cs) */
 static volatile LONG s_voted;
 /* Weapons (GitHub issue #95): for the whole playlist, [server] start_weapon, second_weapon, map_weapons and ban_weapons;
@@ -489,7 +491,11 @@ static const SrvIniKey s_ini_keys[] = {
     { "server", "vote", "15", "After a match the players vote between three maps of the playlist for this many seconds\n"
                               "; (5-60). 0: no vote, the playlist goes on by itself. Players need 1.2.7 or later to vote." },
     { "server", "vote_from", "playlist", "What the vote offers. playlist: entries of the playlist. any: any map with any game\n"
-                                         "; type. Or game types, comma-separated (Slayer, Team Slayer): any map with one of them." },
+                                         "; type. teams: any map with any team game type. Or game types, comma-separated (Slayer,\n"
+                                         "; Team Slayer): any map with one of them." },
+    { "server", "even_teams", "0", "1: in team games each player who joins goes to the smaller of the red and blue teams, and\n"
+                                   "; the teams are evened out in the lobby. Nobody is moved during a match. 0: players start\n"
+                                   "; on red and pick their own team." },
     { "server", "start_weapon", "", "The weapon players start with, on every map of the playlist: Battle Rifle, Magnum, SMG,\n"
                                     "; Shotgun, Sniper Rifle, Rocket Launcher, Plasma Pistol, Plasma Rifle, Brute Plasma\n"
                                     "; Rifle, Needler, Carbine, Beam Rifle, Brute Shot, Energy Sword, Sentinel Beam, Random or\n"
@@ -647,6 +653,7 @@ static void load_config(void)
         vote_from_set(v);
         LeaveCriticalSection(&s_list_cs);
     }
+    s_even_teams = GetPrivateProfileIntA("server", "even_teams", 0, s_ini) ? 1 : 0;
     s_countdown = GetPrivateProfileIntA("server", "countdown", 10, s_ini);
     s_score_default = GetPrivateProfileIntA("server", "score", -1, s_ini);
     s_minutes_default = GetPrivateProfileIntA("server", "time", -1, s_ini);
@@ -1290,6 +1297,32 @@ static int option_get(uint32_t variant, int index)
     return (int)regcall(sub_0023DEE0, &r, NULL, 0, 0x00256CCEu);
 }
 
+/* Too few players to start (the user, 2026-12-31: players in the lobby should see that the server waits for more, and
+ * how many it needs): the lobby's game type name says so, which every game shows, a real Xbox and builds from before
+ * this too. The type's own name comes back once enough are in (the vote and the countdown follow), and always before a
+ * start. s_wait_have/need are set by the menu thread; need 0: the type's own name. */
+static volatile LONG s_wait_have, s_wait_need;
+static uint32_t s_type_copy[0x130 / 4];     /* the game type as do_setup gave it to the lobby */
+static int s_type_copied;
+static LONG s_wait_shown;                   /* have << 8 | need in the lobby now, 0: the type's own name */
+static uint32_t lobby_type_set(void)
+{
+    uint32_t sp = g_esp, copy = (g_esp - 0x400u) & ~15u, k, a[1], r;
+    LONG need = s_wait_need, have = s_wait_have;
+    for (k = 0; k < 0x130; k += 4) MEM32(copy + k) = s_type_copy[k / 4];
+    if (need) {
+        char t[32];
+        snprintf(t, sizeof t, "Waiting: %d of %d players", (int)have, (int)need);
+        for (k = 0; k < 32; k++) MEM16(copy + 4 + k * 2) = k < strlen(t) ? (uint8_t)t[k] : 0;
+    }
+    g_esp = copy - 0x40;
+    a[0] = copy;
+    r = guest_call(sub_00194F1B, 0, 0, a, 1, 0x001950A3u) & 0xFF;
+    g_esp = sp;
+    s_wait_shown = need ? have << 8 | need : 0;
+    return r;
+}
+
 static void do_setup(void)
 {
     SrvEntry ent, *e = &ent;
@@ -1329,9 +1362,10 @@ static void do_setup(void)
         if (e->score >= 0) MEM32(copy + 0x50) = (uint32_t)e->score;
         if (e->minutes >= 0) MEM32(copy + 0x54) = (uint32_t)e->minutes * 60u;
         rounds = (int)MEM32(copy + 0x4C);      /* the game type's, or the entry's o0 */
-        a[0] = copy;
-        r1 = guest_call(sub_00194F1B, 0, 0, a, 1, 0x001950A3u) & 0xFF;
+        for (k = 0; k < 0x130; k += 4) s_type_copy[k / 4] = MEM32(copy + k);
         g_esp = sp;
+        s_type_copied = 1;
+        r1 = lobby_type_set();
     }
     if (map >= 0) { a[0] = 0xFFFFFFFFu; r2 = guest_call(sub_00194EE5, 0, (uint32_t)map, a, 1, 0x00195073u) & 0xFF; }
     EnterCriticalSection(&s_list_cs);
@@ -1421,6 +1455,8 @@ static void trace_player(void)
 static void balance_teams(void);
 static void host_name_apply(void);
 static void join_team_apply(void);
+static int even_on(uint32_t s);
+static void even_tick(uint32_t s);
 static volatile LONG s_frames;   /* game frames so far (h2_server_frame): a slow PC's menus are slow in frames */
 void h2_server_frame(void)
 {
@@ -1428,6 +1464,7 @@ void h2_server_frame(void)
     InterlockedIncrement(&s_frames);
     if (s_trace_player) trace_player();
     if (s_want_setup && !s_setup_done && s_in_lobby) { do_setup(); InterlockedExchange(&s_setup_done, 1); }
+    if (even_on(MEM32(0x535F34))) even_tick(MEM32(0x535F34));
     if (s_in_lobby) balance_teams();
     h2_bot_difficulty_follow(0);
     if (g_h2_bot_difficulty != s_ini_diff) {   /* from the shared file (the game's menu, another server, the launcher) */
@@ -1441,7 +1478,11 @@ void h2_server_frame(void)
     }
     host_name_apply();
     if (s_in_lobby && s_join) join_team_apply();
-    if (s_want_start && !s_start_done && s_in_lobby) {
+    if (s_want_start) InterlockedExchange(&s_wait_need, 0);
+    if (s_in_lobby && !s_join && s_type_copied && s_setup_done && !s_start_done &&
+        s_wait_shown != (s_wait_need ? s_wait_have << 8 | s_wait_need : 0)) {
+        lobby_type_set();
+    } else if (s_want_start && !s_start_done && s_in_lobby) {      /* the frame after the name is back */
         do_start();
         InterlockedExchange(&s_start_t, (LONG)(GetTickCount() | 1));
         InterlockedExchange(&s_start_done, 1);
@@ -1572,6 +1613,88 @@ static void balance_teams(void)
     }
 }
 
+/* ---- even teams for the people ([server] even_teams, user 2026-12-31: "fill in players correctly as they join so the
+ * teams stay even", "dont balance teams mid match. only back at the lobbies and when players join") ----
+ * The host works out each session player's team from the team that player asks for (sub_00066DE0); a game that never
+ * picked one asks for red. gen patch 74 passes that team through h2_server_team. A player who joins gets the smaller
+ * team, in the lobby and in a match. Later the server moves people only in the lobby, when a side has two more. A
+ * player's own change of team counts when the teams stay even; in the lobby the last to join who has not picked goes
+ * the other way for it. The players on this PC are left to balance_teams. */
+static struct { uint32_t id; int used, asked, team, picked; uint32_t order; } s_ev[16];
+static uint32_t s_ev_seq;
+/* the last to join of a team who has not picked it (any: also one who has); -1 none */
+static int even_last(int team, int any, int but)
+{
+    int k, b = -1;
+    for (k = 0; k < 16; k++)
+        if (s_ev[k].used && s_ev[k].team == team && k != but && (any || !s_ev[k].picked) && (b < 0 || s_ev[k].order > s_ev[b].order)) b = k;
+    return b;
+}
+static void even_say(const char *why, int k, uint32_t s)
+{
+    char nm[20];
+    int i, c[2] = { 0, 0 };
+    for (i = 0; i < 16; i++) if (s_ev[i].used) c[s_ev[i].team]++;
+    wide_to_ascii(s + 0x1138 + (uint32_t)k * 0x13C, 16, nm, sizeof nm);
+    srv_log("teams: %s %s %s (red %d, blue %d)\n", nm, why, s_ev[k].team ? "blue" : "red", c[0], c[1]);
+}
+static void even_tick(uint32_t s)
+{
+    uint32_t mask = MEM32(s + 0x111C), me = MEM32(s + 0x1138 - 0x14);
+    int k, i, c[2] = { 0, 0 }, changed = 0;
+    for (k = 0; k < 16; k++) {
+        uint32_t n = s + 0x1138 + (uint32_t)k * 0x13C;
+        if (!(mask >> k & 1) || !MEM16(n) || MEM32(n - 0x14) == me) s_ev[k].used = 0;
+        else if (s_ev[k].used && s_ev[k].id != MEM32(n - 0x14)) s_ev[k].used = 0;
+        if (s_ev[k].used) c[s_ev[k].team]++;
+    }
+    for (k = 0; k < 16; k++) {
+        uint32_t n = s + 0x1138 + (uint32_t)k * 0x13C;
+        int asked = MEM8(n + 0x7C), to;
+        if (!(mask >> k & 1) || !MEM16(n) || MEM32(n - 0x14) == me) continue;
+        if (!s_ev[k].used) {                          /* just joined */
+            s_ev[k].used = 1; s_ev[k].id = MEM32(n - 0x14); s_ev[k].asked = asked; s_ev[k].picked = 0;
+            s_ev[k].order = ++s_ev_seq;
+            s_ev[k].team = c[0] != c[1] ? c[1] < c[0] : asked == 1;
+            c[s_ev[k].team]++; changed = 1;
+            even_say("joins", k, s);
+            continue;
+        }
+        if (asked == s_ev[k].asked) continue;
+        s_ev[k].asked = asked;                         /* this player changed the team by hand */
+        if (asked > 1 || asked == s_ev[k].team) continue;
+        to = asked;
+        if (c[to] + 1 - (c[!to] - 1) > 1) {             /* uneven with it: somebody goes the other way, in the lobby */
+            i = s_in_lobby ? even_last(to, 0, k) : -1;
+            if (i < 0) { srv_log("teams: a change to %s would leave the teams uneven: not made\n", to ? "blue" : "red"); continue; }
+            s_ev[i].team = !to; c[to]--; c[!to]++;
+            even_say("goes to", i, s);
+        }
+        s_ev[k].team = to; s_ev[k].picked = 1; c[to]++; c[!to]--; changed = 1;
+        even_say("picks", k, s);
+    }
+    while (s_in_lobby && (c[0] - c[1] > 1 || c[1] - c[0] > 1)) {   /* people left: the last to join goes over */
+        int from = c[1] > c[0];
+        if ((i = even_last(from, 0, -1)) < 0 && (i = even_last(from, 1, -1)) < 0) break;
+        s_ev[i].team = !from; s_ev[i].picked = 0; c[from]--; c[!from]++; changed = 1;
+        even_say("goes to", i, s);
+    }
+    if (changed && MEM32(s + 0x10) < 4)                /* have the game work the players out again (its copy's version) */
+        MEM32(0x4DA480 + MEM32(s + 0x10) * 4) = MEM32(s + 0x4C) - 1;
+}
+static int even_on(uint32_t s)
+{
+    return s_on == 1 && s_even_teams && !s_join && s && s == MEM32(0x535F34) && (MEM8(s + 0x4DB0 + 0x48) & 1);
+}
+/* gen patch 74 (sub_00066DE0, the host): the team of session player record p, who asks for (or has) this one */
+uint32_t h2_server_team(uint32_t s, uint32_t p, uint32_t team)
+{
+    uint32_t k = (p - s - 0x1138) / 0x13C;
+    if (!even_on(s) || k >= 16) return team;
+    even_tick(s);
+    return s_ev[k].used ? (uint32_t)s_ev[k].team : team;
+}
+
 /* join=1 with join_team=red|blue (2026-12-28): this PC's players (its bots, and its own player) ask for that team, the
  * same byte a person's own team choice sets (see above). Joined players start on red and the host evens out only
  * its own bots, so a PC that joins with four bots and join_team=blue makes 4v4 against one person plus the host's
@@ -1649,6 +1772,8 @@ static int vote_pick(void);              /* the choices (h2_server_web.inc) */
 static int map_lacking(char *who, size_t n, int *known, int *all, int kick);
 static int map_loading(void);
 int nvlink_say(const char *text);
+int nvlink_say_to(const char *text, const uint8_t (*macs)[6], int n);
+static int lobby_macs(uint8_t macs[16][6]);   /* h2_server_web.inc */
 /* set choice i up */
 static void vote_use(int i)
 {
@@ -1743,6 +1868,28 @@ static void vote_off(const char *why)
 {
     if (s_vote_st == VOTE_ON) { h2_vote_tell(-1); srv_log("vote: off (%s)\n", why); }
     InterlockedExchange(&s_vote_st, VOTE_NO);
+}
+/* srv_thread, in the lobby: too few players: the lobby says so (s_wait_need above), and a line on the screens of those in
+ * it when the count changes and every 30 s (not to the machines that only list the server) */
+static void wait_tell(DWORD now, int people)
+{
+    static DWORD said;
+    static int said_people;
+    int need = s_min_players;
+    if (people < 1 || people >= need) { InterlockedExchange(&s_wait_need, 0); said_people = 0; return; }
+    InterlockedExchange(&s_wait_have, people);
+    InterlockedExchange(&s_wait_need, need);
+    if (people == said_people ? now - said < 30000 : said_people && now - said < 2000) return;
+    {
+        uint8_t macs[16][6];
+        char t[160];
+        int n = lobby_macs(macs);
+        snprintf(t, sizeof t, "Waiting for more players: %d of %d here. The match starts once %d %s joined.", people, need, need - people,
+                 need - people == 1 ? "more has" : "more have");
+        n = nvlink_say_to(t, (const uint8_t (*)[6])macs, n);
+        if (people != said_people) srv_log("waiting for players: %d of %d (told %d machine(s))\n", people, need, n);
+        said = now; said_people = people;
+    }
 }
 /* srv_thread, in the lobby: 1 while the start has to wait for the vote; *since: when enough players were in (reset when a
  * new entry is set up, so that the players' map check has the time it needs) */
@@ -2188,6 +2335,7 @@ static DWORD WINAPI srv_thread(void *arg)
         if (cur == 14 && s_setup_done && !s_want_start) {
             uint32_t pl = lobby_players(), mine = local_players(), others = pl > mine ? pl - mine : 0;   /* bots don't count */
             if (s_vote_st != VOTE_ON) lack_tell(now);
+            wait_tell(now, (int)others);
             if (pl != last_players) { srv_log("lobby: %u player(s), %u joined, %u on this PC\n", pl, others, mine); last_players = pl; }
             s_enough_at = enough_since ? (LONG)(enough_since + s_start_delay * 1000 - now) : -1;
             if (vote_tick(now, (int)others, &enough_since)) s_enough_at = (LONG)(s_vote_end - now) + 8000;

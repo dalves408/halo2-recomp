@@ -1255,8 +1255,8 @@ static void hello_tick(void)
 void nvlink_ping_enable(int on) { s_ping_on = on; }
 void nvlink_set_say_handler(void (*cb)(const char *text)) { s_say_cb = cb; }
 
-/* a server's message to everyone it plays with: the number of machines it went to */
-int nvlink_say(const char *text)
+/* a server's message to everyone it plays with (macs: only to these machines): the number of machines it went to */
+int nvlink_say_to(const char *text, const uint8_t (*macs)[6], int nmacs)
 {
     static unsigned seq;
     struct sockaddr_in to[PEER_MAX];
@@ -1269,6 +1269,10 @@ int nvlink_say(const char *text)
     for (i = 0; i < PEER_MAX; i++) {
         LinkPeer *p = &s_peer[i];
         if (!p->first || p->quiet || p->via != 'l' || !p->ip || now - p->last > 10000) continue;
+        if (macs) {
+            for (k = 0; k < nmacs && memcmp(macs[k], p->mac, 6); k++) {}
+            if (k == nmacs) continue;
+        }
         memset(&to[n], 0, sizeof to[n]);
         to[n].sin_family = AF_INET; to[n].sin_addr.s_addr = p->ip; to[n].sin_port = p->port;
         n++;
@@ -1284,6 +1288,7 @@ int nvlink_say(const char *text)
             link_send(msg, 14 + len, &to[i]);
     return n;
 }
+int nvlink_say(const char *text) { return nvlink_say_to(text, NULL, 0); }
 
 void nvlink_set_map_handler(void (*cb)(const uint8_t *msg, int n, const NvlinkAddr *from, int from_server)) { s_map_cb = cb; }
 /* the machines played with in the last 10 s, as nvlink_say sends to */
@@ -2194,6 +2199,7 @@ void nvlink_send(const uint8_t *frame, int len) { (void)frame; (void)len; }
 int  nvlink_sent_recent(unsigned ms) { (void)ms; return 0; }
 void nvlink_set_say_handler(void (*cb)(const char *text)) { (void)cb; }
 int  nvlink_say(const char *text) { (void)text; return 0; }
+int  nvlink_say_to(const char *text, const uint8_t (*macs)[6], int n) { (void)text; (void)macs; (void)n; return 0; }
 void nvlink_set_map_handler(void (*cb)(const uint8_t *msg, int n, const NvlinkAddr *from, int from_server)) { (void)cb; }
 int  nvlink_players(NvlinkAddr *out, int max) { (void)out; (void)max; return 0; }
 void nvlink_own_mac(uint8_t mac[6]) { (void)mac; }
