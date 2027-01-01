@@ -142,53 +142,26 @@ typedef struct DSPState {
  * SVF (State Variable Filter) - from vp/svf.h
  * ============================================================ */
 
-#define flush_to_zero(x) (x)
-#define F_LP 1
-#define F_HP 2
-#define F_BP 3
-#define F_BR 4
-#define F_AP 5
-#define F_R  1
-
+/* The voice filter of the console: two integrators, linear, a gain of one in the passband (measured on hardware by
+ * others, 2027-01-01; before, its input was scaled down by up to 3 dB and its middle bent). f = 2^(cutoff/4096),
+ * q the damping. l is the low-pass, b the band-pass that the equalizer adds to the sound. */
 typedef struct {
-    float f;
-    float q;
-    float qnrm;
-    float h;
-    float b;
-    float l;
-    float p;
-    float n;
-    float *op;
+    float f;            /* at the end of the last frame: f slides over a frame */
+    float b, l;
+    int   set;          /* f holds something */
 } sv_filter;
 
-static inline void setup_svf(sv_filter *sv, float fc, float q, int t) {
-    sv->f = fc;
-    sv->q = q;
-    sv->qnrm = (float)sqrt(sv->q / 2.0 + 0.01);
-    switch (t) {
-    case F_LP: sv->op = &(sv->l); break;
-    case F_HP: sv->op = &(sv->h); break;
-    case F_BP: sv->op = &(sv->b); break;
-    case F_BR: sv->op = &(sv->n); break;
-    default:   sv->op = &(sv->p); break;
-    }
+static inline float sv_step(sv_filter *sv, float f, float q, float in)
+{
+    sv->b += f * (in - sv->l - q * sv->b);
+    sv->l += f * sv->b;
+    return sv->l;
 }
 
-static inline float run_svf(sv_filter *sv, float in) {
-    float out;
-    in = sv->qnrm * in;
-    for (int i = 0; i < F_R; i++) {
-        sv->b = flush_to_zero(sv->b - sv->b * sv->b * sv->b * 0.001f);
-        sv->h = flush_to_zero(in - sv->l - sv->q * sv->b);
-        sv->b = sv->b + sv->f * sv->h;
-        sv->l = flush_to_zero(sv->l + sv->f * sv->b);
-        sv->n = sv->l + sv->h;
-        sv->p = sv->l - sv->h;
-        out = *(sv->op);
-        in = out;
-    }
-    return out;
+/* what rings on below a 24-bit sample is silence (and keeps the numbers out of the slow denormal range) */
+static inline void sv_settle(sv_filter *sv)
+{
+    if (fabsf(sv->b) < 2e-7f && fabsf(sv->l) < 2e-7f) sv->b = sv->l = 0.0f;
 }
 
 /* ============================================================
@@ -201,7 +174,6 @@ static inline float run_svf(sv_filter *sv, float in) {
 #define HRTF_NUM_TAPS           31
 #define HRTF_MAX_DELAY_SAMPLES  42
 #define HRTF_BUFLEN             (HRTF_NUM_TAPS + HRTF_MAX_DELAY_SAMPLES)
-#define HRTF_PARAM_SMOOTH_ALPHA 0.01f
 
 typedef struct {
     struct {
@@ -211,38 +183,50 @@ typedef struct {
     } ch[2];
     float itd_cur;
     float itd_tar;
-    /* 1 once the smoothing has arrived: cur is tar until new targets come
-     * (hrtf_filter_set_target_params clears it) */
-    int settled;
+    int settled;        /* 1: cur is tar, until new targets come */
+    int fresh;          /* 1: a new voice, which starts on its first targets */
+    int handle;         /* the entry the targets came from, and its count of writes then */
+    uint32_t writes;
 } HrtfFilter;
 
 static inline void hrtf_filter_init(HrtfFilter *f) {
     memset(f, 0, sizeof(*f));
+    f->fresh = 1;
+    f->handle = -1;
 }
 
 static inline void hrtf_filter_clear_history(HrtfFilter *f) {
     memset(f->ch[0].hist, 0, sizeof(f->ch[0].hist));
     memset(f->ch[1].hist, 0, sizeof(f->ch[1].hist));
+    f->fresh = 1;
 }
 
+/* A tap of an ear filter, as the console reads it: a sign, three bits of exponent and four of mantissa, 1/2048 to
+ * 31/32 (measured on hardware by others). Read as plain signed bytes (before 2027-01-01) the filters lost their tone. */
+static inline float hrtf_tap(uint8_t t)
+{
+    int e = (t >> 4) & 7, m = t & 15;
+    float v = (float)(e ? (16 + m) << (e - 1) : m) * (1.0f / 2048.0f);
+    return (t & 0x80) ? -v : v;
+}
+
+/* The taps count as written: how loud each ear is, is part of where a sound is. */
 static inline void
 hrtf_filter_set_target_params(HrtfFilter *f, float hrir_coeff[2][HRTF_NUM_TAPS],
                               float itd) {
-    f->settled = 0;
     f->itd_tar = fmaxf(-(float)HRTF_MAX_DELAY_SAMPLES,
                         fminf(itd, (float)HRTF_MAX_DELAY_SAMPLES));
-    for (int ch = 0; ch < 2; ch++) {
-        float *coeff = f->ch[ch].hrir_coeff_tar;
-        memcpy(coeff, hrir_coeff[ch], sizeof(f->ch[ch].hrir_coeff_tar));
-        float s = 0.0f;
-        for (int k = 0; k < HRTF_NUM_TAPS; k++) {
-            s += fabsf(coeff[k]);
-        }
-        if (s == 0.0f || s == 1.0f) break;
-        for (int k = 0; k < HRTF_NUM_TAPS; k++) {
-            coeff[k] /= s;
-        }
-    }
+    memcpy(f->ch[0].hrir_coeff_tar, hrir_coeff[0], sizeof(f->ch[0].hrir_coeff_tar));
+    memcpy(f->ch[1].hrir_coeff_tar, hrir_coeff[1], sizeof(f->ch[1].hrir_coeff_tar));
+    f->settled = 0;
+}
+
+static inline void hrtf_filter_arrive(HrtfFilter *f)
+{
+    f->itd_cur = f->itd_tar;
+    memcpy(f->ch[0].hrir_coeff_cur, f->ch[0].hrir_coeff_tar, sizeof(f->ch[0].hrir_coeff_cur));
+    memcpy(f->ch[1].hrir_coeff_cur, f->ch[1].hrir_coeff_tar, sizeof(f->ch[1].hrir_coeff_cur));
+    f->settled = 1;
 }
 
 /* out[i] = sum over the taps of c[k] * x[i - k], for n outputs (n a multiple of 4) */
@@ -269,24 +253,26 @@ static inline void hrtf_fir(const float *c, const float *x, float *out, int n)
     }
 }
 
-/* A whole frame at once. xemu moves the 62 coefficients and the delay a hundredth of the way to their targets before
- * each sample, then sums the taps for that one sample; that was a third of the sound thread on a phone's cores, and
- * the sound thread a whole core (MT8786, 2026-12-26). The steps have a closed form: after n + 1 of them a value is
- * tar + (start - tar) * 0.99^(n + 1). So a sample's sum is that of the targets, plus 0.99^(n + 1) times that of the
- * distances to them, and both are plain filters over the frame, four samples at a time. The delay picks which of
- * their outputs a sample takes (the two next to it, mixed by its fraction). Same sound to the last bits of rounding. */
+/* A whole frame at once. The taps and the delay go to their targets in a straight line over the frame, as on the
+ * console. So a sample's sum is that of the targets plus a falling share of that of the distances to them, and both
+ * are plain filters over the frame, four samples at a time (a share per sample would cost a third of a phone's sound
+ * thread). The delay picks which of their outputs a sample takes (the two next to it, mixed by its fraction).
+ * in and out may be the same. */
 static inline void hrtf_filter_process(HrtfFilter *f,
                                        float in[][2],
                                        float out[][2]) {
     enum { N = HRTF_SAMPLES_PER_FRAME, H = HRTF_BUFLEN, T = HRTF_NUM_TAPS };
     float line[H + N + 4], tarsum[N + HRTF_MAX_DELAY_SAMPLES + 8], difsum[N + HRTF_MAX_DELAY_SAMPLES + 8];
     float dif[T], g[N], frac[N];
-    int at[N], n, k, ch, moving = !f->settled, far_off = 0;
-    float itd_dif = f->itd_cur - f->itd_tar, gn = 1.0f;
+    int at[N], n, k, ch, moving;
+    float itd_dif;
 
-    for (n = 0; n < N; n++) g[n] = gn *= 1.0f - HRTF_PARAM_SMOOTH_ALPHA;
+    if (f->fresh) { hrtf_filter_arrive(f); f->fresh = 0; }
+    moving = !f->settled;
+    itd_dif = f->itd_cur - f->itd_tar;
+    for (n = 0; n < N; n++) g[n] = 1.0f - (float)n / N;
     for (ch = 0; ch < 2; ch++) {
-        float *cur = f->ch[ch].hrir_coeff_cur;
+        const float *cur = f->ch[ch].hrir_coeff_cur;
         const float *tar = f->ch[ch].hrir_coeff_tar;
         int lo = N, hi = -H, cnt;
         memcpy(line, f->ch[ch].hist, sizeof(f->ch[ch].hist));
@@ -317,11 +303,6 @@ static inline void hrtf_filter_process(HrtfFilter *f,
                 float a = tarsum[p] + g[n] * difsum[p], b = tarsum[q] + g[n] * difsum[q];
                 out[n][ch] = a + (b - a) * frac[n];
             }
-            for (k = 0; k < T; k++) {
-                float r = dif[k] * g[N - 1];
-                cur[k] = tar[k] + r;
-                far_off |= fabsf(r) > 1e-6f;
-            }
         } else {
             for (n = 0; n < N; n++) {
                 int p = at[n] - lo, q = p ? p - 1 : 0;
@@ -330,21 +311,15 @@ static inline void hrtf_filter_process(HrtfFilter *f,
         }
         memcpy(f->ch[ch].hist, line + N, sizeof(f->ch[ch].hist));
     }
-    if (moving) {
-        f->itd_cur = f->itd_tar + itd_dif * g[N - 1];
-        if (!far_off && fabsf(itd_dif * g[N - 1]) <= 1e-5f) {
-            f->itd_cur = f->itd_tar;
-            memcpy(f->ch[0].hrir_coeff_cur, f->ch[0].hrir_coeff_tar, sizeof(f->ch[0].hrir_coeff_cur));
-            memcpy(f->ch[1].hrir_coeff_cur, f->ch[1].hrir_coeff_tar, sizeof(f->ch[1].hrir_coeff_cur));
-            f->settled = 1;
-        }
-    }
+    if (moving) hrtf_filter_arrive(f);
 }
 
-/* A frame nobody hears: only the history moves on (the parameters must have settled). */
+/* A frame nobody hears: only the history moves on. */
 static inline void hrtf_filter_skip(HrtfFilter *f, float in[][2])
 {
     enum { N = HRTF_SAMPLES_PER_FRAME, H = HRTF_BUFLEN };
+    if (!f->settled) hrtf_filter_arrive(f);
+    f->fresh = 0;
     for (int ch = 0; ch < 2; ch++) {
         float line[H + N];
         memcpy(line, f->ch[ch].hist, sizeof(f->ch[ch].hist));
@@ -453,7 +428,10 @@ typedef struct MCPXAPUVoiceFilter {
      * rs_pos in [0,1), and whether the history has been filled yet. */
     float rs_hist[8][2], rs_pos;
     int   rs_have;
-    sv_filter svf[2];
+    sv_filter svf[2], eq[2];
+    float air[2];           /* the distance low-passes: of the sound itself, of its room sends */
+    uint16_t lfo_phase[2], lfo_wait[2];
+    bool lfo_armed;
     HrtfFilter hrtf;
     float gain_prev[8];     /* each bin's gain at the end of the last frame */
     bool gain_valid;
@@ -504,6 +482,7 @@ typedef struct MCPXAPUVPState {
         struct {
             float hrir[2][HRTF_NUM_TAPS];
             float itd;
+            uint32_t writes;        /* counts them, so a voice reads the entry again only when it changed */
         } entries[HRTF_ENTRY_COUNT];
     } hrtf;
 

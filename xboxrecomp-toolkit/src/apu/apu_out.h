@@ -36,6 +36,8 @@ extern void (*volatile g_apu_out_rooms)(ApuOutRoom room[2]);
 
 /* Bins 11-31 feed a title's effects; their returns come back on other bins. g_apu_out_return[bin]: the bin (0-10) an
  * effect gives its input back on, at full level, or 0xFF: unknown, played even left, odd right. */
+enum { APU_OUT_BOTH = 11,      /* half to each front speaker */
+       APU_OUT_RADIO = 12 };   /* speech by radio: distorted, from every speaker */
 extern volatile uint8_t g_apu_out_return[32];
 
 /* One 32-sample frame. Writes the stereo (or binaural) mix into st and the

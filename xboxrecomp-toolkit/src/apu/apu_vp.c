@@ -71,7 +71,11 @@ static void voice_reset_filters(MCPXAPUState *d, uint16_t v)
 {
     assert(v < MCPX_HW_MAX_VOICES);
     memset(&d->vp.filters[v].svf, 0, sizeof(d->vp.filters[v].svf));
-    d->vp.filters[v].gain_valid = false;     /* a new voice starts at its level */
+    memset(&d->vp.filters[v].eq, 0, sizeof(d->vp.filters[v].eq));
+    memset(d->vp.filters[v].air, 0, sizeof(d->vp.filters[v].air));
+    memset(d->vp.filters[v].lfo_phase, 0, sizeof(d->vp.filters[v].lfo_phase));
+    d->vp.filters[v].lfo_armed = false;
+    d->vp.filters[v].gain_valid = false;     /* a new voice rises from nothing over its first frame */
     hrtf_filter_clear_history(&d->vp.filters[v].hrtf);
     if (d->vp.filters[v].resampler) {
         src_reset(d->vp.filters[v].resampler);
@@ -97,16 +101,22 @@ static float clampf(float v, float mn, float mx)
     return v;
 }
 
-/* the same powf values, worked out once: 8 a voice every 1.5 kHz frame were
- * a share of the APU thread on phones (2026-12-11) */
+/* A volume (1/64 dB steps down) as a gain: straight lines between whole dB, and below -48 dB one line down to nothing
+ * at -63 dB, as on the console. Worked out once: powf for eight of them a voice and frame was a share of the APU
+ * thread on phones (2026-12-11). */
 static float attenuate(uint16_t vol)
 {
     static float tab[0x1000];
     static int ready;
     vol &= 0xFFF;
     if (!ready) {
-        for (int i = 0; i < 0x1000; i++)
-            tab[i] = (i == 0xFFF) ? 0.0f : powf(10.0f, i / (64.0f * -20.0f));
+        for (int i = 0; i < 0x1000; i++) {
+            int whole = i >> 6;
+            float part = (i & 63) / 64.0f;
+            float a = powf(10.0f, whole / -20.0f), b = powf(10.0f, (whole + 1) / -20.0f);
+            tab[i] = i < 48 * 64 ? a + (b - a) * part
+                   : i < 63 * 64 ? powf(10.0f, 48 / -20.0f) * (63 * 64 - i) / (15.0f * 64.0f) : 0.0f;
+        }
         ready = 1;
     }
     return tab[vol];
@@ -207,10 +217,11 @@ static bool is_voice_locked(MCPXAPUState *d, uint16_t v)
  * ============================================================ */
 
 static void set_hrir_coeff_tar(MCPXAPUState *d, int channel, int coeff_idx,
-                               int8_t value)
+                               uint8_t value)
 {
     int entry = d->vp.hrtf.current_entry;
-    d->vp.hrtf.entries[entry].hrir[channel][coeff_idx] = int8_to_float(value);
+    d->vp.hrtf.entries[entry].hrir[channel][coeff_idx] = hrtf_tap(value);
+    d->vp.hrtf.entries[entry].writes++;
 }
 
 /* ============================================================
@@ -448,18 +459,11 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
         break;
 
     case NV1BA0_PIO_SET_VOICE_TAR_HRTF: {
-        int handle = GET_MASK(argument, NV1BA0_PIO_SET_VOICE_TAR_HRTF_HANDLE);
-        int current_voice = d->regs[NV_PAPU_FECV];
-        voice_set_mask(d, (uint16_t)current_voice,
+        /* voice_process reads the entry itself, and again whenever it is written */
+        voice_set_mask(d, (uint16_t)d->regs[NV_PAPU_FECV],
                        NV_PAVS_VOICE_CFG_HRTF_TARGET,
-                       NV_PAVS_VOICE_CFG_HRTF_TARGET_HANDLE, handle);
-        if (current_voice < MCPX_HW_MAX_3D_VOICES &&
-            handle != HRTF_NULL_HANDLE) {
-            assert(handle < HRTF_ENTRY_COUNT);
-            hrtf_filter_set_target_params(&d->vp.filters[current_voice].hrtf,
-                                          d->vp.hrtf.entries[handle].hrir,
-                                          d->vp.hrtf.entries[handle].itd);
-        }
+                       NV_PAVS_VOICE_CFG_HRTF_TARGET_HANDLE,
+                       GET_MASK(argument, NV1BA0_PIO_SET_VOICE_TAR_HRTF_HANDLE));
         break;
     }
 
@@ -478,6 +482,14 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
     case NV1BA0_PIO_SET_VOICE_LFO_ENV:
         voice_set_mask(d, (uint16_t)d->regs[NV_PAPU_FECV],
                        NV_PAVS_VOICE_TAR_LFO_ENV, 0xFFFFFFFF, argument);
+        break;
+    case NV1BA0_PIO_SET_VOICE_LFO_DELAY:
+        voice_set_mask(d, (uint16_t)d->regs[NV_PAPU_FECV],
+                       NV_PAVS_VOICE_PAR_LFO_DELAY, 0xFFFFFFFF, argument);
+        break;
+    case NV1BA0_PIO_SET_VOICE_LFO_MOD:
+        voice_set_mask(d, (uint16_t)d->regs[NV_PAPU_FECV],
+                       NV_PAVS_VOICE_TAR_LFO_MOD, 0xFFFFFFFF, argument);
         break;
     case NV1BA0_PIO_SET_VOICE_TAR_FCA:
         voice_set_mask(d, (uint16_t)d->regs[NV_PAPU_FECV],
@@ -599,10 +611,10 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
         if (method >= NV1BA0_PIO_SET_HRIR && method < NV1BA0_PIO_SET_HRIR_X) {
             assert(d->vp.hrtf.current_entry < HRTF_ENTRY_COUNT);
             slot = (method - NV1BA0_PIO_SET_HRIR) / 4;
-            int8_t left0 = (int8_t)GET_MASK(argument, NV1BA0_PIO_SET_HRIR_LEFT0);
-            int8_t right0 = (int8_t)GET_MASK(argument, NV1BA0_PIO_SET_HRIR_RIGHT0);
-            int8_t left1 = (int8_t)GET_MASK(argument, NV1BA0_PIO_SET_HRIR_LEFT1);
-            int8_t right1 = (int8_t)GET_MASK(argument, NV1BA0_PIO_SET_HRIR_RIGHT1);
+            uint8_t left0 = (uint8_t)GET_MASK(argument, NV1BA0_PIO_SET_HRIR_LEFT0);
+            uint8_t right0 = (uint8_t)GET_MASK(argument, NV1BA0_PIO_SET_HRIR_RIGHT0);
+            uint8_t left1 = (uint8_t)GET_MASK(argument, NV1BA0_PIO_SET_HRIR_LEFT1);
+            uint8_t right1 = (uint8_t)GET_MASK(argument, NV1BA0_PIO_SET_HRIR_RIGHT1);
             int coeff_idx = slot * 2;
             set_hrir_coeff_tar(d, 0, coeff_idx, left0);
             set_hrir_coeff_tar(d, 1, coeff_idx, right0);
@@ -610,8 +622,8 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
             set_hrir_coeff_tar(d, 1, coeff_idx + 1, right1);
         } else if (method == NV1BA0_PIO_SET_HRIR_X) {
             assert(d->vp.hrtf.current_entry < HRTF_ENTRY_COUNT);
-            int8_t left30 = (int8_t)GET_MASK(argument, NV1BA0_PIO_SET_HRIR_X_LEFT30);
-            int8_t right30 = (int8_t)GET_MASK(argument, NV1BA0_PIO_SET_HRIR_X_RIGHT30);
+            uint8_t left30 = (uint8_t)GET_MASK(argument, NV1BA0_PIO_SET_HRIR_X_LEFT30);
+            uint8_t right30 = (uint8_t)GET_MASK(argument, NV1BA0_PIO_SET_HRIR_X_RIGHT30);
             int16_t itd = (int16_t)GET_MASK(argument, NV1BA0_PIO_SET_HRIR_X_ITD);
             set_hrir_coeff_tar(d, 0, 30, left30);
             set_hrir_coeff_tar(d, 1, 30, right30);
@@ -769,139 +781,131 @@ static hwaddr get_data_ptr(hwaddr sge_base, unsigned int max_sge, uint32_t addr)
  * Envelope processing
  * ============================================================ */
 
+/* One of a voice's two envelopes, a step a frame (1,500 a second). Its level moves in 2048ths; RAM holds the byte the
+ * console shows. Shapes measured on hardware by others: the attack is a line over 16 R frames; decay and release fall
+ * by e^(-1/2R) a frame; a release leaves that curve at 11 R for a line that ends at 15 R. The filter envelope rests at
+ * 0 when off, the loudness one at full. */
 static float voice_step_envelope(MCPXAPUState *d, uint16_t v, uint32_t reg_0,
                            uint32_t reg_a, uint32_t rr_reg, uint32_t rr_mask,
                            uint32_t lvl_reg, uint32_t lvl_mask,
                            uint32_t count_mask, uint32_t cur_mask)
 {
-    uint8_t cur = (uint8_t)vs_get(d, v, NV_PAVS_VOICE_PAR_STATE, cur_mask);
-    switch (cur) {
-    case NV_PAVS_VOICE_PAR_STATE_EFCUR_OFF:
-        vs_set(d, v, NV_PAVS_VOICE_CUR_ECNT, count_mask, 0);
-        vs_set(d, v, lvl_reg, lvl_mask, 0xFF);
-        return 1.0f;
+    const bool loudness = count_mask == NV_PAVS_VOICE_CUR_ECNT_EACOUNT;
+    uint32_t cur = vs_get(d, v, NV_PAVS_VOICE_PAR_STATE, cur_mask), next = cur;
+    uint32_t count, left;
+    float level = 1.0f;
 
-    case NV_PAVS_VOICE_PAR_STATE_EFCUR_DELAY: {
-        uint16_t count =
-            (uint16_t)vs_get(d, v, NV_PAVS_VOICE_CUR_ECNT, count_mask);
-        vs_set(d, v, lvl_reg, lvl_mask, 0x00);
-        if (count == 0) {
-            cur++;
-            vs_set(d, v, NV_PAVS_VOICE_PAR_STATE, cur_mask, cur);
-        } else {
-            count--;
-        }
-        vs_set(d, v, NV_PAVS_VOICE_CUR_ECNT, count_mask, count);
+    if (cur == NV_PAVS_VOICE_PAR_STATE_EFCUR_OFF) {
+        level = loudness ? 1.0f : 0.0f;
+        vs_set(d, v, NV_PAVS_VOICE_CUR_ECNT, count_mask, 0);
+        vs_set(d, v, lvl_reg, lvl_mask, loudness ? 0xFF : 0);
+        return level;
+    }
+    if (cur == NV_PAVS_VOICE_PAR_STATE_EFCUR_FORCE_RELEASE) {
+        if (loudness) voice_off(d, v);
         return 0.0f;
     }
+    count = left = vs_get(d, v, NV_PAVS_VOICE_CUR_ECNT, count_mask);
+
+    switch (cur) {
+    case NV_PAVS_VOICE_PAR_STATE_EFCUR_DELAY:
+        level = 0.0f;
+        if (count) left = count - 1; else next++;
+        break;
 
     case NV_PAVS_VOICE_PAR_STATE_EFCUR_ATTACK: {
-        uint16_t count =
-            (uint16_t)vs_get(d, v, NV_PAVS_VOICE_CUR_ECNT, count_mask);
-        uint16_t attack_rate =
-            (uint16_t)vs_get(d, v, reg_0, NV_PAVS_VOICE_CFG_ENV0_EA_ATTACKRATE);
-        float value;
-        if (attack_rate == 0) {
-            value = 255.0f;
+        uint32_t len = 16 * vs_get(d, v, reg_0, NV_PAVS_VOICE_CFG_ENV0_EA_ATTACKRATE);
+        left = count < 0xFFFF ? count + 1 : count;
+        if (left < len) {
+            level = (float)left / (float)len;
         } else {
-            if (count <= (uint32_t)(attack_rate * 16)) {
-                value = (count * 0xFF) / (float)(attack_rate * 16);
-            } else {
-                value = 255.0f;
-            }
+            next++;
+            left = 16 * vs_get(d, v, reg_a, NV_PAVS_VOICE_CFG_ENVA_EA_HOLDTIME);
         }
-        vs_set(d, v, lvl_reg, lvl_mask, (uint32_t)value);
-        if (count == (uint32_t)(attack_rate * 16)) {
-            cur++;
-            vs_set(d, v, NV_PAVS_VOICE_PAR_STATE, cur_mask, cur);
-            uint16_t hold_time =
-                (uint16_t)vs_get(d, v, reg_a, NV_PAVS_VOICE_CFG_ENVA_EA_HOLDTIME);
-            count = hold_time * 16;
-        } else {
-            count++;
-        }
-        vs_set(d, v, NV_PAVS_VOICE_CUR_ECNT, count_mask, count);
-        return value / 255.0f;
+        break;
     }
 
-    case NV_PAVS_VOICE_PAR_STATE_EFCUR_HOLD: {
-        uint16_t count =
-            (uint16_t)vs_get(d, v, NV_PAVS_VOICE_CUR_ECNT, count_mask);
-        vs_set(d, v, lvl_reg, lvl_mask, 0xFF);
-        if (count == 0) {
-            cur++;
-            vs_set(d, v, NV_PAVS_VOICE_PAR_STATE, cur_mask, cur);
-            uint16_t decay_rate =
-                (uint16_t)vs_get(d, v, reg_a, NV_PAVS_VOICE_CFG_ENVA_EA_DECAYRATE);
-            count = decay_rate * 16;
-        } else {
-            count--;
-        }
-        vs_set(d, v, NV_PAVS_VOICE_CUR_ECNT, count_mask, count);
-        return 1.0f;
-    }
+    case NV_PAVS_VOICE_PAR_STATE_EFCUR_HOLD:
+        if (count) left = count - 1; else next++;
+        break;
 
     case NV_PAVS_VOICE_PAR_STATE_EFCUR_DECAY: {
-        uint16_t count =
-            (uint16_t)vs_get(d, v, NV_PAVS_VOICE_CUR_ECNT, count_mask);
-        uint16_t decay_rate =
-            (uint16_t)vs_get(d, v, reg_a, NV_PAVS_VOICE_CFG_ENVA_EA_DECAYRATE);
-        uint8_t sustain_level =
-            (uint8_t)vs_get(d, v, reg_a, NV_PAVS_VOICE_CFG_ENVA_EA_SUSTAINLEVEL);
-        float value;
-        if (decay_rate == 0) {
-            value = 0.0f;
-        } else {
-            value = 255.0f * powf(0.99988799f, (decay_rate * 16 - count) *
-                                                   4096.0f / decay_rate);
+        uint32_t r = vs_get(d, v, reg_a, NV_PAVS_VOICE_CFG_ENVA_EA_DECAYRATE);
+        float rest = vs_get(d, v, reg_a, NV_PAVS_VOICE_CFG_ENVA_EA_SUSTAINLEVEL) / 255.0f;
+        if (r) {
+            left = count < 0xFFFF ? count + 1 : count;
+            level = expf(-(float)left / (2.0f * r));
         }
-        if (value <= (sustain_level + 0.2f) || (value > 255.0f)) {
-            cur++;
-            vs_set(d, v, NV_PAVS_VOICE_PAR_STATE, cur_mask, cur);
-        } else {
-            count--;
-            vs_set(d, v, NV_PAVS_VOICE_CUR_ECNT, count_mask, count);
-            vs_set(d, v, lvl_reg, lvl_mask, (uint32_t)value);
+        if (!r || level <= rest) {
+            if (r) level = rest;
+            next++;
+            left = 0;
         }
-        return value / 255.0f;
+        break;
     }
 
     case NV_PAVS_VOICE_PAR_STATE_EFCUR_SUSTAIN: {
-        uint8_t sustain_level =
-            (uint8_t)vs_get(d, v, reg_a, NV_PAVS_VOICE_CFG_ENVA_EA_SUSTAINLEVEL);
-        vs_set(d, v, NV_PAVS_VOICE_CUR_ECNT, count_mask, 0x00);
-        vs_set(d, v, lvl_reg, lvl_mask, sustain_level);
-        return sustain_level / 255.0f;
+        uint32_t s = vs_get(d, v, reg_a, NV_PAVS_VOICE_CFG_ENVA_EA_SUSTAINLEVEL);
+        vs_set(d, v, NV_PAVS_VOICE_CUR_ECNT, count_mask, 0);
+        vs_set(d, v, lvl_reg, lvl_mask, s);
+        return s / 255.0f;
     }
 
     case NV_PAVS_VOICE_PAR_STATE_EFCUR_RELEASE: {
-        uint16_t count =
-            (uint16_t)vs_get(d, v, NV_PAVS_VOICE_CUR_ECNT, count_mask);
-        uint16_t release_rate = (uint16_t)vs_get(d, v, rr_reg, rr_mask);
-        if (release_rate == 0) count = 0;
-        float value = 0;
-        if (count == 0) {
-            vs_set(d, v, NV_PAVS_VOICE_PAR_STATE, cur_mask, ++cur);
-        } else {
-            float pos = clampf(1 - count / (release_rate * 16.0f), 0, 1);
-            uint8_t lvl = (uint8_t)vs_get(d, v, lvl_reg, lvl_mask);
-            value = powf((float)M_E, -6.91f * pos) * lvl;
-            count--;
-            vs_set(d, v, NV_PAVS_VOICE_CUR_ECNT, count_mask, count);
+        /* the count runs down from 16 R; the level byte stays where the release began */
+        uint32_t r = vs_get(d, v, rr_reg, rr_mask);
+        uint32_t t = 16 * r > count ? 16 * r - count : 0;
+        float from, line;
+        if (!r || t >= 15 * r) {
+            vs_set(d, v, NV_PAVS_VOICE_PAR_STATE, cur_mask, cur + 1);
+            vs_set(d, v, NV_PAVS_VOICE_CUR_ECNT, count_mask, 0);
+            return 0.0f;
         }
-        return value / 255.0f;
+        vs_set(d, v, NV_PAVS_VOICE_CUR_ECNT, count_mask, count ? count - 1 : 0);
+        from = (float)vs_get(d, v, lvl_reg, lvl_mask) / 255.0f;
+        line = from * (float)(15 * r - t) / (1024.0f * r);
+        if (t >= 11 * r) return line;
+        level = from * expf(-(float)t / (2.0f * r));
+        return level > line ? level : line;
     }
-
-    case NV_PAVS_VOICE_PAR_STATE_EFCUR_FORCE_RELEASE:
-        if (count_mask == NV_PAVS_VOICE_CUR_ECNT_EACOUNT) {
-            voice_off(d, v);
-        }
-        return 0.0f;
 
     default:
         fprintf(stderr, "[APU] Unknown envelope state 0x%x\n", cur);
         return 0.0f;
     }
+
+    if (next != cur) vs_set(d, v, NV_PAVS_VOICE_PAR_STATE, cur_mask, next);
+    vs_set(d, v, NV_PAVS_VOICE_CUR_ECNT, count_mask, left);
+    vs_set(d, v, lvl_reg, lvl_mask, (uint32_t)(level * 255.0f));
+    return level;
+}
+
+/* A voice's two slow oscillators (tremolo, vibrato, a moving filter), a step a frame: triangles that rise first, each
+ * starting after its own delay. down: volume steps (1/64 dB), pitch and cutoff: 1/4096 octave. */
+static void voice_step_lfos(MCPXAPUState *d, uint16_t v, float *down, float *pitch, float *cutoff)
+{
+    MCPXAPUVoiceFilter *f = &d->vp.filters[v];
+    uint32_t env = vs_get(d, v, NV_PAVS_VOICE_TAR_LFO_ENV, 0xFFFFFFFFu);
+    uint32_t mod = vs_get(d, v, NV_PAVS_VOICE_TAR_LFO_MOD, 0xFFFFFFFFu);
+    float w[2] = { 0.0f, 0.0f };
+    *down = *pitch = *cutoff = 0.0f;
+    if (!f->lfo_armed) {
+        uint32_t misc = vs_get(d, v, NV_PAVS_VOICE_CFG_MISC, 0xFFFFFFFFu);
+        uint32_t wait = vs_get(d, v, NV_PAVS_VOICE_PAR_LFO_DELAY, 0xFFFFFFFFu);
+        f->lfo_wait[0] = misc & NV_PAVS_VOICE_CFG_MISC_LFOA_DELAY ? (uint16_t)(wait & 0x7FFF) : 0;
+        f->lfo_wait[1] = misc & NV_PAVS_VOICE_CFG_MISC_LFOF_DELAY ? (uint16_t)(wait >> 16 & 0x7FFF) : 0;
+        f->lfo_armed = true;
+    }
+    for (int k = 0; k < 2; k++) {
+        if (f->lfo_wait[k]) { f->lfo_wait[k]--; continue; }
+        f->lfo_phase[k] += (uint16_t)(env >> (k ? 22 : 12) & 0x3FF);
+        /* a quarter turn on, the triangle is the distance from the far side */
+        w[k] = 1.0f - fabsf((float)(int16_t)(f->lfo_phase[k] - 0x4000)) / 16384.0f;
+    }
+    if (!mod) return;                                   /* nearly every voice */
+    *down   = (int8_t)(mod & 0xFF) * 8.0f * w[0];
+    *pitch  = ((int8_t)(mod >> 8 & 0xFF) * w[0] + (int8_t)(mod >> 24 & 0xFF) * w[1]) * 32.0f;
+    *cutoff = (int8_t)(mod >> 16 & 0xFF) * 256.0f * w[0];
 }
 
 /* ============================================================
@@ -1894,7 +1898,9 @@ static void voice_process(MCPXAPUState *d,
                                          NV_PAVS_VOICE_TAR_PITCH_LINK_PITCH);
     int8_t ps = (int8_t)vs_get(d, v, NV_PAVS_VOICE_CFG_ENV0,
                                         NV_PAVS_VOICE_CFG_ENV0_EF_PITCHSCALE);
-    float rate = 1.0f / powf(2.0f, (p + ps * 32 * ef_value) / 4096.0f);
+    float lfo_down, lfo_pitch, lfo_cutoff;
+    voice_step_lfos(d, v, &lfo_down, &lfo_pitch, &lfo_cutoff);
+    float rate = 1.0f / powf(2.0f, (p + ps * 32 * ef_value + lfo_pitch) / 4096.0f);
     dbg->rate = rate;
 
     /* Step amplitude envelope */
@@ -2028,41 +2034,88 @@ static void voice_process(MCPXAPUState *d,
 
     bool quiet = all_zero(samples[0], NUM_SAMPLES_PER_FRAME * 2);
 
-    /* Low-pass filter */
+    /* A placed voice is one sound, whatever it holds: its first channel. Its first four sends are the left ear twice
+     * (front, rear) and the right ear twice, and are silent while it has no ear filter; the others carry the sound
+     * itself. Until 2027-01-01 the ears took turns over the sends, so with this game's order (front left, rear left,
+     * front right, rear right) both front speakers played the left ear. */
+    const bool placed = v < MCPX_HW_MAX_3D_VOICES;
+    int ear_entry = HRTF_NULL_HANDLE;
+    if (placed) {
+        ear_entry = (int)vs_get(d, v, NV_PAVS_VOICE_CFG_HRTF_TARGET, NV_PAVS_VOICE_CFG_HRTF_TARGET_HANDLE);
+        if (ear_entry >= HRTF_ENTRY_COUNT) ear_entry = HRTF_NULL_HANDLE;
+        if (stereo) for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) samples[i][1] = samples[i][0];
+        channels = output_channels = 1;
+    }
+    const bool eared = ear_entry != HRTF_NULL_HANDLE;
+    const bool two_sounds = channels == 2;
+
+    /* The voice's filters: 1 low-pass, 2 equalizer, 3 both (a mono voice without an ear filter only). */
     int fmode = vs_get(d, v, NV_PAVS_VOICE_CFG_MISC,
                                NV_PAVS_VOICE_CFG_MISC_FMODE);
-    bool lpf = false;
-    if (v < MCPX_HW_MAX_3D_VOICES) {
-        lpf = (fmode == 1);
-    } else {
-        lpf = stereo ? (fmode == 1) : (fmode & 1) != 0;
-    }
-    if (lpf) {
-        sv_filter *two = d->vp.filters[v].svf;
-        /* a mono voice's two channels are one sound through one filter: run it once */
-        bool same = !stereo && !multipass && two[0].b == two[1].b && two[0].l == two[1].l;
-        for (int ch = 0; ch < (same ? 1 : 2); ch++) {
-            int16_t fc = (int16_t)vs_get(
-                d, v, NV_PAVS_VOICE_TAR_FCA + (ch % channels) * 4,
-                NV_PAVS_VOICE_TAR_FCA_FC0);
-            float fc_f = clampf(powf(2, fc / 4096.0f), 0.003906f, 1.0f);
-            uint16_t q = (uint16_t)vs_get(
-                d, v, NV_PAVS_VOICE_TAR_FCA + (ch % channels) * 4,
-                NV_PAVS_VOICE_TAR_FCA_FC1);
-            float q_f = clampf(q / (1.0f * 0x8000), 0.079407f, 1.0f);
-            sv_filter *filter = &d->vp.filters[v].svf[ch];
-            setup_svf(filter, fc_f, q_f, F_LP);
-            if (quiet && filter->b == 0.0f && filter->l == 0.0f) continue;     /* silence in, nothing ringing */
-            for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
-                samples[i][ch] = run_svf(filter, samples[i][ch]);
-                samples[i][ch] = fminf(fmaxf(samples[i][ch], -1.0f), 1.0f);
+    bool lpf = eared || two_sounds ? fmode == 1 : (fmode & 1) != 0;
+    bool eq  = eared || two_sounds ? fmode == 2 : (fmode & 2) != 0;
+    if (lpf || eq) {
+        /* the filter envelope and the first oscillator move the frequency */
+        float bend = (int8_t)vs_get(d, v, NV_PAVS_VOICE_CFG_ENV1, NV_PAVS_VOICE_CFG_ENV1_EF_FCSCALE)
+                     * 256.0f * ef_value + lfo_cutoff;
+        for (int pass = 0; pass < 2; pass++) {
+            sv_filter *two = pass ? d->vp.filters[v].eq : d->vp.filters[v].svf;
+            if (!(pass ? eq : lpf)) { two[0].set = two[1].set = 0; continue; }
+            for (int ch = 0; ch < (two_sounds ? 2 : 1); ch++) {
+                sv_filter *f = &two[ch];
+                uint32_t w = vs_get(d, v, pass && !eared && !two_sounds ? NV_PAVS_VOICE_TAR_FCB
+                                                                        : NV_PAVS_VOICE_TAR_FCA + ch * 4, 0xFFFFFFFFu);
+                float fc = (int16_t)(w & 0xFFFF) + bend;
+                float to = clampf(fc == 0.0f ? 1.0f : powf(2.0f, fc / 4096.0f), 0.0009765625f, 1.0f);
+                float from = f->set ? f->f : to, step = (to - from) / NUM_SAMPLES_PER_FRAME;
+                f->f = to; f->set = 1;
+                if (quiet && f->b == 0.0f && f->l == 0.0f) continue;     /* silence in, nothing ringing */
+                if (!pass) {
+                    /* under 1/256 a voice would ring on for seconds, over 1 the filter can run away */
+                    float q = clampf((w >> 16) / 32768.0f, 1.0f / 256.0f, 1.0f);
+                    if (q == 1.0f && from == 1.0f && to == 1.0f) {       /* wide open: what goes in comes out */
+                        f->l = samples[NUM_SAMPLES_PER_FRAME - 1][ch];
+                        f->b = f->l - samples[NUM_SAMPLES_PER_FRAME - 2][ch];
+                        continue;
+                    }
+                    for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
+                        samples[i][ch] = sv_step(f, from + step * i, q, samples[i][ch]);
+                } else {
+                    float q = 1.0f / (float)(1 << vs_get(d, v, NV_PAVS_VOICE_CFG_MISC, NV_PAVS_VOICE_CFG_MISC_EQ_Q));
+                    float g = (int16_t)(w >> 16) / 8192.0f * q;
+                    for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
+                        float x = samples[i][ch], band = f->b;      /* as it was before this sample */
+                        sv_step(f, from + step * i, q, x);
+                        samples[i][ch] = x + g * band;
+                    }
+                }
+                sv_settle(f);
             }
+            if (!two_sounds && !quiet) for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) samples[i][1] = samples[i][0];
+            else if (!two_sounds && (two[0].b != 0.0f || two[0].l != 0.0f))
+                for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) samples[i][1] = samples[i][0];
+            if (quiet) quiet = all_zero(samples[0], NUM_SAMPLES_PER_FRAME * 2);     /* a filter may still ring */
         }
-        if (same) {
-            two[1] = two[0];
-            for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) samples[i][1] = samples[i][0];
-        }
-        if (quiet) quiet = all_zero(samples[0], NUM_SAMPLES_PER_FRAME * 2);     /* a filter may still ring */
+    } else {
+        d->vp.filters[v].svf[0].set = d->vp.filters[v].svf[1].set = 0;
+        d->vp.filters[v].eq[0].set = d->vp.filters[v].eq[1].set = 0;
+    }
+
+    /* Distance and walls take the highs: one low-pass for the sound itself, one for the sends 5 and 7. */
+    float room[NUM_SAMPLES_PER_FRAME];
+    bool room_own = false;
+    if (eared && fmode != 0 && !quiet) {
+        uint32_t w = vs_get(d, v, NV_PAVS_VOICE_TAR_FCB, 0xFFFFFFFFu);
+        float *y = d->vp.filters[v].air;
+        float a0 = (w & 0xFFFF) / 65536.0f, a1 = (w >> 16) / 65536.0f;
+        room_own = (vol[5] != 0xFFF || vol[7] != 0xFFF) && w != 0;
+        if (room_own) for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
+            room[i] = y[1] = samples[i][0] + (y[1] - samples[i][0]) * a1;
+        if (a0 != 0.0f) for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
+            samples[i][0] = samples[i][1] = y[0] = samples[i][0] + (y[0] - samples[i][0]) * a0;
+        else y[0] = samples[NUM_SAMPLES_PER_FRAME - 1][0];
+        if (fabsf(y[0]) < 1e-12f) y[0] = 0.0f;
+        if (fabsf(y[1]) < 1e-12f) y[1] = 0.0f;
     }
 
     /* Each bin's level at the end of this frame and of the last one */
@@ -2071,12 +2124,16 @@ static void voice_process(MCPXAPUState *d,
     {
         MCPXAPUVoiceFilter *f = &d->vp.filters[v];
         for (int b = 0; b < 8; b++) {
-            float hr = (float)(1 << (v < MCPX_HW_MAX_3D_VOICES && b < 4 ? d->vp.hrtf_headroom
-                                                                        : d->vp.submix_headroom[bin[b]]));
+            float hr = (float)(1 << d->vp.submix_headroom[bin[b]]);      /* the ears' own headroom does nothing */
             float g = ea_value;
-            g *= attenuate(vol[b]) / hr;
+            int down = vol[b];
+            if (lfo_down != 0.0f && down != 0xFFF) {
+                down += (int)floorf(lfo_down);
+                down = down < 0 ? 0 : down > 0xFFF ? 0xFFF : down;
+            }
+            g *= attenuate((uint16_t)down) / hr;
             gain[b] = g;
-            gain0[b] = f->gain_valid ? f->gain_prev[b] : g;
+            gain0[b] = f->gain_valid ? f->gain_prev[b] : 0.0f;
             f->gain_prev[b] = g;
             if (g != 0.0f || gain0[b] != 0.0f) heard = true;
         }
@@ -2092,26 +2149,31 @@ static void voice_process(MCPXAPUState *d,
         const char *e = getenv("RECOMP_APU_HRTF");
         hrtf_on = !(e && e[0] == '0');
     }
-    if (v < MCPX_HW_MAX_3D_VOICES && g_config.audio.hrtf && hrtf_on) {
-        uint16_t hrtf_handle =
-            (uint16_t)vs_get(d, v, NV_PAVS_VOICE_CFG_HRTF_TARGET,
-                                     NV_PAVS_VOICE_CFG_HRTF_TARGET_HANDLE);
-        if (hrtf_handle != HRTF_NULL_HANDLE) {
-            HrtfFilter *h = &d->vp.filters[v].hrtf;
-            output_channels = 2;
-            if (h->settled && quiet && all_zero(h->ch[0].hist, HRTF_BUFLEN) && all_zero(h->ch[1].hist, HRTF_BUFLEN)) {
-                /* silence through a silent filter */
-            } else if (h->settled && !heard) {
-                hrtf_filter_skip(h, samples);           /* no level in any bin: only remember the samples */
-            } else {
-                hrtf_filter_process(h, samples, samples);
-                quiet = false;
-            }
+    float ears[NUM_SAMPLES_PER_FRAME][2];
+    bool ears_quiet = true;
+    if (eared && !(g_config.audio.hrtf && hrtf_on)) {
+        memcpy(ears, samples, sizeof(ears));
+        ears_quiet = quiet;
+    } else if (eared) {
+        HrtfFilter *h = &d->vp.filters[v].hrtf;
+        if (h->handle != ear_entry || h->writes != d->vp.hrtf.entries[ear_entry].writes) {
+            h->handle = ear_entry;
+            h->writes = d->vp.hrtf.entries[ear_entry].writes;
+            hrtf_filter_set_target_params(h, d->vp.hrtf.entries[ear_entry].hrir, d->vp.hrtf.entries[ear_entry].itd);
+        }
+        if (quiet && all_zero(h->ch[0].hist, HRTF_BUFLEN) && all_zero(h->ch[1].hist, HRTF_BUFLEN)) {
+            if (!h->settled) hrtf_filter_arrive(h);     /* silence through a silent filter */
+            h->fresh = 0;
+        } else if (!heard) {
+            hrtf_filter_skip(h, samples);               /* no level in any bin: only remember the samples */
+        } else {
+            hrtf_filter_process(h, samples, ears);
+            ears_quiet = false;
         }
     }
 
     /* Mix into bins */
-    for (int b = 0; b < 8 && !quiet; b++) {
+    for (int b = 0; b < 8 && !(quiet && ears_quiet); b++) {
         /* The volumes are target registers: the hardware moves the level
          * toward them rather than jumping. Stepping to each frame's level
          * every 32 samples turned a voice whose volume the title changes
@@ -2119,11 +2181,21 @@ static void voice_process(MCPXAPUState *d,
          * frame rate. Ramp from the gain the last frame ended on. */
         float g = gain[b], g0 = gain0[b];
         float step = (g - g0) / NUM_SAMPLES_PER_FRAME;
+        const float (*from)[2] = (const float (*)[2])samples;
+        int side = b % output_channels;
         if (g == 0.0f && g0 == 0.0f) continue;      /* most voices use two or three of the eight */
-        for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
-            mixbins[bin[b]][i] +=
-                (g0 + step * (i + 1)) * samples[i][b % output_channels];
+        if (placed && b < 4) {
+            if (ears_quiet) continue;
+            from = (const float (*)[2])ears;
+            side = b / 2;
+        } else if (quiet) {
+            continue;
+        } else if (room_own && (b == 5 || b == 7)) {
+            for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) mixbins[bin[b]][i] += (g0 + step * (i + 1)) * room[i];
+            continue;
         }
+        for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
+            mixbins[bin[b]][i] += (g0 + step * (i + 1)) * from[i][side];
     }
     if (s_starve_on > 0) {
         float pk = 0.0f;

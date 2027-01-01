@@ -320,6 +320,54 @@ static float hp_path(HpPath *p, float x)
     return y;
 }
 
+/* ---- speech by radio --------------------------------------------------- */
+
+/* The console ran a small program on one bin: an equalizer, a distortion, a second equalizer, a level. Halo 2 asks for
+ * 30 dB less around 120 Hz before it, 30 dB less around 80 Hz after it and a level of 0.25, and plays the result from
+ * all six speakers; it takes the highs away itself (1.2 kHz). The bend of the distortion is not known: this one is
+ * ours, a soft clip that gives a voice its overtones back and lets the noise in a pause stay low. */
+typedef struct { float b0, b1, b2, a1, a2, x1, x2, y1, y2; } RadioEq;
+static RadioEq radio_eq[2];
+static int radio_ready, radio_tail;
+#define RADIO_LEVEL 0.25f
+#define RADIO_TOP   0.35f     /* where the clip flattens out */
+#define RADIO_GAIN  10.0f     /* of quiet speech, which keeps a line about as loud as without the radio */
+
+static void radio_eq_set(RadioEq *e, float hz, float db, float q)
+{
+    float w = 6.2831853f * hz / FS, h = powf(10.0f, db / 40.0f);
+    float a = sinf(w) * sinhf(0.5f / q), n = 1.0f + a / h;
+    memset(e, 0, sizeof(*e));
+    e->b0 = (1.0f + a * h) / n; e->b1 = e->a1 = -2.0f * cosf(w) / n;
+    e->b2 = (1.0f - a * h) / n; e->a2 = (1.0f - a / h) / n;
+}
+
+static float radio_eq_step(RadioEq *e, float x)
+{
+    float y = e->b0 * x + e->b1 * e->x1 + e->b2 * e->x2 - e->a1 * e->y1 - e->a2 * e->y2;
+    e->x2 = e->x1; e->x1 = x;
+    e->y2 = e->y1; e->y1 = fabsf(y) < 1e-9f ? 0.0f : y;
+    return e->y1;
+}
+
+/* in: the speech, out: the same for every speaker. 0: silent, out not written. */
+static int radio_frame(const float *in, float *out)
+{
+    int i, any = 0;
+    for (i = 0; i < N; i++) any |= in[i] != 0.0f;
+    if (any) radio_tail = 300;                  /* 0.2 s for the equalizers to ring out */
+    if (!radio_tail) return 0;
+    if (!radio_ready) {
+        radio_eq_set(&radio_eq[0], 120.0f, -30.0f, 0.5f);
+        radio_eq_set(&radio_eq[1], 80.0f, -30.0f, 0.5f);
+        radio_ready = 1;
+    }
+    radio_tail--;
+    for (i = 0; i < N; i++)
+        out[i] = RADIO_LEVEL * radio_eq_step(&radio_eq[1], RADIO_TOP * tanhf(RADIO_GAIN / RADIO_TOP * radio_eq_step(&radio_eq[0], in[i])));
+    return 1;
+}
+
 /* ---- the frame --------------------------------------------------------- */
 
 static int16_t to16(float v)
@@ -334,25 +382,37 @@ void apu_out_frame(const float mixbins[][32], int nbins, int16_t st[][2], int16_
     const int mode = g_apu_out_mode, reverb = g_apu_out_reverb;
     const float master = g_apu_out_master;
     const float k707 = 0.70710678f;
-    int i, b;
+    /* On headphones the placed sounds (bins 6 to 9) go straight to the ears: the voices' own ear filters have put them
+     * in place already, and the made-up speakers would do it twice. */
+    const int ears = mode == APU_OUT_HEADPHONES && !six;
+    float speech[N];
+    int i, b, radio = 0;
 
     if (reverb && (rv_tick++ & 15) == 0) rv_update();
     if (!hp_ready) hp_init();
 
+    for (b = 11; b < nbins; b++)
+        if (g_apu_out_return[b & 31] == APU_OUT_RADIO) { radio = radio_frame(mixbins[b], speech); break; }
+
     for (i = 0; i < N; i++) {
         float ch[NCH], send = 0.0f, rv[4];
-        ch[FL]  = mixbins[0][i] + (nbins > 6 ? mixbins[6][i] : 0.0f);
-        ch[FR]  = mixbins[1][i] + (nbins > 7 ? mixbins[7][i] : 0.0f);
+        float el = nbins > 6 ? mixbins[6][i] : 0.0f, er = nbins > 7 ? mixbins[7][i] : 0.0f;
+        float rl = nbins > 8 ? mixbins[8][i] : 0.0f, rr = nbins > 9 ? mixbins[9][i] : 0.0f;
+        if (ears) { el = (el + k707 * rl) * master; er = (er + k707 * rr) * master; }
+        ch[FL]  = mixbins[0][i] + (ears ? 0.0f : el);
+        ch[FR]  = mixbins[1][i] + (ears ? 0.0f : er);
         ch[C]   = nbins > 2 ? mixbins[2][i] : 0.0f;
         ch[LFE] = nbins > 3 ? mixbins[3][i] : 0.0f;
-        ch[BL]  = (nbins > 4 ? mixbins[4][i] : 0.0f) + (nbins > 8 ? mixbins[8][i] : 0.0f);
-        ch[BR]  = (nbins > 5 ? mixbins[5][i] : 0.0f) + (nbins > 9 ? mixbins[9][i] : 0.0f);
+        ch[BL]  = (nbins > 4 ? mixbins[4][i] : 0.0f) + (ears ? 0.0f : rl);
+        ch[BR]  = (nbins > 5 ? mixbins[5][i] : 0.0f) + (ears ? 0.0f : rr);
         if (nbins > 10) send = mixbins[10][i];
         for (b = 11; b < nbins; b++) {          /* effect sends */
             static const uint8_t to[10] = { FL, FR, C, LFE, BL, BR, FL, FR, BL, BR };
             uint8_t r = g_apu_out_return[b & 31];
             if (r == 10)     send += mixbins[b][i];
             else if (r < 10) ch[to[r]] += mixbins[b][i];
+            else if (r == APU_OUT_RADIO) continue;
+            else if (r == APU_OUT_BOTH) { ch[FL] += 0.5f * mixbins[b][i]; ch[FR] += 0.5f * mixbins[b][i]; }
             else if (b & 1)  ch[FR] += mixbins[b][i];
             else             ch[FL] += mixbins[b][i];
         }
@@ -364,6 +424,7 @@ void apu_out_frame(const float mixbins[][32], int nbins, int16_t st[][2], int16_
         } else {                                /* dry, centred: no longer left only */
             ch[FL] += send * k707; ch[FR] += send * k707;
         }
+        if (radio) for (b = 0; b < NCH; b++) ch[b] += speech[i];
         for (b = 0; b < NCH; b++) ch[b] *= master;
 
         if (six) {
@@ -384,8 +445,8 @@ void apu_out_frame(const float mixbins[][32], int nbins, int16_t st[][2], int16_
                         if (j) r += y; else l += y;
                     }
                 hp_pos = (hp_pos + 1) % HP_DMAX;
-                l = l * 0.75f + ch[LFE] * 0.5f;
-                r = r * 0.75f + ch[LFE] * 0.5f;
+                l = l * 0.75f + (ears ? el : 0.0f) + ch[LFE] * 0.5f;
+                r = r * 0.75f + (ears ? er : 0.0f) + ch[LFE] * 0.5f;
             } else {                            /* ITU stereo downmix */
                 l = ch[FL] + k707 * ch[C] + k707 * ch[BL] + 0.5f * ch[LFE];
                 r = ch[FR] + k707 * ch[C] + k707 * ch[BR] + 0.5f * ch[LFE];

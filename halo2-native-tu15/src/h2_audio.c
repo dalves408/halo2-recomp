@@ -153,6 +153,8 @@ void h2_audio_apply(const Halo2Settings *s, int at_start)
     g_apu_out_return[23] = 6;
     g_apu_out_return[24] = 7;
     g_apu_out_return[25] = 10;
+    g_apu_out_return[13] = 12;      /* speech by radio (APU_OUT_RADIO) */
+    g_apu_out_return[14] = 11;      /* what the game plays into itself (APU_OUT_BOTH) */
     xa2_set_channels(sp == 2 ? 6 : 2);
     if (at_start)                                   /* the game reads it once */
         g_xbox_audio_flags = sp ? 0x10002ul : 0ul;
