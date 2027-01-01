@@ -845,6 +845,37 @@ static void png_frame(VkrImage *img, uint32_t w, uint32_t h)
     p->pending = 1;
 }
 
+/* the player's screenshot (vkr_output_shot): one at a time, read back without waiting for the GPU */
+typedef void (*ShotDone)(uint8_t *px, uint32_t w, uint32_t h, int bgra);
+static ShotDone s_shot_want, s_shot_to;
+static PngSlot s_shot;
+
+void vkr_output_shot(ShotDone done) { __atomic_store_n(&s_shot_want, done, __ATOMIC_RELEASE); }
+
+static void shot_frame(VkrImage *img, uint32_t w, uint32_t h)
+{
+    if (s_shot.pending) {
+        const uint8_t *px = vkr_readback_map(&s_shot.rb, 1);
+        uint32_t rw = s_shot.rb.w, rh = s_shot.rb.h, y;
+        uint8_t *copy;
+        if (!px) return;
+        copy = (uint8_t *)malloc((size_t)rw * rh * 4);
+        for (y = 0; copy && y < rh; y++)
+            memcpy(copy + (size_t)y * rw * 4, px + (size_t)y * s_shot.rb.pitch, (size_t)rw * 4);
+        s_shot.pending = 0;
+        vkr_readback_free(&s_shot.rb);
+        if (copy) s_shot_to(copy, rw, rh, s_shot.bgra);
+        return;
+    }
+    if (!__atomic_load_n(&s_shot_want, __ATOMIC_ACQUIRE)) return;
+    s_shot_to = __atomic_exchange_n(&s_shot_want, NULL, __ATOMIC_ACQ_REL);
+    if (!s_shot_to || vkr_format_bytes(img->format) != 4) return;
+    if (!vkr_readback_alloc(&s_shot.rb, (VkDeviceSize)w * h * 4)) return;
+    vkr_readback_image(&s_shot.rb, img, 0, 0, 0, 0, w, h);
+    s_shot.bgra = img->format == VK_FORMAT_B8G8R8A8_UNORM || img->format == VK_FORMAT_B8G8R8A8_SRGB;
+    s_shot.pending = 1;
+}
+
 /* ======================================================================== */
 /* vk_output.h                                                              */
 /* ======================================================================== */
@@ -1083,6 +1114,7 @@ int vkr_output_frame(VkrImage *img, uint32_t w, uint32_t h, uint64_t frame_id)
 #else
     (void)frame_id;
 #endif
+    shot_frame(img, w, h);
     if (window_ready()) {
         if (present_window(img, w, h)) return 1;
     }

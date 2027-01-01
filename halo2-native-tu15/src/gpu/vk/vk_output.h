@@ -17,6 +17,9 @@ int vkr_output_ready(void);
 /* presents rows 0..h-1 / columns 0..w-1 of img (colour, any size; scaled to the output). The image is
  * read by GPU work recorded here, so the caller may reuse it in later batches. */
 int vkr_output_frame(VkrImage *img, uint32_t w, uint32_t h, uint64_t frame_id);
+/* a screenshot: the next frame's pixels (4 bytes each, no gaps, B,G,R,A order when bgra) go to done(), which frees
+ * them; on the render thread. Any thread may ask. */
+void vkr_output_shot(void (*done)(uint8_t *px, uint32_t w, uint32_t h, int bgra));
 #ifdef __cplusplus
 }
 #endif

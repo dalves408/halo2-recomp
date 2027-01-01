@@ -117,6 +117,7 @@ set(GAME_SOURCES
     src/gpu/tex_pack.c
     src/gpu/fxaa.c
     src/gpu/smaa.c
+    src/gpu/player_shot.c
     src/gpu/vsh_hlsl.c
     src/settings.c
     src/overlay.c
@@ -237,6 +238,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     # function's symbol, i.e. to the guest function that faulted.
     dbghelp
 )
+target_link_libraries(${PROJECT_NAME} PRIVATE windowscodecs ole32)     # player_shot.c: PNG
 if(RECOMP_DEBUG_TOOLS)
     target_compile_definitions(${PROJECT_NAME} PRIVATE RECOMP_DEBUG_TOOLS=1)
     target_link_libraries(${PROJECT_NAME} PRIVATE windowscodecs ole32)
@@ -442,6 +444,7 @@ set(DOWNLOADER_SOURCES ${GAME_SOURCES})
 list(REMOVE_ITEM DOWNLOADER_SOURCES src/recomp_manual.c src/h2_switch_cases.c src/h2_account.c src/h2_coop.c src/h2_coop_net.c src/h2_bot.c src/h2_bot_p2.c src/h2_bot_p3.c src/h2_bot_p4.c src/h2_server.c src/h2_first_setup.c src/h2_keys.c)
 list(APPEND DOWNLOADER_SOURCES src/downloader/manual.c)
 add_executable(halo2_downloader ${DOWNLOADER_SOURCES} ${DOWNLOADER_GEN_SOURCES} res/halo2.rc)
+target_link_libraries(halo2_downloader PRIVATE windowscodecs ole32)     # player_shot.c: PNG
 target_compile_definitions(halo2_downloader PRIVATE H2_DOWNLOADER=1 RECOMP_ABI_CHECK=1)
 if(HALO2_SDL3)
     target_compile_definitions(halo2_downloader PRIVATE HALO2_SDL3=1)

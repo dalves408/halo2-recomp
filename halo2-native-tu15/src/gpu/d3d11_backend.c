@@ -65,6 +65,7 @@
 #include "screenshot.h"
 #ifdef H2_BUGCAPTURE
 #include "bugcapture.h"
+#include "player_shot.h"
 #include <dxgi1_4.h>
 #endif
 #include "tex_pack.h"
@@ -12280,6 +12281,7 @@ static void publish_shared_present(Surf *sf)
         halo2_smaa_apply(s_dev, s_ctx, s_present_shared, s_present_rtv, width, height);
     else
         halo2_fxaa_apply(s_dev, s_ctx, s_present_shared, s_present_rtv, width, height);
+    halo2_player_shot_frame(s_dev, s_ctx, s_present_shared, width, height);     /* F12 */
     ID3D11DeviceContext_Flush(s_ctx);
 #ifdef RECOMP_DEBUG_TOOLS
     if (halo2_screenshot_enabled())

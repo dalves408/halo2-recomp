@@ -161,6 +161,48 @@ static void widescreen_boot(int w, int h)
             getenv("RECOMP_GPU_SCALE") ? getenv("RECOMP_GPU_SCALE") : "1");
 }
 
+void vkr_output_shot(void (*done)(uint8_t *px, uint32_t w, uint32_t h, int bgra));     /* gpu/vk/vk_output.c */
+/* F12: the picture on the screen as a PNG in <install folder>/Screenshots (issue #99). vk_output.c hands the pixels
+ * over on the render thread; the file is written on a thread of its own, so the game does not wait for it. */
+static char s_shots[4200];
+typedef struct { uint8_t *px; int w, h, bgra; } Shot;
+
+static void *shot_thread(void *p)
+{
+    Shot *s = (Shot *)p;
+    char path[4300];
+    struct tm tm;
+    time_t now = time(NULL);
+    int i;
+    SDL_Surface *sf = SDL_CreateSurfaceFrom(s->w, s->h, s->bgra ? SDL_PIXELFORMAT_XRGB8888 : SDL_PIXELFORMAT_XBGR8888,
+                                            s->px, s->w * 4);
+    localtime_r(&now, &tm);
+    mkdir(s_shots, 0755);
+    for (i = 0; i < 100; i++) {
+        int n = snprintf(path, sizeof path, "%s/Halo2-%04d%02d%02d-%02d%02d%02d", s_shots, tm.tm_year + 1900,
+                         tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+        if (i) snprintf(path + n, sizeof path - (size_t)n, "-%d.png", i + 1);
+        else snprintf(path + n, sizeof path - (size_t)n, ".png");
+        if (access(path, F_OK)) break;
+    }
+    if (sf && SDL_SavePNG(sf, path)) fprintf(stderr, "[SHOT] saved %s (%dx%d)\n", path, s->w, s->h);
+    else fprintf(stderr, "[SHOT] could not save %s: %s\n", path, SDL_GetError());
+    if (sf) SDL_DestroySurface(sf);
+    free(s->px);
+    free(s);
+    return NULL;
+}
+
+static void shot_ready(uint8_t *px, uint32_t w, uint32_t h, int bgra)
+{
+    Shot *s = malloc(sizeof *s);
+    pthread_t t;
+    if (!s) { free(px); return; }
+    s->px = px; s->w = (int)w; s->h = (int)h; s->bgra = bgra;
+    if (pthread_create(&t, NULL, shot_thread, s)) { free(px); free(s); return; }
+    pthread_detach(t);
+}
+
 static void give_window(void)
 {
     vkr_output_set_window(s_window);
@@ -479,13 +521,24 @@ int main(int argc, char **argv)
     }
     h2_disc_args(&argc, argv);      /* --iso / --mappack-iso (disc_setup.c), before anything changes folder */
 
+    {   /* --verbose: the log in the terminal too (h2_diag.c); kept for a restart in the environment */
+        int i, o;
+        for (i = o = 1; i < argc; i++) {
+            if (!strcmp(argv[i], "--verbose") || !strcmp(argv[i], "-verbose")) setenv("H2_VERBOSE", "1", 1);
+            else argv[o++] = argv[i];
+        }
+        argc = o;
+        argv[argc] = NULL;
+    }
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
     if (!install_dir(dir, sizeof dir)) {
         fprintf(stderr, "halo2: cannot find the install folder\n");
         return 1;
     }
-    fprintf(stderr, "[APP] install folder %s\n", dir);
+    if (!isatty(2) || (getenv("H2_VERBOSE") && getenv("H2_VERBOSE")[0] == '1'))
+        fprintf(stderr, "[APP] install folder %s\n", dir);
+    snprintf(s_shots, sizeof s_shots, "%s/Screenshots", dir);
     /* the AppImage's helpers, no window: -dialog (tray_linux.c's GTK dialogs) and -setup (disc_setup.c: the game
      * files from the disc images, progress as [SETUP] lines), both in server_main.c */
     if (argc >= 2 && (!strcmp(argv[1], "-dialog") || !strcmp(argv[1], "-setup") || !strcmp(argv[1], "--setup")))
@@ -591,6 +644,7 @@ int main(int argc, char **argv)
             give_window();      /* a new swapchain at the window's size */
             break;
         case SDL_EVENT_KEY_DOWN:
+            if (e.key.key == SDLK_F12 && !e.key.repeat) vkr_output_shot(shot_ready);
             if (e.key.key == SDLK_DELETE && !e.key.repeat) h2cap_key_pressed();   /* the capture build: a tap counts */
             if (!e.key.repeat && (e.key.key == SDLK_F11 || (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT)))) {
                 toggle_fullscreen();

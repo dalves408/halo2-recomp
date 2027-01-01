@@ -7,6 +7,7 @@
 #                                      into a folder the player chooses and puts a copy of the AppImage there
 #   ... --setup                        Setup even when the game is installed (repair, Map Pack, menu entry)
 #   ... --play                         play, never Setup
+#   ... --verbose                      play with the log in the terminal too (it is always in data/logs)
 #   ... --settings                     Halo 2 Settings (settings_app.py): the game's settings, keys, Xbox Live
 #                                      identity, Map Pack and Vista discs. Its own entry in the application menu
 #   ... --install <folder> [--iso <image>] [--mappack-iso <image>] [--no-menu] [--textures]
@@ -60,6 +61,7 @@ Halo 2 Recomp: the original Xbox Halo 2 (title update 1.5), native on Linux.
   $(basename "$SELF")                  play (in an installed folder), else open Setup
   $(basename "$SELF") --setup          open Setup
   $(basename "$SELF") --play           play, never Setup
+  $(basename "$SELF") --verbose        play with the log shown in the terminal too
   $(basename "$SELF") --settings       Halo 2 Settings: settings, controls, Xbox Live identity, discs
   $(basename "$SELF") --install <folder> [--iso <Halo 2 disc>] [--mappack-iso <Map Pack disc>] [--no-menu]
                 [--vista-iso <Halo 2 Vista disc>]  Uplift and District (also found by itself beside the AppImage)
