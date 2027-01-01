@@ -186,6 +186,7 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset);
  * RECOMP_PFB_FLUSH_WAIT=1. Returns 0 when the option is disabled so a
  * title-specific hook can retain its original polling loop. */
 int xbox_Nv2aPfbFlushWait(void);
+uint32_t xbox_Nv2aKick(uint32_t device_va);
 int xbox_Nv2aPfbFlushWaitEnabled(void);
 int xbox_Nv2aIdleWaitEnabled(void);
 void xbox_Nv2aIdleWake(void);

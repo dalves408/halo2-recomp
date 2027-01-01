@@ -1702,6 +1702,31 @@ int xbox_Nv2aPfbFlushWait(void)
     return 1;
 }
 
+/* D3D's KickOff (sub_00404D10, sub_00404DC0) reads how far the pushbuffer is
+ * written, waits for the PFB flush and then stores that as DMA_PUT. Two title
+ * threads can kick at once: Halo 2's simulation kicks while it waits for cache
+ * memory (sub_00149930), and the drawing thread does not stop for it. Whichever
+ * read first could store last, which moved DMA_PUT back behind commands the
+ * walk had already done; it then ran on through the last lap's leftovers. So
+ * the read and the store are one step here, after the wait. Returns what it
+ * stored. */
+uint32_t xbox_Nv2aKick(uint32_t device_va)
+{
+    static volatile LONG busy;
+    uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
+    const volatile uint32_t *flags = (const volatile uint32_t *)(mem + device_va + 8);
+    unsigned spins = 0;
+    uint32_t put;
+
+    while (InterlockedCompareExchange(&busy, 1, 0) != 0)
+        if (++spins > 64)
+            Sleep(0);
+    put = *(const volatile uint32_t *)(mem + device_va + ((*flags & 4u) ? 0x770u : 0u)) & 0x0FFFFFFFu;
+    *(volatile uint32_t *)(mem + *(const volatile uint32_t *)(mem + device_va + 0x1C20u) + 0x40u) = put;
+    InterlockedExchange(&busy, 0);
+    return put;
+}
+
 /* D3D's wait for the fence word at word_va (apply-gen-patches.py, patch 63). */
 void xbox_Nv2aFenceWait(uint32_t word_va, uint32_t newest, uint32_t behind)
 {

@@ -1435,6 +1435,14 @@ patch(p63, "loc_00404B80: ;\n    ecx = MEM32(edx);\n",
 patch(p63, "#include <math.h>\n", "#include <math.h>\n\nvoid xbox_Nv2aFenceWait(uint32_t word_va, uint32_t newest, uint32_t behind);\n",
       "void xbox_Nv2aFenceWait(")
 
+# 75. D3D's KickOff reads the pushbuffer's position, waits for the PFB flush, then publishes it. Two threads that kick at once
+#     could publish the older position last (crash 2027-01-01, a second after going back to a checkpoint): one step instead.
+p75 = find("void sub_00404D10(void)\n{")
+patch(p75, "    esi = esi & 0xFFFFFFF;\n    _fa = (uint32_t)(esi) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* and result */\n    MEM32(eax + 0x40) = esi;\n", "    esi = xbox_Nv2aKick(edx);   /* hand hook: patch 75 */\n", "esi = xbox_Nv2aKick(edx);")
+p75 = find("void sub_00404DC0(void)\n{")
+patch(p75, "    edx = edx & 0xFFFFFFF;\n    _fa = (uint32_t)(edx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* and result */\n    MEM32(eax + 0x40) = edx;\n", "    edx = xbox_Nv2aKick(esi);   /* hand hook: patch 75 */\n", "edx = xbox_Nv2aKick(esi);")
+patch(p75, "#include <math.h>\n", "#include <math.h>\n\nuint32_t xbox_Nv2aKick(uint32_t device_va);\n", "uint32_t xbox_Nv2aKick(uint32_t device_va);")
+
 # 64. Letters written into the glyph cache are counted. sub_0001F470 draws one character and calls sub_0001F5A0 when it is
 #     not in the 256x256 glyph cache yet. The renderer compared that whole 128 KB texture for every letter drawn (13 MB of
 #     memory a frame for a line of text); now once a frame, and again after h2_glyph_written() (src/h2_buttons.c).

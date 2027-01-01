@@ -293,7 +293,29 @@ static int      s_pend_noninc;
 static void pb_abort_walk(uint32_t put)
 {
     fprintf(stderr, "  [PB] pusher stopped without consuming PUT 0x%08X\n", put);
+    fflush(stderr);                           /* abort() leaves it unwritten when stderr is a file */
     abort();
+}
+
+/* The stream makes no sense. The staged walk stops the process: its segments
+ * are handed over whole. The register-polled walk can have been led past PUT
+ * into the last lap's leftovers (a PUT that moved back, see xbox_Nv2aKick),
+ * where nothing new is lost by going on at PUT. */
+static void pb_lost(uint32_t put, int polled)
+{
+    static unsigned total;
+
+    if (!polled)
+        pb_abort_walk(put);
+    if (++total <= 16 || total % 100 == 0) {
+        fprintf(stderr, "  [PB] lost #%u at 0x%08X: going on at PUT 0x%08X\n",
+                total, s_get, put);
+        fflush(stderr);
+    }
+    s_get = put;
+    s_pend_left = 0;
+    s_in_call = 0;
+    *s_dma_subroutine = 0;
 }
 
 /* DMA_GET is the GPU's fetch pointer: nothing at or past it has been read, and
@@ -474,7 +496,7 @@ static void pb_walk(uint32_t put_phys, int publish_get)
         if (s_get >= PB_RAM_BYTES) {
             fprintf(stderr, "  [PB] GET 0x%08X is outside physical RAM\n",
                     s_get);
-            pb_abort_walk(put);
+            pb_lost(put, publish_get);
             break;
         }
         w = *(const uint32_t *)(mem + (0x80000000u | s_get));
@@ -500,7 +522,7 @@ static void pb_walk(uint32_t put_phys, int publish_get)
 
         if ((w & 0xE0000003u) == 0x20000000u) {         /* old-style jump */
             target = w & 0x1FFFFFFCu;
-            if (pb_bad_target(w, at, target, put)) { pb_abort_walk(put); break; }
+            if (pb_bad_target(w, at, target, put)) { pb_lost(put, publish_get); break; }
             pb_flow(at, w, target);
             s_get = target;
             jumps++;
@@ -508,7 +530,7 @@ static void pb_walk(uint32_t put_phys, int publish_get)
         }
         if ((w & 3u) == 1u) {                            /* jump */
             target = w & 0xFFFFFFFCu;
-            if (pb_bad_target(w, at, target, put)) { pb_abort_walk(put); break; }
+            if (pb_bad_target(w, at, target, put)) { pb_lost(put, publish_get); break; }
             pb_flow(at, w, target);
             s_get = target;
             jumps++;
@@ -517,7 +539,7 @@ static void pb_walk(uint32_t put_phys, int publish_get)
         if ((w & 3u) == 2u) {                            /* call */
             uint32_t subroutine = *s_dma_subroutine;
             target = w & 0xFFFFFFFCu;
-            if (pb_bad_target(w, at, target, put)) { pb_abort_walk(put); break; }
+            if (pb_bad_target(w, at, target, put)) { pb_lost(put, publish_get); break; }
             s_in_call = (subroutine & NV2A_DMA_SUBROUTINE_STATE) != 0;
             s_ret = subroutine & PB_PHYS_MASK;
             if (s_in_call) {
@@ -535,7 +557,7 @@ static void pb_walk(uint32_t put_phys, int publish_get)
                                 s_flow[i].w, s_flow[i].at, s_flow[i].to);
                     }
                 }
-                pb_abort_walk(put);
+                pb_lost(put, publish_get);
                 break;
             }
             s_ret = s_get;
@@ -555,7 +577,7 @@ static void pb_walk(uint32_t put_phys, int publish_get)
             s_ret = subroutine & PB_PHYS_MASK;
             if (s_in_call) {
                 if (pb_bad_target(w, at, s_ret, put)) {
-                    pb_abort_walk(put);
+                    pb_lost(put, publish_get);
                     break;
                 }
                 pb_flow(at, w, s_ret);
@@ -564,7 +586,8 @@ static void pb_walk(uint32_t put_phys, int publish_get)
                 s_in_call = 0;
             } else {
                 fprintf(stderr, "  [PB] RETURN without CALL at 0x%08X\n", at);
-                pb_abort_walk(put);
+                pb_lost(put, publish_get);
+                break;
             }
             continue;
         }
