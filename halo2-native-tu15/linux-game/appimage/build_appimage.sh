@@ -35,7 +35,7 @@ command -v zsyncmake >/dev/null || { echo "zsyncmake missing (apt install zsync)
 PATCHES=${PATCHES:-/mnt/c/Recomp/Halo2-Insig/halo2-native-tu15/installer/patches}
 ls "$PATCHES"/*.tu15.h2p >/dev/null 2>&1 || { echo "no *.tu15.h2p in $PATCHES (set PATCHES)"; exit 1; }
 
-for f in "$B/halo2" "$B/halo2_downloader" "$B/halo2_import" "$B/halo2_mappack" "$B/halo2_voices" "$B/halo2_vista" "$B/halo2_texunpack" "$B/halo2_videos" "$B/h2_console_link" "$TOOL" "$RUNTIME" "$PATCHELF" "$SDL3"; do
+for f in "$B/halo2" "$B/halo2_downloader" "$B/halo2_import" "$B/halo2_mappack" "$B/halo2_voices" "$B/halo2_vista" "$B/halo2_texunpack" "$B/halo2_delta" "$B/halo2_videos" "$B/h2_console_link" "$TOOL" "$RUNTIME" "$PATCHELF" "$SDL3"; do
     [ -e "$f" ] || { echo "missing: $f"; exit 1; }
 done
 if [ "$H2_NO_PUBLIC_SERVERS" != 1 ] && grep -qa "h2: built without the public servers" "$B/halo2"; then
@@ -46,9 +46,9 @@ A=$(mktemp -d)/Halo2-Recomp.AppDir
 trap 'rm -rf "$(dirname "$A")"' EXIT
 mkdir -p "$A/usr/bin/patches" "$A/usr/lib"
 
-cp "$B/halo2" "$B/halo2_downloader" "$B/halo2_import" "$B/halo2_mappack" "$B/halo2_voices" "$B/halo2_vista" "$B/halo2_texunpack" "$B/halo2_videos" "$B/h2_console_link" "$A/usr/bin/"
+cp "$B/halo2" "$B/halo2_downloader" "$B/halo2_import" "$B/halo2_mappack" "$B/halo2_voices" "$B/halo2_vista" "$B/halo2_texunpack" "$B/halo2_delta" "$B/halo2_videos" "$B/h2_console_link" "$A/usr/bin/"
 strip --strip-debug "$A/usr/bin/halo2" "$A/usr/bin/halo2_downloader"
-strip "$A/usr/bin/halo2_import" "$A/usr/bin/halo2_mappack" "$A/usr/bin/halo2_voices" "$A/usr/bin/halo2_vista" "$A/usr/bin/halo2_texunpack" "$A/usr/bin/halo2_videos" "$A/usr/bin/h2_console_link"
+strip "$A/usr/bin/halo2_import" "$A/usr/bin/halo2_mappack" "$A/usr/bin/halo2_voices" "$A/usr/bin/halo2_vista" "$A/usr/bin/halo2_texunpack" "$A/usr/bin/halo2_delta" "$A/usr/bin/halo2_videos" "$A/usr/bin/h2_console_link"
 cp "$PATCHES"/*.tu15.h2p "$A/usr/bin/patches/"
 # the bots' starter memory (src/h2_bot.c starter_file: beside the program)
 mkdir -p "$A/usr/bin/bot_starter"; cp "$SRC"/installer/bot_starter/*.txt "$A/usr/bin/bot_starter/"

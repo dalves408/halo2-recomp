@@ -19,6 +19,7 @@ District: halo2_vista builds them on this machine (installer/halo2_vista.cpp), o
 import argparse
 import configparser
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -30,6 +31,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 import zlib
 
@@ -549,6 +551,93 @@ class Installer:
                     report(lo + (hi - lo) * done / part['bytes'], 'Checking %s - %d%%' % (part['name'],
                                                                                        100 * done // part['bytes']))
         return h.hexdigest() == part['sha256']
+
+    def _delta_part(self, part, image, cache, report, lo, hi):
+        """An update of the AppImage image: the blocks that did not change are taken from it (halo2_delta, with the
+        .zsync released beside every AppImage), only the others are downloaded (issue #98). Leaves the file where
+        _download_part finds it, which checks its SHA-256. False: nothing gained, or no .zsync: download it whole."""
+        folder = cache / part['sha256']
+        folder.mkdir(parents=True, exist_ok=True)
+        if (folder / part['name']).is_file() or (folder / (part['name'] + '.part')).exists():
+            return False            # already here, or a whole download to go on with
+        headers = {'User-Agent': 'Halo2-Recomp-Linux-Setup', 'Accept-Encoding': 'identity'}
+        blocks, new = folder / (part['name'] + '.zsync'), folder / (part['name'] + '.delta')
+        conn = None
+        try:
+            with urllib.request.urlopen(urllib.request.Request(part['url'] + '.zsync', headers=headers), timeout=15,
+                                        context=_ssl_context()) as response:
+                blocks.write_bytes(response.read(8 << 20))
+            need, have = [], [0, 0]
+
+            def line_in(line):
+                w = line.split()
+                if w[:1] == ['NEED']:
+                    a, b = int(w[1]), int(w[2])
+                    if need and a - need[-1][1] <= 65536:       # a short stretch between two: one request for both
+                        need[-1][1] = b
+                    else:
+                        need.append([a, b])
+                elif w[:1] == ['HAVE']:
+                    have[:] = int(w[1]), int(w[2])
+            code, err = self._run([str(BIN / 'halo2_delta'), str(image), str(blocks), str(new)], line_in)
+            total = sum(b - a for a, b in need)
+            if code or have[1] != part['bytes']:
+                raise ValueError(err or 'the block list does not fit')
+            if total > part['bytes'] * 0.9 or len(need) > 200:
+                self.log('update: too little of the old version can be used (%d of %d bytes to download)' % (
+                    total, part['bytes']))
+                return False
+            self.log('update: %d of %d bytes to download, in %d parts' % (total, part['bytes'], len(need)))
+            url, done, last, start = part['url'], 0, 0.0, time.monotonic()
+            with new.open('r+b') as out:
+                out.truncate(part['bytes'])
+                for a, b in need:
+                    for _ in range(6):          # GitHub sends each download on to its file server: then straight there
+                        where = urllib.parse.urlsplit(url)
+                        if where.scheme != 'https':
+                            raise ValueError('not a secure address')
+                        if conn is None:
+                            conn = http.client.HTTPSConnection(where.netloc, timeout=30, context=_ssl_context())
+                        conn.request('GET', where.path + ('?' + where.query if where.query else ''),
+                                     headers=dict(headers, Range='bytes=%d-%d' % (a, b - 1)))
+                        response = conn.getresponse()
+                        if response.status not in (301, 302, 303, 307, 308):
+                            break
+                        url = urllib.parse.urljoin(url, response.getheader('Location') or '')
+                        conn.close()
+                        conn = None
+                    if response.status != 206 or response.getheader('Content-Range', '') != 'bytes %d-%d/%d' % (
+                            a, b - 1, part['bytes']):
+                        raise ValueError('the server answered with the wrong part (%d)' % response.status)
+                    out.seek(a)
+                    while a < b:
+                        if self.stopped:
+                            raise InterruptedError('stopped')
+                        block = response.read(min(256 * 1024, b - a))
+                        if not block:
+                            raise ValueError('the connection ended early')
+                        out.write(block)
+                        a += len(block)
+                        done += len(block)
+                        now = time.monotonic()
+                        if now - last > 0.25 or done == total:
+                            last = now
+                            report(lo + (hi - lo - 1) * done / total, 'Downloading %s: %.0f of %.0f MB (%.1f MB/s)' % (
+                                part['name'], done / 1e6, total / 1e6, done / max(0.001, now - start) / 1e6))
+            if not self._verify_part(new, part, lambda *_: None, 0, 1):
+                raise ValueError('the finished file failed its check')
+            new.replace(folder / part['name'])
+            return True
+        except InterruptedError:
+            raise
+        except Exception as e:      # noqa: BLE001 (any trouble: the whole file is downloaded instead)
+            self.log('update: not by its changed parts (%s): downloading all of it' % (e or type(e).__name__))
+            return False
+        finally:
+            if conn is not None:
+                conn.close()
+            for f in (blocks, new):
+                f.unlink(missing_ok=True)
 
     def _download_part(self, part, cache, report, lo, hi):
         folder = cache / part['sha256']
@@ -2090,6 +2179,7 @@ def update_job(args):
         inst.log('Halo 2 Recomp %s: version %s (%s) in place of %s' % (VERSION, version, part['url'], image))
         report(0, 'Starting')
         cache = dest / 'data' / 'Downloads'
+        inst._delta_part(part, image, cache, report, 0, 98)
         got = inst._download_part(part, cache, report, 0, 98)
         with got.open('rb') as f:
             head = f.read(11)

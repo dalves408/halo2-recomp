@@ -224,6 +224,9 @@ target_include_directories(halo2_videos PRIVATE ${H2_ROOT}/native/config ${H2_RO
 target_compile_definitions(halo2_videos PRIVATE H2_POSIX_NO_MAIN=1 _FILE_OFFSET_BITS=64)
 target_compile_options(halo2_videos PRIVATE -Wno-deprecated-declarations)
 target_link_libraries(halo2_videos PRIVATE SDL3::SDL3 OpenSSL::Crypto m dl)
+# halo2_delta: an update starts from the parts of the old AppImage that did not change (appimage/setup.py)
+add_executable(halo2_delta delta_cli.c)
+target_compile_definitions(halo2_delta PRIVATE _FILE_OFFSET_BITS=64)
 # the hi-res texture pack's unpacker for Setup (texture_unpack_cli.c, the Windows helper's decoder; LZMA SDK)
 set(H2_LZMA ${H2_ROOT}/third_party/lzma)
 add_executable(halo2_texunpack texture_unpack_cli.c ${H2_LZMA}/7zArcIn.c ${H2_LZMA}/7zBuf.c ${H2_LZMA}/7zCrc.c
