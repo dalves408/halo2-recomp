@@ -51,6 +51,8 @@ typedef struct {
     UINT msaa_count;
     int msaa_dirty;
     uint64_t zserial;               /* s_wserial at the last draw with this depth bound */
+    uint64_t sbyte_serial;          /* wserial of the colour write that only stored its stencil byte (note_stencil_byte) */
+    uint32_t sbyte_gen;             /* s_gen of that write */
     uint32_t bound_gen;             /* s_gen of that draw */
     uint32_t used_pitch, used_w, used_h; /* guest pitch and logical size it was last bound with */
 } Depth;

@@ -1787,6 +1787,7 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
     } else
     rs_draw_indexed(b->nindices, ioff / 4u, 0);
     s_cur->gpu_dirty = 1; s_cur->wserial = ++s_wserial; s_cur->write_gen = s_gen; note_depth_use();
+    note_stencil_byte(b->xb.state);
     s_cur->guest_exact = 0;
     if (s_cur_depth && depth_state_can_write(b->xb.state))
         depth_written(s_cur_depth);

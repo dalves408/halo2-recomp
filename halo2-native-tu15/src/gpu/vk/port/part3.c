@@ -155,16 +155,35 @@ static const char s_depth_argb_hlsl[] =
     " (z >> 16) & 255u) / 255.0f;\n"
     "}\n";
 
-static VkrShader *s_depth_packed_cs, *s_depth_argb_cs;
-static int s_depth_packed_failed, s_depth_argb_failed;
+/* Layout 2: layout 1 with the stencil byte a colour write stored there (note_stencil_byte). */
+static const char s_depth_argb_byte_hlsl[] =
+    "Texture2D<float> depth_tex : register(t0);\n"
+    "Texture2D<float4> byte_tex : register(t1);\n"
+    "[[vk::image_format(\"rgba8\")]] RWTexture2D<float4> packed_tex : register(u0);\n"
+    "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {\n"
+    "  uint w, h; packed_tex.GetDimensions(w, h);\n"
+    "  if (id.x >= w || id.y >= h) return;\n"
+    "  int3 p = int3(id.xy, 0);\n"
+    "  uint z = (uint)round(saturate(depth_tex.Load(p)) * 16777215.0f);\n"
+"#ifdef RZ\n"   /* reversed depth (VKR_RZ): the word is 0.0009765625 over the texel */
+"  z = (uint)min(round(0.0009765625 / max(depth_tex.Load(p), 1e-30)), 16777215.0f);\n"
+"#endif\n"
+    "  uint bw, bh; byte_tex.GetDimensions(bw, bh);\n"
+    "  uint s = (uint)round(byte_tex.Load(int3(id.x * bw / w, id.y * bh / h, 0)).b * 255.0f);\n"
+    "  packed_tex[id.xy] = float4((z >> 8) & 255u, z & 255u, s,"
+    " (z >> 16) & 255u) / 255.0f;\n"
+    "}\n";
+
+static VkrShader *s_depth_packed_cs, *s_depth_argb_cs, *s_depth_argb_byte_cs;
+static int s_depth_packed_failed, s_depth_argb_failed, s_depth_argb_byte_failed;
 
 static VkrShader *packed_depth_cs(int layout)
 {
     VkdShaderBlob *code = NULL;
-    VkrShader **cs = layout ? &s_depth_argb_cs : &s_depth_packed_cs;
-    int *failed = layout ? &s_depth_argb_failed : &s_depth_packed_failed;
-    const char *src = layout ? s_depth_argb_hlsl : s_depth_packed_hlsl;
-    size_t n = layout ? sizeof s_depth_argb_hlsl - 1 : sizeof s_depth_packed_hlsl - 1;
+    VkrShader **cs = layout == 2 ? &s_depth_argb_byte_cs : layout ? &s_depth_argb_cs : &s_depth_packed_cs;
+    int *failed = layout == 2 ? &s_depth_argb_byte_failed : layout ? &s_depth_argb_failed : &s_depth_packed_failed;
+    const char *src = layout == 2 ? s_depth_argb_byte_hlsl : layout ? s_depth_argb_hlsl : s_depth_packed_hlsl;
+    size_t n = layout == 2 ? sizeof s_depth_argb_byte_hlsl - 1 : layout ? sizeof s_depth_argb_hlsl - 1 : sizeof s_depth_packed_hlsl - 1;
 
     static char rz_src[2048];
     if (*cs || *failed)
@@ -173,7 +192,7 @@ static VkrShader *packed_depth_cs(int layout)
         n = (size_t)snprintf(rz_src, sizeof rz_src, "#define RZ 1\n%s", src);
         src = rz_src;
     }
-    if (!compile(src, n, layout ? "depth_argb" : "depth_packed", "main", "cs_5_0", &code)) {
+    if (!compile(src, n, layout == 2 ? "depth_argb_byte" : layout ? "depth_argb" : "depth_packed", "main", "cs_5_0", &code)) {
         *failed = 1;
         return NULL;
     }
@@ -209,10 +228,24 @@ static int prepare_packed_depth(Depth *d, int layout)
     return 1;
 }
 
+/* The colour surface that holds depth surface d's stencil byte (note_stencil_byte), while nothing wrote it since. */
+static Surf *stencil_byte_surf(const Depth *d)
+{
+    int i;
+    if (!d->sbyte_serial || d->sbyte_gen != s_gen)
+        return NULL;
+    for (i = 0; i < s_nsurf; i++)
+        if (&s_surf[i] != s_cur && s_surf[i].tex && s_surf[i].srv && s_surf[i].va == d->va &&
+            s_surf[i].wserial == d->sbyte_serial)
+            return &s_surf[i];
+    return NULL;
+}
+
 static VkImageView get_packed_depth_texture(const Nv2aTexture *t, int cube,
                                                            unsigned levels, int layout)
 {
     Depth *d = check_depth_texture(t, cube, levels, layout ? 1 : 3);
+    Surf *byte_surf = NULL;
     VkImageView views[2];
     VkImageView *stencil;
     VkImageView uav[8] = { VK_NULL_HANDLE };
@@ -220,6 +253,8 @@ static VkImageView get_packed_depth_texture(const Nv2aTexture *t, int cube,
     VkrImage *source;
     unsigned i;
 
+    if (d && layout == 1 && (byte_surf = stencil_byte_surf(d)) != NULL)
+        layout = 2;
     if (!d || !prepare_packed_depth(d, layout))
         return NULL;
     s_st.stencil_samples++;
@@ -239,6 +274,11 @@ static VkImageView get_packed_depth_texture(const Nv2aTexture *t, int cube,
         }
     }
     views[1] = *stencil;
+    if (byte_surf) {
+        if (byte_surf->msaa_dirty)
+            surf_resolve(byte_surf);
+        views[1] = byte_surf->srv;
+    }
     for (i = 0; i < 4; i++)
         rs_srv(VKD_STAGE_PS, i, VK_NULL_HANDLE);
     s_fragment.srv_valid = 0;
@@ -434,7 +474,8 @@ static int depth_still_current(const Depth *d)
     if (!d->bound_gen || d->bound_gen + 1 < s_gen)
         return 0;
     for (i = 0; i < s_nsurf; i++)
-        if (s_surf[i].tex && s_surf[i].va == d->va && s_surf[i].wserial > d->zserial)
+        if (s_surf[i].tex && s_surf[i].va == d->va && s_surf[i].wserial > d->zserial &&
+            s_surf[i].wserial != d->sbyte_serial)
             return 0;
     return 1;
 }

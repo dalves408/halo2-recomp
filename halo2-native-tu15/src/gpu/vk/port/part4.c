@@ -964,6 +964,24 @@ static void depth_written(Depth *depth)
         depth->packed_valid = 0;
 }
 
+/* While the player is invisible Halo 2 works out the patchy fog early and keeps its amount in the depth buffer's
+ * spare byte: a draw to the depth buffer's address as a colour target that writes blue only (the stencil byte of
+ * Z24S8). The depth stays what it is; get_packed_depth_texture hands that byte to the fog's draw (issue #102: read
+ * as "memory reused as colour", the fog was gone for as long as the camouflage lasted). */
+static void note_stencil_byte(const Nv2aRenderState *rs)
+{
+    int i;
+    if (!rs || !s_cur || s_cur->bpp != 4 || rs->color_mask != 0x00000001u)
+        return;
+    for (i = 0; i < s_ndepth; i++)
+        if (s_depth[i].tex && s_depth[i].va == s_cur->va) {
+            s_depth[i].sbyte_serial = s_cur->wserial;
+            s_depth[i].sbyte_gen = s_gen;
+            if (++s_depth[i].revision == 0)
+                s_depth[i].packed_valid = 0;
+        }
+}
+
 #define MAX_STATE 256
 /* The state lives in the cache entry itself (static storage), so a cached state keeps its address:
  * "same pointer" still means "same state" for s_fragment's bind cache. */
@@ -1466,6 +1484,8 @@ static void d3d_clear(const Nv2aSurface *s, const Nv2aRenderState *rs, uint32_t 
     }
     if (flags & 0xF3)
         clear_draw(&rect, flags, argb, zstencil, z);
+    if (s_cur_depth && (depth_flags & 2))
+        s_cur_depth->sbyte_serial = 0;
     if (s_cur_depth && depth_flags)
         depth_written(s_cur_depth);
     if (color_flags) {
@@ -1692,6 +1712,7 @@ static void d3d_draw_impl(const Nv2aSurface *s, const Nv2aBatch *b)
     rs_depth(ds, rs->stencil_ref & 0xFF);
     rs_draw(b->count, 0);
     s_cur->gpu_dirty = 1; s_cur->wserial = ++s_wserial; s_cur->write_gen = s_gen; note_depth_use();
+    note_stencil_byte(rs);
     s_cur->guest_exact = 0;
     if (s_cur_depth && depth_state_can_write(rs))
         depth_written(s_cur_depth);
@@ -2342,6 +2363,7 @@ static void d3d_xdraw_impl(const Nv2aSurface *s, const Nv2aXBatch *b)
     rs_gs(NULL);
     rs_draw(b->count, 0);
     s_cur->gpu_dirty = 1; s_cur->wserial = ++s_wserial; s_cur->write_gen = s_gen; note_depth_use();
+    note_stencil_byte(b->state);
     s_cur->guest_exact = 0;
     if (s_cur_depth && depth_state_can_write(b->state))
         depth_written(s_cur_depth);

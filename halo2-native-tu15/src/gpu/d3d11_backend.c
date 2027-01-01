@@ -1522,6 +1522,8 @@ typedef struct {
     UINT msaa_count;
     int msaa_dirty;
     uint64_t zserial;               /* s_wserial at the last draw with this depth bound */
+    uint64_t sbyte_serial;          /* wserial of the colour write that only stored its stencil byte (note_stencil_byte) */
+    uint32_t sbyte_gen;             /* s_gen of that write */
     uint32_t bound_gen;             /* s_gen of that draw */
     uint32_t used_pitch, used_w, used_h; /* guest pitch and logical size it was last bound with */
 } Depth;
@@ -4322,21 +4324,37 @@ static const char s_depth_argb_hlsl[] =
     " (z >> 16) & 255u) / 255.0f;\n"
     "}\n";
 
-static ID3D11ComputeShader *s_depth_packed_cs, *s_depth_argb_cs;
-static int s_depth_packed_failed, s_depth_argb_failed;
+/* Layout 2: layout 1 with the stencil byte a colour write stored there (note_stencil_byte). */
+static const char s_depth_argb_byte_hlsl[] =
+    "Texture2D<float> depth_tex : register(t0);\n"
+    "Texture2D<float4> byte_tex : register(t1);\n"
+    "RWTexture2D<float4> packed_tex : register(u0);\n"
+    "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {\n"
+    "  uint w, h; packed_tex.GetDimensions(w, h);\n"
+    "  if (id.x >= w || id.y >= h) return;\n"
+    "  int3 p = int3(id.xy, 0);\n"
+    "  uint z = (uint)round(saturate(depth_tex.Load(p)) * 16777215.0f);\n"
+    "  uint bw, bh; byte_tex.GetDimensions(bw, bh);\n"
+    "  uint s = (uint)round(byte_tex.Load(int3(id.x * bw / w, id.y * bh / h, 0)).b * 255.0f);\n"
+    "  packed_tex[id.xy] = float4((z >> 8) & 255u, z & 255u, s,"
+    " (z >> 16) & 255u) / 255.0f;\n"
+    "}\n";
+
+static ID3D11ComputeShader *s_depth_packed_cs, *s_depth_argb_cs, *s_depth_argb_byte_cs;
+static int s_depth_packed_failed, s_depth_argb_failed, s_depth_argb_byte_failed;
 
 static ID3D11ComputeShader *packed_depth_cs(int layout)
 {
     ID3DBlob *code = NULL;
     HRESULT hr;
-    ID3D11ComputeShader **cs = layout ? &s_depth_argb_cs : &s_depth_packed_cs;
-    int *failed = layout ? &s_depth_argb_failed : &s_depth_packed_failed;
-    const char *src = layout ? s_depth_argb_hlsl : s_depth_packed_hlsl;
-    size_t n = layout ? sizeof s_depth_argb_hlsl - 1 : sizeof s_depth_packed_hlsl - 1;
+    ID3D11ComputeShader **cs = layout == 2 ? &s_depth_argb_byte_cs : layout ? &s_depth_argb_cs : &s_depth_packed_cs;
+    int *failed = layout == 2 ? &s_depth_argb_byte_failed : layout ? &s_depth_argb_failed : &s_depth_packed_failed;
+    const char *src = layout == 2 ? s_depth_argb_byte_hlsl : layout ? s_depth_argb_hlsl : s_depth_packed_hlsl;
+    size_t n = layout == 2 ? sizeof s_depth_argb_byte_hlsl - 1 : layout ? sizeof s_depth_argb_hlsl - 1 : sizeof s_depth_packed_hlsl - 1;
 
     if (*cs || *failed)
         return *cs;
-    if (!compile(src, n, layout ? "depth_argb" : "depth_packed", "main", "cs_5_0", &code)) {
+    if (!compile(src, n, layout == 2 ? "depth_argb_byte" : layout ? "depth_argb" : "depth_packed", "main", "cs_5_0", &code)) {
         *failed = 1;
         return NULL;
     }
@@ -4388,10 +4406,24 @@ static int prepare_packed_depth(Depth *d, int layout)
     return 1;
 }
 
+/* The colour surface that holds depth surface d's stencil byte (note_stencil_byte), while nothing wrote it since. */
+static Surf *stencil_byte_surf(const Depth *d)
+{
+    int i;
+    if (!d->sbyte_serial || d->sbyte_gen != s_gen)
+        return NULL;
+    for (i = 0; i < s_nsurf; i++)
+        if (&s_surf[i] != s_cur && s_surf[i].tex && s_surf[i].srv && s_surf[i].va == d->va &&
+            s_surf[i].wserial == d->sbyte_serial)
+            return &s_surf[i];
+    return NULL;
+}
+
 static ID3D11ShaderResourceView *get_packed_depth_texture(const Nv2aTexture *t, int cube,
                                                            unsigned levels, int layout)
 {
     Depth *d = check_depth_texture(t, cube, levels, layout ? 1 : 3);
+    Surf *byte_surf = NULL;
     ID3D11ShaderResourceView *views[2], *none[4] = { NULL, NULL, NULL, NULL };
     ID3D11ShaderResourceView **stencil;
     ID3D11UnorderedAccessView *no_uav = NULL;
@@ -4399,6 +4431,8 @@ static ID3D11ShaderResourceView *get_packed_depth_texture(const Nv2aTexture *t, 
     ID3D11Texture2D *source;
     HRESULT hr;
 
+    if (d && layout == 1 && (byte_surf = stencil_byte_surf(d)) != NULL)
+        layout = 2;
     if (!d || !prepare_packed_depth(d, layout))
         return NULL;
     s_st.stencil_samples++;
@@ -4424,6 +4458,11 @@ static ID3D11ShaderResourceView *get_packed_depth_texture(const Nv2aTexture *t, 
         }
     }
     views[1] = *stencil;
+    if (byte_surf) {
+        if (byte_surf->msaa_dirty)
+            surf_resolve(byte_surf);
+        views[1] = byte_surf->srv;
+    }
     ID3D11DeviceContext_PSSetShaderResources(s_ctx, 0, 4, none);
     s_fragment.srv_valid = 0;
     ID3D11DeviceContext_CSSetShader(s_ctx, packed_depth_cs(layout), NULL, 0);
@@ -4598,7 +4637,8 @@ static int depth_still_current(const Depth *d)
     if (!d->bound_gen || d->bound_gen + 1 < s_gen)
         return 0;
     for (i = 0; i < s_nsurf; i++)
-        if (s_surf[i].tex && s_surf[i].va == d->va && s_surf[i].wserial > d->zserial)
+        if (s_surf[i].tex && s_surf[i].va == d->va && s_surf[i].wserial > d->zserial &&
+            s_surf[i].wserial != d->sbyte_serial)
             return 0;
     return 1;
 }
@@ -7991,6 +8031,24 @@ static void depth_written(Depth *depth)
         depth->packed_valid = 0;
 }
 
+/* While the player is invisible Halo 2 works out the patchy fog early and keeps its amount in the depth buffer's
+ * spare byte: a draw to the depth buffer's address as a colour target that writes blue only (the stencil byte of
+ * Z24S8). The depth stays what it is; get_packed_depth_texture hands that byte to the fog's draw (issue #102: read
+ * as "memory reused as colour", the fog was gone for as long as the camouflage lasted). */
+static void note_stencil_byte(const Nv2aRenderState *rs)
+{
+    int i;
+    if (!rs || !s_cur || s_cur->bpp != 4 || rs->color_mask != 0x00000001u)
+        return;
+    for (i = 0; i < s_ndepth; i++)
+        if (s_depth[i].tex && s_depth[i].va == s_cur->va) {
+            s_depth[i].sbyte_serial = s_cur->wserial;
+            s_depth[i].sbyte_gen = s_gen;
+            if (++s_depth[i].revision == 0)
+                s_depth[i].packed_valid = 0;
+        }
+}
+
 #define MAX_STATE 256
 typedef struct { uint32_t key[5]; ID3D11BlendState *bs; } BlendEntry;
 typedef struct { uint32_t key[10]; ID3D11DepthStencilState *ds; } DsEntry;
@@ -8500,6 +8558,8 @@ static void d3d_clear(const Nv2aSurface *s, const Nv2aRenderState *rs, uint32_t 
     if (s_cur_depth && (flags & 3) && rect.left == 0 && rect.top == 0 &&
         (uint32_t)rect.right == s_cur->pw && (uint32_t)rect.bottom == s_cur->ph)
         s_cur_depth->initialized |= flags & 3;
+    if (s_cur_depth && (depth_flags & 2))
+        s_cur_depth->sbyte_serial = 0;
     if (s_cur_depth && depth_flags)
         depth_written(s_cur_depth);
     if (color_flags) {
@@ -8704,6 +8764,7 @@ static void d3d_draw_impl(const Nv2aSurface *s, const Nv2aBatch *b)
     ID3D11DeviceContext_OMSetDepthStencilState(s_ctx, ds, rs->stencil_ref & 0xFF);
     ID3D11DeviceContext_Draw(s_ctx, b->count, 0);
     s_cur->gpu_dirty = 1; s_cur->wserial = ++s_wserial; s_cur->write_gen = s_gen; note_depth_use();
+    note_stencil_byte(rs);
     s_cur->guest_exact = 0;
     if (s_cur_depth && depth_state_can_write(rs))
         depth_written(s_cur_depth);
@@ -9360,6 +9421,7 @@ static void d3d_xdraw_impl(const Nv2aSurface *s, const Nv2aXBatch *b)
     ID3D11DeviceContext_GSSetShader(s_ctx, NULL, NULL, 0);
     ID3D11DeviceContext_Draw(s_ctx, b->count, 0);
     s_cur->gpu_dirty = 1; s_cur->wserial = ++s_wserial; s_cur->write_gen = s_gen; note_depth_use();
+    note_stencil_byte(b->state);
     s_cur->guest_exact = 0;
     if (s_cur_depth && depth_state_can_write(b->state))
         depth_written(s_cur_depth);
@@ -11198,6 +11260,7 @@ static int d3d_submit_vertex_draw(const Nv2aSurface *s, const Nv2aXVsBatch *b)
     } else
     ID3D11DeviceContext_DrawIndexed(s_ctx, b->nindices, ioff / 4u, 0);
     s_cur->gpu_dirty = 1; s_cur->wserial = ++s_wserial; s_cur->write_gen = s_gen; note_depth_use();
+    note_stencil_byte(b->xb.state);
     s_cur->guest_exact = 0;
     if (s_cur_depth && depth_state_can_write(b->xb.state))
         depth_written(s_cur_depth);
