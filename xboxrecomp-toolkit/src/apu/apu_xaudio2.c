@@ -576,6 +576,8 @@ int xa2_queued_samples(void)
     return (int)state.BuffersQueued * XA2_BUF_SAMPLES + g_xa2_fill;
 }
 
+int xa2_burst_samples(void) { return 0; }
+
 /* Mark the coming dry spell as already seen; the first call that finds
  * buffers queued again clears it, so later dry spells count as before. */
 void xa2_expect_drain(void)

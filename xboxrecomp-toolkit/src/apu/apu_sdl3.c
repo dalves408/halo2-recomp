@@ -224,6 +224,8 @@ int xa2_queued_samples(void)
     return bytes / SDLA_FRAME_BYTES;
 }
 
+int xa2_burst_samples(void) { return 0; }
+
 void xa2_expect_drain(void)
 {
     g_dry = 1;

@@ -48,6 +48,10 @@ int xa2_queued_samples(void);
  * the dry spell that follows is not an underrun. */
 void xa2_expect_drain(void);
 
+/* Samples to keep queued on top of the pacing marks: what the device takes
+ * at once beyond one buffer (apu_burst.h). 0 on XAudio2 and SDL3. */
+int xa2_burst_samples(void);
+
 /* Pacing marks in samples for count buffers of buf_samples, fed one period
  * (period samples) at a time. A period is submitted only while queued <
  * high, so high is capped where that period could fill a buffer the voice

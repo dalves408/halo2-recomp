@@ -4,9 +4,10 @@
  * The xa2_* contract of apu_xaudio2.h on macOS and Linux: the APU frame
  * thread hands over one EP period (256 stereo frames) at a time, and the
  * device queue paces it (mcpx_apu_pace_step reads xa2_queued_samples).
- * SDL's push API (SDL_QueueAudio) is the queue; its device thread pulls one
- * device buffer per callback and pads a short pull with silence, which is
- * why the pacing marks keep at least one device buffer queued.
+ * A ring is the queue; SDL's device thread pulls one device buffer per
+ * callback and pads a short pull with silence, which is why the pacing
+ * marks keep at least one device buffer queued. The callback also measures
+ * how much the device takes at once (apu_burst.h): Bluetooth needs more.
  *
  * Headless runs (RECOMP_HEADLESS=1) use SDL's "dummy" driver unless
  * SDL_AUDIODRIVER is already set: it drains the queue in real time without
@@ -20,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "apu_xaudio2.h"
+#include "apu_burst.h"
 
 #if !defined(_WIN32) && !defined(XBOXRECOMP_SDL3)
 
@@ -49,6 +51,13 @@ static uint64_t  g_samples_queued;  /* samples handed to the queue, ever */
 static int       g_dry;
 static int64_t   g_underrun_logged_ms;
 
+/* The queue. Both sides hold SDL's device lock (the callback runs under it). */
+#define RING_SAMPLES 32768
+static int16_t   g_ring[RING_SAMPLES][SDLA_CHANNELS];
+static unsigned  g_ring_in, g_ring_out;     /* samples ever put in and taken out */
+static ApuBurst  g_burst;
+static volatile int g_burst_samples;
+
 static int env_int(const char *name, int def, int lo, int hi)
 {
     const char *e = getenv(name);
@@ -65,6 +74,42 @@ static int64_t now_ms(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void SDLCALL pull(void *user, Uint8 *out, int len)
+{
+    struct timespec ts;
+    int n = len / (SDLA_CHANNELS * (int)sizeof(int16_t)), have = (int)(g_ring_in - g_ring_out), at, part;
+    (void)user;
+    if (have > n) have = n;
+    at = (int)(g_ring_out % RING_SAMPLES);
+    part = have < RING_SAMPLES - at ? have : RING_SAMPLES - at;
+    memcpy(out, g_ring[at], (size_t)part * sizeof g_ring[0]);
+    memcpy(out + (size_t)part * sizeof g_ring[0], g_ring[0], (size_t)(have - part) * sizeof g_ring[0]);
+    memset(out + (size_t)have * sizeof g_ring[0], 0, (size_t)len - (size_t)have * sizeof g_ring[0]);
+    g_ring_out += (unsigned)have;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    g_burst_samples = apu_burst_pull(&g_burst, (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000, n);
+}
+
+int xa2_burst_samples(void)
+{
+    static int said;
+    int b = g_burst_samples;
+    if (b > said) {                           /* it moves by one pull now and then */
+        said = b;
+        fprintf(stderr, "[SDL2] the device takes more at once: %.0f ms more kept ready\n", 1000.0 * b / SDLA_SAMPLE_RATE);
+    }
+    return b;
+}
+
+static int ring_queued(void)
+{
+    int n;
+    SDL_LockAudioDevice(g_dev);
+    n = (int)(g_ring_in - g_ring_out);
+    SDL_UnlockAudioDevice(g_dev);
+    return n;
 }
 
 int xa2_init(void)
@@ -103,7 +148,10 @@ int xa2_init(void)
     want.format   = AUDIO_S16SYS;
     want.channels = SDLA_CHANNELS;
     want.samples  = (Uint16)g_buf_samples;
-    want.callback = NULL;                       /* push: SDL_QueueAudio */
+    want.callback = pull;
+    g_ring_in = g_ring_out = 0;
+    memset(&g_burst, 0, sizeof g_burst);
+    g_burst_samples = 0;
 
     /* No format changes allowed: the mixer's 48 kHz s16 stereo is what the
      * queue takes, and SDL converts for the device if it has to. */
@@ -142,7 +190,6 @@ void xa2_shutdown(void)
 {
     if (g_dev) {
         SDL_PauseAudioDevice(g_dev, 1);
-        SDL_ClearQueuedAudio(g_dev);
         SDL_CloseAudioDevice(g_dev);
         g_dev = 0;
     }
@@ -170,11 +217,18 @@ int xa2_is_active(void)
 int xa2_submit_samples(const int16_t *samples, int num_samples)
 {
     if (!g_initialized || !g_dev || num_samples <= 0) return 0;
-    if (SDL_QueueAudio(g_dev, samples,
-                       (Uint32)num_samples * SDLA_CHANNELS * sizeof(int16_t)) != 0) {
-        fprintf(stderr, "[SDL2] SDL_QueueAudio failed: %s\n", SDL_GetError());
-        return 0;
+    SDL_LockAudioDevice(g_dev);
+    if (g_ring_in - g_ring_out + (unsigned)num_samples > RING_SAMPLES) {
+        SDL_UnlockAudioDevice(g_dev);
+        return 0;                               /* never: the pacing stops far below */
     }
+    {
+        int at = (int)(g_ring_in % RING_SAMPLES), part = num_samples < RING_SAMPLES - at ? num_samples : RING_SAMPLES - at;
+        memcpy(g_ring[at], samples, (size_t)part * sizeof g_ring[0]);
+        memcpy(g_ring[0], samples + part * SDLA_CHANNELS, (size_t)(num_samples - part) * sizeof g_ring[0]);
+        g_ring_in += (unsigned)num_samples;
+    }
+    SDL_UnlockAudioDevice(g_dev);
     g_frames_written++;
     g_samples_queued += (uint64_t)num_samples;
     return 1;
@@ -199,11 +253,11 @@ int xa2_get_buffer_count(void)
  * (the frame thread pausing) is not one. */
 int xa2_queued_samples(void)
 {
-    Uint32 bytes;
+    int n;
 
     if (!g_initialized || !g_dev) return 0;
-    bytes = SDL_GetQueuedAudioSize(g_dev);
-    if (bytes == 0 && g_frames_written > 0) {
+    n = ring_queued();
+    if (n == 0 && g_frames_written > 0) {
         if (!g_dry) {
             int64_t now = now_ms();
             g_dry = 1;
@@ -216,7 +270,7 @@ int xa2_queued_samples(void)
     } else {
         g_dry = 0;
     }
-    return (int)(bytes / (SDLA_CHANNELS * sizeof(int16_t)));
+    return n;
 }
 
 void xa2_expect_drain(void)
@@ -236,7 +290,7 @@ uint64_t xa2_samples_played(void)
     uint64_t queued;
 
     if (!g_initialized || !g_dev) return 0;
-    queued = SDL_GetQueuedAudioSize(g_dev) / (SDLA_CHANNELS * sizeof(int16_t));
+    queued = (uint64_t)ring_queued();
     return g_samples_queued > queued ? g_samples_queued - queued : 0;
 }
 

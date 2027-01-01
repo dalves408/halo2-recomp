@@ -1063,7 +1063,7 @@ int64_t mcpx_apu_pace_step(MCPXAPUState *d, int64_t now_us)
     if (xa2_is_active()) {
         int q    = xa2_queued_samples();
         int low  = d->monitor.queued_bytes_low / SAMPLE_BYTES;
-        int high = d->monitor.queued_bytes_high / SAMPLE_BYTES;
+        int high = d->monitor.queued_bytes_high / SAMPLE_BYTES + xa2_burst_samples();   /* low stays: it is what is left after a burst */
 
         if (q < high || q < d->pace_q_seen || d->pace_drain_us == 0) {
             d->pace_drain_us = now_us;
