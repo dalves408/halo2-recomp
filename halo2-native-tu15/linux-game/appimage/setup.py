@@ -275,6 +275,22 @@ def running_image():
     return Path(image).resolve() if image and Path(image).is_file() else None
 
 
+def portable_folder():
+    """The AppImage standard's portable folder, <AppImage>.home beside it, when it is there (issue #108): the game goes
+    straight into it. A game already installed beside the AppImage stays where it is (AppRun does the same)."""
+    image = os.environ.get('APPIMAGE')
+    if MODE != 'game' or not image or not Path(image).is_file() or not Path(image + '.home').is_dir():
+        return None
+    home = Path(image + '.home').resolve()
+    return home if installed_game(home) or not installed_game(Path(image).resolve().parent) else None
+
+
+def runs_here(dest):
+    """This AppImage plays the game in dest: it is in that folder, or dest is its portable folder. No copy is needed."""
+    image = running_image()
+    return bool(image) and Path(dest).resolve() in (image.parent, portable_folder())
+
+
 def disc_folders(dest=None):
     """Where disc images are looked for: beside the AppImage, the folder it was started from, the install folder."""
     out = []
@@ -405,8 +421,7 @@ def usable_as_is(dest):
         return True
     if not dest.is_dir():
         return False
-    image = running_image()
-    if image and dest.resolve() == image.parent:
+    if runs_here(dest):
         return True
     return installed_game(dest) or all(own_entry(e.name) for e in dest.iterdir())
 
@@ -933,7 +948,7 @@ class Installer:
         image = running_image()
         if not image:
             return None
-        if image.parent == dest:
+        if runs_here(dest):
             return image
         target = dest / IMAGE_NAME
         tmp = dest / (IMAGE_NAME + '.part')
@@ -1142,7 +1157,7 @@ def start_game(dest):
     dest = Path(dest)
     program = dest / IMAGE_NAME
     image = running_image()
-    if image and image.parent == dest:
+    if runs_here(dest):
         program = image
     env = host_env()
     for key in ('APPIMAGE', 'APPDIR', 'ARGV0', 'OWD', 'H2_GAME_ISO', 'H2_MAPPACK_ISO'):
@@ -1266,7 +1281,7 @@ def headless(args):
             print('[SETUP] ' + w, flush=True)
         image = running_image()
         print('[SETUP] done. To %s, start %s' % ('run the server' if MODE == 'server' else 'play',
-                                               image if image and image.parent == dest else dest / IMAGE_NAME), flush=True)
+                                               image if runs_here(dest) else dest / IMAGE_NAME), flush=True)
         return 0
     except (OSError, ValueError, InterruptedError) as exc:
         print('[SETUP] ' + str(exc), file=sys.stderr, flush=True)
@@ -1540,8 +1555,10 @@ def gui(start_folder):
             label('Choose the install folder', 20)
             label('Install into an empty folder, the folder this AppImage is in, or an existing ' +
                   ('Halo 2 Server' if MODE == 'server' else 'Halo 2 Recomp') + ' folder (Setup keeps the game files '
-                  'already there). Setup puts a copy of the AppImage in it: start that one' +
-                  (' to run the server.' if MODE == 'server' else ' to play.'))
+                  'already there). ' + ('The .home folder beside this AppImage is its portable folder: the game goes '
+                  'into it, and you keep starting this AppImage.' if portable_folder() else
+                  'Setup puts a copy of the AppImage in it: start that one' +
+                  (' to run the server.' if MODE == 'server' else ' to play.')))
             ttk.Entry(body, textvariable=destination).pack(fill='x', pady=(4, 8))
             row = tk.Frame(body, bg=c['BG'])
             row.pack(fill='x')
@@ -1685,7 +1702,7 @@ def gui(start_folder):
         else:
             label('Halo 2 is ready', 20)
             label('Halo 2 Recomp is installed in:\n' + destination.get())
-            label('To play, start ' + IMAGE_NAME + ' in that folder' +
+            label('To play, start ' + (running_image().name if runs_here(Path(destination.get())) else IMAGE_NAME + ' in that folder') +
                   (', or Halo 2 in the application menu.' if menu.get() else '.'))
             if has_steam and steam.get():
                 label('In Steam' + (' and the Steam Deck\'s Game Mode' if deck else '') +
@@ -1890,11 +1907,14 @@ def gui(start_folder):
 
 
 def default_folder():
-    """The AppImage's own folder when the game is installed there, else ~/Games/Halo 2 Recomp."""
+    """The AppImage's portable folder (<AppImage>.home), its own folder when the game is installed there, else
+    ~/Games/Halo 2 Recomp."""
     if MODE == 'service':
         return SERVICE_DIR
     if os.environ.get('H2_DIR'):
         return Path(os.environ['H2_DIR'])
+    if portable_folder():
+        return portable_folder()
     image = running_image()
     if image and installed_game(image.parent):
         return image.parent

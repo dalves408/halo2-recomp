@@ -26,6 +26,12 @@ SHARE="$HERE/usr/share/halo2-recomp"
 PY="$HERE/usr/python/bin/python3"
 SELF=${APPIMAGE:-$HERE/AppRun}
 OWN=$(dirname "$SELF")
+# The AppImage standard's portable folder (issue #108): a folder <this AppImage's name>.home beside it holds the whole
+# game: no second folder in it, no copy of the AppImage. A game already installed beside the AppImage stays where it is
+# (setup.py: portable_folder).
+if [ -n "$APPIMAGE" ] && [ -d "$APPIMAGE.home" ] && { [ -f "$APPIMAGE.home/game_files/default.xbe" ] || [ ! -f "$OWN/game_files/default.xbe" ]; }; then
+    OWN=$APPIMAGE.home
+fi
 
 # ---- the options (--setup, --settings and --play are AppRun's own: not passed on to the game) ----
 MODE=auto
@@ -70,6 +76,8 @@ Halo 2 Recomp: the original Xbox Halo 2 (title update 1.5), native on Linux.
 
 The disc images (.iso, .xiso, or a folder with the disc's files) are found by themselves when they are beside the
 AppImage, in the current folder or in the install folder. Saves, settings and logs stay in the install folder.
+
+Portable: make a folder named $(basename "$SELF").home beside the AppImage, and the game is installed in it.
 EOF
     exit 0
 fi

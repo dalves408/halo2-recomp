@@ -89,6 +89,9 @@ Vulkan; from 1.2.2). Make it executable (`chmod +x`, or Properties > Permissions
   themselves. It can also add Halo 2 to the application menu and to Steam (Library >
   Non-Steam, with its artwork), and install the hi-res texture pack. With no desktop it installs
   into its own folder with no questions; `--help` lists the options.
+- **Portable folder** (from the release after 1.2.9): make a folder beside the AppImage, named like it plus `.home`
+  (`Halo2-Recomp-1.2.9-x86_64.AppImage.home`). Setup then puts the game, its saves, settings and textures in there, and
+  the game starts from there.
 - **Halo 2 Settings** (from 1.2.5): what `config.exe` is on Windows, in the application menu: all settings, the
   controls, the Xbox Live identity, the Map Pack and Vista discs, and the Map Pack's bonus videos. The AppImage's
   `--settings` opens it too. On a Steam Deck it is in Desktop Mode only; Setup does not add it to Steam.
