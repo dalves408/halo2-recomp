@@ -1658,3 +1658,12 @@ patch(p74, "loc_0006706C: ;\n    SET_LO8(ecx, MEM8(ebx + 0x10C));\n",
       "loc_0006706C: ;\n    SET_LO8(ecx, h2_server_team(MEM32(ebp + 8), ebx, MEM8(ebx + 0x10C)));   /* hand hook: patch 74 */\n",
       "h2_server_team(MEM32(ebp + 8), ebx, MEM8(ebx + 0x10C))")
 patch(p74, "#include <math.h>\n", "#include <math.h>\n\nuint32_t h2_server_team(uint32_t s, uint32_t p, uint32_t team);\n", "uint32_t h2_server_team(uint32_t s, uint32_t p, uint32_t team);")
+
+# 76. A dedicated server's bot goes out of the session while a person needs its place (src/h2_server.c, bots_room): where the
+#     game goes over the four local users (esi: the user, eax: how far that user is in the session), such a bot reads as
+#     nobody, and the game takes the player out itself, in the lobby and in a match.
+p76 = find("void sub_00066850(void)\n{")
+patch(p76, "loc_000668FD: ;\n    ecx = MEM32(ebp);\n",
+      "loc_000668FD: ;\n    eax = h2_server_user_state(esi, eax);   /* hand hook: patch 76 */\n    ecx = MEM32(ebp);\n",
+      "eax = h2_server_user_state(esi, eax);")
+patch(p76, "#include <math.h>\n", "#include <math.h>\n\nuint32_t h2_server_user_state(uint32_t pad, uint32_t state);\n", "uint32_t h2_server_user_state(uint32_t pad, uint32_t state);")

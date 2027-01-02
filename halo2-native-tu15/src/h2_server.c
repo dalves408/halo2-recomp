@@ -106,6 +106,8 @@ static void vote_from_set(const char *v)
 }
 /* [server] even_teams=1: in team games the server puts the players who join on the smaller of red and blue (even_tick) */
 static int s_even_teams;
+/* [server] min_with_bots=1: the bots who stay in the match count for min_players too (at least one person has to be in) */
+static int s_min_with_bots;
 /* the vote chose something that is not in the playlist: it is played in place of s_list[s_list_at] (s_list_cs) */
 static volatile LONG s_voted;
 /* Weapons (GitHub issue #95): for the whole playlist, [server] start_weapon, second_weapon, map_weapons and ban_weapons;
@@ -472,12 +474,14 @@ static const SrvIniKey s_ini_keys[] = {
     { "server", "name", "", "The server's name in the System Link game list (empty: asked on the first start,\n"
                             "; or the H2_SERVER_NAME setting)." },
     { "server", "min_players", "1", "Players from other machines needed before a match starts (1-15)." },
+    { "server", "min_with_bots", "0", "1: the bots in the lobby count for min_players too, with at least one person in it." },
     { "server", "start_delay", "15", "Seconds in the lobby, once enough players are in, before the countdown." },
     { "server", "countdown", "10", "The start countdown, in seconds (3 or more)." },
     { "server", "host", "spectator", "The server's own player: spectator (never spawns) or bot (then it has one of the\n"
                                      "; bots' names, and name stays the game's name in the System Link game list)." },
     { "server", "bots", "0", "Bot players on this machine, 0-4 (with 4 the server's own player is a bot too)." },
-    { "server", "bot_limit", "16", "No more bots join once the lobby has this many players (2-16)." },
+    { "server", "bot_limit", "16", "Bots fill up to this many players, the server's own one counted, and leave as people\n"
+                                  "; join, in the lobby and during a match (2-16)." },
     { "server", "bot_difficulty", "auto", "The bots' skill: auto (each PC's level goes up while humans out-score the bots\n"
                                           "; and down slowly while the bots win), easy, normal, heroic, legendary, mythic\n"
                                           "; (past what a person can do: faster reactions and turns), mixed (easy to\n"
@@ -670,6 +674,7 @@ static void load_config(void)
     if (s_bots < 0) s_bots = 0;
     if (s_bots > 4) s_bots = 4;
     s_bot_limit = GetPrivateProfileIntA("server", "bot_limit", 16, s_ini);
+    s_min_with_bots = GetPrivateProfileIntA("server", "min_with_bots", 0, s_ini) ? 1 : 0;
     if (s_bot_limit < 2) s_bot_limit = 2;
     if (s_bot_limit > 16) s_bot_limit = 16;
     {   /* [server] bot_difficulty: h2_bot.c picks each bot's level from it at every match start. At the start the
@@ -1576,6 +1581,7 @@ static void own_team_set(uint32_t k, int team)
     if (p < 4 && MEM32(0x55D770 + p * 0xC74 + 0x1FC) != (uint32_t)team) MEM32(0x55D770 + p * 0xC74 + 0x1FC) = (uint32_t)team;
 }
 
+static volatile LONG s_bot_out;
 static void balance_teams(void)
 {
     static DWORD t;
@@ -1601,6 +1607,7 @@ static void balance_teams(void)
         char nm[20];
         if (!MEM16(u)) continue;
         if (k == 0 && s_bots < 4) continue;        /* the server's own player, not a bot: left alone */
+        if (s_bot_out >> k & 1) continue;          /* out: a person has its place */
         want = cnt[1] < cnt[0] ? 1 : 0;
         cnt[want]++;
         own_team_set(k, want);
@@ -1743,6 +1750,7 @@ static uint32_t local_players(void)
     uint32_t n = MEM32(0x56B000);
     return n >= 1 && n <= 4 ? n : 1;
 }
+static uint32_t session_mine(void);
 
 /* a request to the bots (h2_bot.c reads data\addbot.txt every 0.5 s, then deletes it) */
 int h2_bot_add_busy(void);
@@ -1869,6 +1877,101 @@ static void vote_off(const char *why)
     if (s_vote_st == VOTE_ON) { h2_vote_tell(-1); srv_log("vote: off (%s)\n", why); }
     InterlockedExchange(&s_vote_st, VOTE_NO);
 }
+/* ---- a bot out of the game while people need its place: in the lobby and in the middle of a match, once the person has been
+ * in for BOT_CUSHION ---- The pad stays signed in; the game is told there is no such local user (gen patch 76, where sub_00066850
+ * goes over the four), so the host takes that player out of the session by its own way for one who signs out: in the
+ * lobby and in a match. Taken back, the game adds the player again. */
+static volatile LONG s_bot_out;             /* bits: pads 1-3 whose bot is out */
+uint32_t h2_server_user_state(uint32_t pad, uint32_t state)
+{
+    return s_on == 1 && pad >= 1 && pad < 4 && (s_bot_out >> pad & 1) ? 0 : state;
+}
+/* the session's players from this PC: a bot that is out is not one */
+static uint32_t session_mine(void)
+{
+    uint32_t s = MEM32(0x535F34), k, n = 0, mask;
+    if (s_join || !s_bot_out || !s || MEM32(s + 0x741C) == 0) return local_players();
+    mask = MEM32(s + 0x111C);
+    for (k = 0; k < 16; k++)
+        if ((mask >> k & 1) && MEM32(s + 0x1124 + k * 0x13C) == MEM32(s + 0x1124)) n++;
+    return n ? n : 1;
+}
+#define BOT_CUSHION 7000                    /* ms a person has to be in before a bot goes */
+/* people who are really in: connected for BOT_CUSHION and heard in the last 2 s (the game keeps a player whose connection
+ * broke for 17 s), and in a match with a body on the map since (one who waits for the
+ * next round has none: 20 s are enough then). *all: everybody who is connected */
+int nvlink_mac_ago(const uint8_t mac[6]);       /* nvnet_link.c */
+static int player_heard(uint32_t slot);      /* h2_server_web.inc */
+static int people_settled(DWORD now, int match, int *all)
+{
+    static struct { uint32_t id; DWORD since; int body, said; } w[16];
+    uint32_t s = MEM32(0x535F34), mask, k, pool = MEM32(0x4F54F4), data = 0, size = 0, hw = 0;
+    int n = 0;
+    *all = 0;
+    if (!s || MEM32(s + 0x741C) == 0) { memset(w, 0, sizeof w); return 0; }
+    mask = MEM32(s + 0x111C);
+    if (match && pool) { size = MEM32(pool + 0x24); hw = MEM32(pool + 0x38); data = MEM32(pool + 0x44); }
+    for (k = 0; k < 16; k++) {
+        uint32_t id = MEM32(s + 0x1124 + k * 0x13C);
+        if (!(mask >> k & 1) || id == MEM32(s + 0x1124)) { w[k].since = 0; continue; }
+        if (!w[k].since || w[k].id != id) { w[k].id = id; w[k].since = now ? now : 1; w[k].body = w[k].said = 0; }
+        ++*all;
+        if (data && size == 0x21C && k < hw && MEM16(data + k * size) && MEM32(data + k * size + 0x2C) != 0xFFFFFFFFu) w[k].body = 1;
+        if (w[k].said || (now - w[k].since >= BOT_CUSHION && (!match || w[k].body || now - w[k].since >= 20000) && player_heard(k))) {
+            w[k].said = 1;
+            n++;
+        }
+    }
+    return n;
+}
+/* the bot to go: in a team game one of the side with more players, else the last one. -1: none */
+static int bot_to_go(void)
+{
+    uint32_t s = MEM32(0x535F34), mask = MEM32(s + 0x111C), k, me = MEM32(s + 0x1124);
+    int c[2] = { 0, 0 }, slot[4] = { -1, -1, -1, -1 }, p, t, best = -1;
+    for (k = 0; k < 16; k++) {
+        if (!(mask >> k & 1)) continue;
+        t = MEM8(s + 0x1138 + k * 0x13C + 0x90 + 0x7C);
+        if (MEM32(s + 0x1124 + k * 0x13C) == me)
+            for (p = 1; p < 4; p++) if (MEM32(s + 0x154 + MEM32(s + 0x72D8) * 0x10C + p * 4) == k) slot[p] = t;
+        if (t < 2 && (k || s_bots >= 4)) c[t]++;   /* slot 0: the server's own player */
+    }
+    for (p = 3; p > 0; p--) {
+        if (slot[p] < 0 || (s_bot_out >> p & 1)) continue;
+        if (best < 0) best = p;
+        else if (s_team_game && slot[p] < 2 && slot[best] < 2 && slot[p] != slot[best] && c[slot[p]] > c[slot[best]]) best = p;
+    }
+    return best;
+}
+/* srv_thread, in the lobby and in a match. Returns the players who count for the start (min_with_bots=1: the bots who stay
+ * too); *wait: 1 while a person is still being checked or a bot has to go */
+static int bots_room(DWORD now, int match, int *wait)
+{
+    static DWORD gone_t, steady;
+    static int last = -1;
+    int all, people = people_settled(now, match, &all), have = (int)session_mine() - 1, most = s_bots > 3 ? 3 : s_bots;
+    int want = s_bot_limit - 1 - people, after = s_bot_limit - 1 - all, p;
+    if (want > 14 - people) want = 14 - people;     /* one seat stays free for the next person */
+    if (after > 14 - all) after = 14 - all;
+    want = want < 0 ? 0 : want > most ? most : want;
+    after = after < 0 ? 0 : after > most ? most : after;
+    if (all != last) { last = all; steady = now; }
+    *wait = have > after;
+    if (have > want && now - gone_t > 1000 && !h2_bot_add_busy() && (p = bot_to_go()) > 0) {
+        InterlockedOr(&s_bot_out, 1 << p);
+        gone_t = now;
+        srv_log("bots: %d %s in the %s, bot limit %d: bot %d leaves to make room\n", people, people == 1 ? "person" : "people",
+                match ? "match" : "lobby", s_bot_limit, p);
+    } else if (!match && have < want && s_bot_out && now - steady > 8000 && now - gone_t > 2000) {
+        for (p = 1; p < 4 && !(s_bot_out >> p & 1); p++) ;
+        InterlockedAnd(&s_bot_out, ~(1 << p));
+        gone_t = now;
+        srv_log("bots: %d %s in the lobby, bot limit %d: room for %d bot(s), bot %d is back\n", people,
+                people == 1 ? "person" : "people", s_bot_limit, want, p);
+    }
+    return all + (s_min_with_bots && all ? have < after ? have : after : 0);
+}
+
 /* srv_thread, in the lobby: too few players: the lobby says so (s_wait_need above), and a line on the screens of those in
  * it when the count changes and every 30 s (not to the machines that only list the server) */
 static void wait_tell(DWORD now, int people)
@@ -2333,15 +2436,16 @@ static DWORD WINAPI srv_thread(void *arg)
             }
         }
         if (cur == 14 && s_setup_done && !s_want_start) {
-            uint32_t pl = lobby_players(), mine = local_players(), others = pl > mine ? pl - mine : 0;   /* bots don't count */
+            uint32_t pl = lobby_players(), mine = session_mine(), others = pl > mine ? pl - mine : 0;
+            int bot_wait = 0, count = bots_room(now, 0, &bot_wait);   /* the players who count for min_players */
             if (s_vote_st != VOTE_ON) lack_tell(now);
-            wait_tell(now, (int)others);
+            wait_tell(now, count);
             if (pl != last_players) { srv_log("lobby: %u player(s), %u joined, %u on this PC\n", pl, others, mine); last_players = pl; }
             s_enough_at = enough_since ? (LONG)(enough_since + s_start_delay * 1000 - now) : -1;
-            if (vote_tick(now, (int)others, &enough_since)) s_enough_at = (LONG)(s_vote_end - now) + 8000;
-            else if ((int)others >= s_min_players) {
+            if (vote_tick(now, count, &enough_since)) s_enough_at = (LONG)(s_vote_end - now) + 8000;
+            else if (count >= s_min_players) {
                 if (!enough_since) { enough_since = now; srv_log("enough players: starting in %d s\n", s_start_delay); }
-                else if ((LONG)(now - enough_since) >= s_start_delay * 1000 && !lack_out(now)) InterlockedExchange(&s_want_start, 1);
+                else if ((LONG)(now - enough_since) >= s_start_delay * 1000 && !bot_wait && !lack_out(now)) InterlockedExchange(&s_want_start, 1);
             } else if (enough_since) { enough_since = 0; srv_log("not enough players any more: waiting\n"); }
         }
         /* a player in the lobby without this map (no Map Pack, 2026-12-08: the user asked for maps players don't
@@ -2362,22 +2466,16 @@ static DWORD WINAPI srv_thread(void *arg)
             (LONG)(now - bal_t) >= 0) {
             /* bots make room for people: with N people in the lobby the bots (pads 2-4) fill it up to bot_limit
              * players, the server's own player counted, and one seat always stays free for the next person (16 at
-             * most). One bot leaves at a time (B in the lobby); one joins back once the count of people has held
-             * for 8 s. Only between matches: no one joins a match under way. */
-            uint32_t pl = lobby_players(), mine = local_players();
-            int people = pl > mine ? (int)(pl - mine) : 0, have = (int)mine - 1;
+             * most). bots_room takes them out and back; here only those who never signed in join. */
+            uint32_t pl = lobby_players(), mine = session_mine();
+            int people = pl > mine ? (int)(pl - mine) : 0, have = (int)local_players() - 1;
             int want = s_bots > 3 ? 3 : s_bots, fit = s_bot_limit - 1 - people, seat = 16 - 2 - people;
             if (fit > seat) fit = seat;
             if (want > fit) want = fit;
             if (want < 0) want = 0;
             if (people != bal_people) { bal_people = people; bal_since = now; add_fails = 0; }
             if (pl && !h2_bot_add_busy()) {
-                if (have > want) {
-                    bot_cmd("leave", 0);
-                    srv_log("bots: %d %s in the lobby, bot limit %d: bot %d leaves to make room\n", people,
-                            people == 1 ? "person" : "people", s_bot_limit, have);
-                    bal_t = now + 2500;
-                } else if (have < want && now - bal_since > 8000 && add_fails < 3) {
+                if (have < want && now - bal_since > 8000 && add_fails < 3) {
                     bot_cmd("lobbyadd %d", want);
                     srv_log("bots: %d %s in the lobby, bot limit %d: room for %d bot(s), bot %d joins\n", people,
                             people == 1 ? "person" : "people", s_bot_limit, want, have + 1);
@@ -2385,12 +2483,13 @@ static DWORD WINAPI srv_thread(void *arg)
                 }
             }
         }
+        if (cur == 231 && ever_lobby && !s_join) { int w; bots_room(now, 1, &w); }   /* people who join a match get a bot's place */
         /* no bots-only matches (2026-12-08): a match with nobody from another PC in it (everyone left, or a press
          * on the server's own PC started one with nobody joined: 01:57 on hpvictus) is ended after 30 s with the
          * host's End Game, and the server goes back to the lobby to wait for people (min_players starts the next) */
         /* testing only: H2_KEEP_EMPTY=1 in the environment lets bots play a match on their own */
         if (cur == 231 && ever_lobby && !s_join && !(getenv("H2_KEEP_EMPTY") && atoi(getenv("H2_KEEP_EMPTY")) == 1)) {
-            if (lobby_players() > local_players()) empty_since = 0;
+            if (lobby_players() > session_mine()) empty_since = 0;
             else if (!empty_since) {
                 empty_since = now;
                 if (!empty_ended) srv_log("match: nobody from another PC is in it: ending it in 30 s\n");

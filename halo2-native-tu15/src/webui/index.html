@@ -118,7 +118,8 @@ td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
     <div class="row"><label>Wait once enough have joined (s) <input id="sDelay" type="number" min="0" max="600"></label></div>
     <div class="row"><label>Countdown (s) <input id="sCount" type="number" min="3" max="60"></label></div>
     <div class="row"><label title="Bot players on this PC, up to 4 (with 4 the server's own player is a bot too). They join or leave in the lobby, between matches, and don't count as players needed.">Bots on this server (0-4) <input id="sBots" type="number" min="0" max="4"></label></div>
-    <div class="row"><label title="People always come first: bots only fill the lobby up to this many players (the server's own player counts) and leave, one at a time, as people join. One seat is always kept free for the next person. They come back between matches when people leave.">Bots fill the lobby up to (players, 2-16) <input id="sBotLimit" type="number" min="2" max="16"></label></div>
+    <div class="row"><label title="People always come first: bots only fill the lobby up to this many players (the server's own player counts) and leave as people join, in the lobby and during a match, once the person has been in for 7 seconds. One seat is always kept free for the next person. They come back between matches when people leave.">Bots fill the lobby up to (players, 2-16) <input id="sBotLimit" type="number" min="2" max="16"></label></div>
+    <div class="row"><label title="The bots in the lobby count for the players needed to start, with at least one person in it."><input id="sMinBots" type="checkbox"> Bots count for the players needed to start</label></div>
     <div class="row"><label title="How well the bots play. Auto: each bot's own learned level, which rises while people out-score them. Legendary is the hardest fair level; Mythic reacts and turns faster than a person can. Mixed: each bot draws one of Easy to Mythic. Saved at once, and the bots in a match draw their level again straight away. On anything but Auto the bots stop learning to fight; what they have learned is kept.">Bot difficulty <select id="sDiff"><option value="auto">Auto (learns)</option><option value="easy">Easy</option><option value="normal">Normal</option><option value="heroic">Heroic</option><option value="legendary">Legendary</option><option value="mythic">Mythic</option><option value="mixed">Mixed (Easy to Mythic)</option></select></label><span id="sDiffNote" class="muted"></span></div>
     <div class="row"><label>Server's own player by default <select id="sHost"><option value="spectator">Spectator (never spawns)</option><option value="bot">Bot</option></select></label></div>
     <div class="row"><button id="bServer" class="primary">Save</button><span id="sDirty" class="dirty"></span></div>
@@ -784,7 +785,7 @@ function renderStats() {
 function renderRest() {
   // server settings (unless being edited)
   if (!$("sDirty").textContent) {
-    $("sMin").value = S.min_players; $("sDelay").value = S.start_delay; $("sCount").value = S.countdown; $("sBots").value = S.bots; $("sBotLimit").value = S.bot_limit; $("sHost").value = S.host;
+    $("sMin").value = S.min_players; $("sDelay").value = S.start_delay; $("sCount").value = S.countdown; $("sBots").value = S.bots; $("sBotLimit").value = S.bot_limit; $("sMinBots").checked = !!S.min_with_bots; $("sHost").value = S.host;
     $("sName").value = S.name || ""; ["sBot1", "sBot2", "sBot3"].forEach((id, i) => $(id).value = (S.bot_names || [])[i] || "");
   }
   $("sBot4").value = S.name_bot ? S.name_now || "" : ""; $("sBot4").placeholder = "a built-in name";
@@ -810,6 +811,7 @@ function renderRest() {
   $("packNote").style.display = (S.playlist || []).some(l => (S.pack_maps || []).some(x => x.toLowerCase() === String(parseLine(l).map).toLowerCase())) ? "" : "none";
 }
 for (const id of ["sMin", "sDelay", "sCount", "sBots", "sBotLimit", "sHost", "sName", "sBot1", "sBot2", "sBot3"]) $(id).oninput = () => $("sDirty").textContent = "unsaved changes";
+$("sMinBots").onchange = () => $("sDirty").textContent = "unsaved changes";
 $("sEven").onchange = async () => {
   const on = $("sEven").checked;
   try { await api("/api/even", { on: on ? 1 : 0 }); toast(on ? "Even teams on: who joins goes to the smaller team" : "Even teams off: players pick their own team"); refresh(); }
@@ -874,7 +876,7 @@ $("sVote").onchange = async () => {
 };
 $("bServer").onclick = async () => {
   try {
-    await api("/api/server", { min_players: $("sMin").value, start_delay: $("sDelay").value, countdown: $("sCount").value, bots: $("sBots").value, bot_limit: $("sBotLimit").value, host: $("sHost").value,
+    await api("/api/server", { min_players: $("sMin").value, start_delay: $("sDelay").value, countdown: $("sCount").value, bots: $("sBots").value, bot_limit: $("sBotLimit").value, min_with_bots: $("sMinBots").checked ? 1 : 0, host: $("sHost").value,
       name: $("sName").value, bot1: $("sBot1").value, bot2: $("sBot2").value, bot3: $("sBot3").value });
     $("sDirty").textContent = ""; toast("Server settings saved"); refresh();
   } catch (x) { toast(x.message, true); }

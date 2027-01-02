@@ -88,7 +88,7 @@ static void cmd_status(Sb *o)
     sb_f(o, "players joined: %d (needs %d to start), lobby %s\n", joined, s_min_players, s_locked ? "LOCKED" : "open");
     sb_f(o, "start delay %d s, countdown %d s, server's own player: %s\n", s_start_delay, s_countdown,
          s_bots >= 4 ? "bot (bots 4)" : s_host_default);
-    sb_f(o, "bots on this PC: %u in the lobby now, setting %d, bot limit %d players\n", local_players() - 1, s_bots, s_bot_limit);
+    sb_f(o, "bots on this PC: %u in the game now, setting %d, bot limit %d players\n", session_mine() - 1, s_bots, s_bot_limit);
     {
         const char *shared = h2_bot_difficulty_file();
         char diff[64];
@@ -131,7 +131,7 @@ static void cmd_help(Sb *o)
         "  goto <n>            play entry n (now in the lobby, else after this match)\n"
         "  skip                play the next entry (now in the lobby, else after this match)\n"
         "  set <name> <value>  min_players, start_delay, countdown, host, bots (0-4), bot_limit (2-16), shuffle (on/off), vote (0-60),\n"
-        "                      even_teams (on/off), vote_from (playlist, any, teams, or game types), bot_difficulty (auto, easy,\n"
+        "                      even_teams (on/off), min_with_bots (on/off), vote_from (playlist, any, teams, or game types), bot_difficulty (auto, easy,\n"
         "                      normal, heroic, legendary, mythic, mixed, or levels with commas between)\n"
         "  devices             the devices signed in to the web page\n"
         "  signout <n>         sign device n out (signout all: every device)\n"
@@ -257,10 +257,10 @@ static void cmd_run(char *line, Sb *o)
         return;
     }
     if (!strcmp(cmd, "set")) {
-        static const char *names[] = { "min_players", "start_delay", "countdown", "host", "bots", "name", "bot1", "bot2", "bot3", "bot_limit", "shuffle", "vote", "vote_from", "bot_difficulty", "even_teams" };
+        static const char *names[] = { "min_players", "start_delay", "countdown", "host", "bots", "name", "bot1", "bot2", "bot3", "bot_limit", "shuffle", "vote", "vote_from", "bot_difficulty", "even_teams", "min_with_bots" };
         int k = -1, v;
-        if (a1) { if (cmd_num(a1) >= 1 && cmd_num(a1) <= 15) k = cmd_num(a1) - 1;
-                  else for (i = 0; i < 15; i++) if (!_stricmp(a1, names[i])) k = i; }
+        if (a1) { if (cmd_num(a1) >= 1 && cmd_num(a1) <= 16) k = cmd_num(a1) - 1;
+                  else for (i = 0; i < 16; i++) if (!_stricmp(a1, names[i])) k = i; }
         if (k < 0) {
             sb_f(o, "  1  min_players   %-10d  players needed besides the server (1-15)\n", s_min_players);
             sb_f(o, "  2  start_delay   %-10d  seconds to wait once enough have joined (0-600)\n", s_start_delay);
@@ -288,6 +288,7 @@ static void cmd_run(char *line, Sb *o)
                     sb_f(o, " 14  bot_difficulty %-9s  the bots' level: auto (learned), easy, normal, heroic, legendary, mythic, mixed or a list\n", diff);
                 }
                 sb_f(o, " 15  even_teams    %-10s  team games: who joins goes to the smaller team, evened out in the lobby (on or off)\n", s_even_teams ? "on" : "off");
+                sb_f(o, " 16  min_with_bots %-10s  the bots count for min_players too (on or off)\n", s_min_with_bots ? "on" : "off");
             }
             cmd_ask(o, "set ", "Change which setting? (number or name, Enter to cancel)");
             return;
@@ -318,6 +319,13 @@ static void cmd_run(char *line, Sb *o)
             h2_bot_difficulty_text(g_h2_bot_difficulty, diff, sizeof diff);
             sb_f(o, "Saved: bot difficulty %s. The bots in a match draw their level again now.%s\n", diff,
                  h2_bot_difficulty_file() ? " Shared with the game and the other servers on this PC." : "");
+            return;
+        }
+        if (k == 15) {
+            v = !_stricmp(a2, "on") || !strcmp(a2, "1") ? 1 : !_stricmp(a2, "off") || !strcmp(a2, "0") ? 0 : -1;
+            if (v < 0) { sb_s(o, "min_with_bots is on or off.\n"); return; }
+            srv_set_min_bots(v, "console");
+            sb_f(o, "Saved: bots count for min_players: %s.\n", s_min_with_bots ? "on" : "off");
             return;
         }
         if (k == 14) {

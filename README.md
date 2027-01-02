@@ -515,7 +515,8 @@ playlist. Players join it from **System Link** like any game, including xemu, Xb
   [linux-server/docker/README.md](halo2-native-tu15/linux-server/docker/README.md).
 - Settings are in `server\server.ini` (`data/server.ini` on Linux): `[server]` name,
   `min_players`, `start_delay`, `countdown`, `shuffle`, `bots` (0-3 bots that fill the lobby
-  and leave to make room, up to `bot_limit`) and a `[playlist]` of
+  up to `bot_limit` players and leave as people join, also during a match), `min_with_bots`
+  (1: bots count for `min_players`) and a `[playlist]` of
   `<n>=<game type> | <map> [| score=N] [| time=M]` lines.
 - **More bots** than one copy's four: a second server with `join=1` in `[server]` is a player, not a
   host. It joins the first System Link game listed with its bots (`bots=4`: its own player is one

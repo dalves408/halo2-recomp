@@ -51,6 +51,7 @@ void nvlink_set_public_peers(const char *peers);   /* the game's public servers;
 /* Ping (a server's statistics page): nvlink_ping_enable(1) pings each machine played with every 2 s; every build
  * answers. nvlink_peer_ping: 1 + last/smoothed round trip (ms) + pings lost (%) for a machine (MAC) answered lately. */
 void nvlink_ping_enable(int on);
+int  nvlink_mac_ago(const uint8_t mac[6]);     /* ms since that machine was last heard; -1: never */
 int  nvlink_peer_ping(const uint8_t mac[6], int *last_ms, int *avg_ms, int *loss_pct);
 
 #endif

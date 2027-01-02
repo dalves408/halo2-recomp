@@ -577,6 +577,15 @@ static void srv_set_even(int on, const char *who)
     WritePrivateProfileStringA("server", "even_teams", on ? "1" : "0", s_ini);
     srv_log("%s: even teams %s\n", who, on ? "on: in team games who joins goes to the smaller team" : "off: players pick their own team");
 }
+/* the bots count for min_players or not (h2_server.c, bots_room), saved to [server] min_with_bots */
+static void srv_set_min_bots(int on, const char *who)
+{
+    on = on ? 1 : 0;
+    if (on == s_min_with_bots) return;
+    s_min_with_bots = on;
+    WritePrivateProfileStringA("server", "min_with_bots", on ? "1" : "0", s_ini);
+    srv_log("%s: bots %s for the players needed to start\n", who, on ? "count" : "do not count");
+}
 /* playlist shuffle on/off (from the next match on), saved to [server] shuffle */
 static void srv_set_shuffle(int on, const char *who)
 {
@@ -1208,8 +1217,8 @@ static void api_state(Sb *b)
         sb_s(b, "\"bot_difficulty\":"); sb_j(b, diff);
         sb_f(b, ",\"bot_difficulty_shared\":%d,", h2_bot_difficulty_file() ? 1 : 0);
     }
-    sb_f(b, "\"tray\":%d,\"shuffle\":%d,\"even_teams\":%d,\"min_players\":%d,\"start_delay\":%d,\"countdown\":%d,\"bots\":%d,\"bot_limit\":%d,\"bots_now\":%u,\"host\":",
-         web_has_tray(), s_shuffle, s_even_teams, s_min_players, s_start_delay, s_countdown, s_bots, s_bot_limit, local_players() - 1);
+    sb_f(b, "\"tray\":%d,\"shuffle\":%d,\"even_teams\":%d,\"min_players\":%d,\"min_with_bots\":%d,\"start_delay\":%d,\"countdown\":%d,\"bots\":%d,\"bot_limit\":%d,\"bots_now\":%u,\"host\":",
+         web_has_tray(), s_shuffle, s_even_teams, s_min_players, s_min_with_bots, s_start_delay, s_countdown, s_bots, s_bot_limit, session_mine() - 1);
     sb_j(b, s_host_default);
     {
         /* names: saved ones (used at the next start) and the one the server plays as now */
@@ -1513,7 +1522,7 @@ static void handle(SOCKET c, WebReq *q)
          * Map Pack ones marked (they need the pack; without it they're skipped while you're in the lobby) */
         Sb inf = { 0 };
         char nm[20];
-        uint32_t pl = lobby_players(), mine = local_players();
+        uint32_t pl = lobby_players(), mine = session_mine();
         int i;
         wide_to_ascii(0x51DB4Cu, 16, nm, sizeof nm);
         sb_s(&inf, "{\"name\":"); sb_j(&inf, nm);
@@ -1617,6 +1626,7 @@ static void handle(SOCKET c, WebReq *q)
             srv_settings(form_int(body, "min_players", s_min_players), form_int(body, "start_delay", s_start_delay),
                          form_int(body, "countdown", s_countdown), form_get(body, "host", host, sizeof host) ? host : NULL, "web");
             if (form_int(body, "bots", -1) >= 0 && form_int(body, "bots", -1) != s_bots) srv_set_bots(form_int(body, "bots", 0), "web");
+            if (form_int(body, "min_with_bots", -1) >= 0) srv_set_min_bots(form_int(body, "min_with_bots", 0), "web");
             if (form_int(body, "bot_limit", -1) >= 0 && form_int(body, "bot_limit", -1) != s_bot_limit)
                 srv_set_bot_limit(form_int(body, "bot_limit", 16), "web");
             {
@@ -1911,6 +1921,16 @@ static int h2_server_web_set_password_from(const char *pw, const char *where)
 int h2_server_web_set_password(const char *pw) { return h2_server_web_set_password_from(pw, "the tray"); }
 #include "h2_server_stats.inc"   /* the history behind the Statistics view */
 /* the machines of the people in the lobby (wait_tell) */
+/* the machine of session player `slot` sent something in the last 2 s (an unknown one: yes) */
+static int player_heard(uint32_t slot)
+{
+    WebLobbyPlayer pl[16];
+    int k = lobby_list(pl, 16), i;
+    uint8_t mac[6];
+    for (i = 0; i < k; i++)
+        if (pl[i].slot == (int)slot) return !id_mac(pl[i].id, mac) || nvlink_mac_ago(mac) < 2000;
+    return 0;
+}
 static int lobby_macs(uint8_t macs[16][6])
 {
     WebLobbyPlayer pl[16];

@@ -1486,6 +1486,17 @@ static void peer_tick(void)
         }
     LeaveCriticalSection(&s_peer_lock);
 }
+int nvlink_mac_ago(const uint8_t mac[6])
+{
+    DWORD now = GetTickCount();
+    int i, ago = -1;
+    if (!s_peer_ready) return -1;
+    EnterCriticalSection(&s_peer_lock);
+    for (i = 0; i < PEER_MAX; i++)
+        if (s_peer[i].first && !memcmp(s_peer[i].mac, mac, 6)) { int a = (int)(now - s_peer[i].last); ago = a < 0 ? 0 : a; break; }
+    LeaveCriticalSection(&s_peer_lock);
+    return ago;
+}
 int nvlink_peers(char *out, int n)
 {
     DWORD now = GetTickCount();
