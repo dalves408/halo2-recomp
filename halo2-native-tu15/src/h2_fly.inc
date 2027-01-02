@@ -8,7 +8,7 @@ static int s_fly_k0 = -1;      /* the same as s_fly_k, known to what stands abov
 static const struct { const char *map; int part; const char *from; V3 ledge, out, near_, end, foot, hold, b0, b1; DWORD hold_ms; } s_flights[] = {
     /* map, part of the level, the squads on the ledge, where the Banshees stand, the air in front of it, the air before the goal, the middle of the landing, where the script waits (on foot),
      * where to hold until the script is ready for it, the box that starts its clock, how long that takes at most */
-    { "04a_gasgiant", 0, "ledge_banshees", { 115.0f, 0.0f, 26.5f }, { 104.0f, 0.0f, 29.5f }, { 0.0f, 147.0f, 59.0f }, { 0.0f, 137.0f, 55.6f }, { 0.5f, 138.3f, 53.9f },
+    { "04a_gasgiant", 0, "ledge_banshees", { 115.0f, 0.0f, 26.5f }, { 104.0f, 0.0f, 29.5f }, { 0.0f, 147.0f, 59.0f }, { 0.0f, 137.0f, 55.6f }, { 1.5f, 134.5f, 53.9f },
       { 25.0f, 100.0f, 30.0f }, { -48.7f, 99.4f, 9.4f }, { 48.6f, 240.0f, 146.0f }, 330000 },
     { "04b_floodlab", 1, "dogfighters", { 6.3f, -24.2f, 15.6f }, { 8.0f, -32.0f, 20.0f }, { 90.0f, 0.0f, 29.0f }, { 111.0f, 0.0f, 29.0f }, { 0.0f, 0.0f, -900.0f },
       { 0.0f, 0.0f, -900.0f }, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, 0 },      /* back to the first arm: a scene takes over there; whoever gets out before is killed by the script */
@@ -287,12 +287,12 @@ static void lz_pick(void)      /* game thread: the one to shoot at from here: se
         s_lz_seen++; if (d < b) { b = d; s_lz_at = s_lz_men[k]; }
     }
 }
-static V3 s_lz_to; static int s_lz_clear;
-static void lz_line(void) { s_lz_clear = fly_tube(s_lz_from, s_lz_to, 2.6f); }      /* game thread: straight there? */
+static int downs; static DWORD s_fly_rush; static V3 s_lz_to; static int s_lz_clear; static float s_lz_r = 2.6f;
+static void lz_line(void) { s_lz_clear = fly_tube(s_lz_from, s_lz_to, s_lz_r); }      /* game thread: straight there? */
 /* 0: nothing to do here; else as fly_way, with -1 for 0 and 9 for "along the way found" */
 static int lz_siege(V3 vp, DWORD now, V3 *g)
 {
-    static V3 last, a; static DWORD look, t0, dive_t, said, pick_t; static DWORD scan_t, few_t, have_t; static V3 no[12]; static int no_n; static int rest, dive, side, done, runs, have, bad, scan_n;
+    static V3 last, a; static DWORD look, t0, dive_t, said, pick_t; static DWORD scan_t, few_t, have_t; static V3 no[12]; static int no_n; static V3 shut[24]; static int shut_n; static int rest, dive, side, done, runs, have, bad, scan_n;
     int k;
     if (strcmp(s_flights[s_fly_k].map, "04a_gasgiant") || vp.y < 60.0f) return 0;
     if (dist3d(vp, last) > 15.0f) { t0 = 0; rest = dive = done = have = bad = no_n = 0; s_fly_state = 0; look = 0; }      /* put back */
@@ -328,7 +328,7 @@ static int lz_siege(V3 vp, DWORD now, V3 *g)
         float b = 1e9f, d;
         a = s_flights[s_fly_k].hold;
         if (rest) { for (k = 0; k < s_lz_hids; k++) if ((d = dist3d(vp, s_lz_hid[k])) < b) { b = d; a = s_lz_hid[k]; } }
-        else { side++; for (k = 0; k < s_lz_posts; k++) { d = dist3d(vp, s_lz_post[k]) + 8.0f * s_lz_sees[k] + ((k + side) % 3 ? 0.0f : 40.0f); { int m; for (m = 0; m < no_n && m < 12; m++) if (dist3d(no[m], s_lz_post[k]) < 8.0f) d += 300.0f; } if (d < b && dist3d(vp, s_lz_post[k]) > 12.0f) { b = d; a = s_lz_post[k]; } } }
+        else { side++; for (k = 0; k < s_lz_posts; k++) { d = dist3d(vp, s_lz_post[k]) + 8.0f * s_lz_sees[k] + ((k + side) % 3 ? 0.0f : 40.0f); { int m; for (m = 0; m < no_n && m < 12; m++) if (dist3d(no[m], s_lz_post[k]) < 8.0f) d += 300.0f; for (m = 0; m < shut_n && m < 24; m++) if (dist3d(shut[m], s_lz_post[k]) < 8.0f) d += 600.0f; } if (d < b && dist3d(vp, s_lz_post[k]) > 12.0f) { b = d; a = s_lz_post[k]; } } }
         have = 1; have_t = now; s_fly_state = 0;
     }
     if (!rest && now - have_t > 6000 + (DWORD)(dist3d(s_lz_from, a) * 250.0f)) { bot_log("[BOT] flight: landing: %.0f %.0f %.0f not reached, another place\n", a.x, a.y, a.z); no[no_n++ % 12] = a; have = 0; bad++; s_fly_state = 0; return -1; }
@@ -339,7 +339,12 @@ static int lz_siege(V3 vp, DWORD now, V3 *g)
         if (s_lz_clear && dist3d(s_lz_to, a) < 0.1f) { s_fly_state = 0; *g = a; return 1; }
         if (s_fly_state == 2 && s_fly_pos >= s_fly_n - 1 && s_fly_n > 0 && dist3d(vp, s_fly_pt[s_fly_n - 1]) < 7.0f) { *g = a; return 1; }      /* the last point: on to the place itself */
     }
-    if (s_fly_state == 3) { if (rest) { *g = a; return 3; } have = 0; bad++; s_fly_state = 0; return -1; }
+    if (s_fly_state == 3) {
+        if (rest) { *g = a; return 3; }
+        shut[shut_n++ % 24] = a;      /* no way to it: kept for good, the nearest one was picked again each time (2026-12-29: 3 min in circles before 12 104 52, then down among ten) */
+        bot_log("[BOT] flight: landing: no way to %.0f %.0f %.0f, not that one again\n", a.x, a.y, a.z);
+        have = 0; bad++; s_fly_state = 0; return -1;
+    }
     if (!s_fly_state || dist3d(s_fly_to, a) > 1.0f) { fly_begin(vp, a); return -1; }
     return 9;
 }
@@ -430,14 +435,23 @@ static int fly_way(V3 vp, DWORD now, V3 *g)
         }
     } else {
         V3 b0 = s_flights[s_fly_k].b0, b1 = s_flights[s_fly_k].b1;
-        int lz = lz_siege(vp, now, g);
+        /* SCRIPT (arm_02_entry_win): the level is won as soon as he is in vol_04a_game_won (x -2.9..2.8, y 124.8..136.7, z 53.9..57.5); nobody on the landing has to die, nothing has to open. No free line into it for a Banshee (576 tried, 22:28:02), so: down beside it at once and the last 6 on foot. With the crew alive three landings; after that the siege from the air as before */
+        static DWORD dlife = 1; static int was_near;
+        if (!strcmp(s_flights[s_fly_k].map, "04a_gasgiant")) {
+            int nr = dist2d(vp, s_flights[s_fly_k].end) < 40.0f;
+            if (dlife != s_life_t || (was_near && dist2d(vp, s_flights[s_fly_k].end) > 90.0f)) { if (was_near) { downs++; bot_log("[BOT] flight: landing among them failed (%d)\n", downs); } dlife = s_life_t; was_near = 0; }
+            if (nr) was_near = 1;
+            if (downs < 5) s_fly_clock = now -  s_flights[s_fly_k].hold_ms - 1;
+        }
+        int lz = !strcmp(s_flights[s_fly_k].map, "04a_gasgiant") && downs < 5 ? 0 : lz_siege(vp, now, g);
         if (lz) { if (s_fly_mode != 2) { s_fly_mode = 2; prog_t = 0; } if (lz < 0) { prog_t = 0; return 0; } if (lz == 9) goto on; return lz; }
-        if (s_fly_clock && s_life_t > s_fly_clock) s_fly_clock = 0;
+        int atonce = !strcmp(s_flights[s_fly_k].map, "04a_gasgiant") && downs < 5;      /* the clock set back above was thrown away in a life younger than 330 s: to and fro below the landing (03:00:23-03:01:24) */
+        if (s_fly_clock && s_life_t > s_fly_clock && !atonce) s_fly_clock = 0;
         if (!s_fly_clock && vp.x > b0.x && vp.x < b1.x && vp.y > b0.y && vp.y < b1.y && vp.z > b0.z && vp.z < b1.z) {
             s_fly_clock = now;
             bot_log("[BOT] flight: the way in opens %u s from now at the latest: holding till then\n", s_flights[s_fly_k].hold_ms / 1000);
         }
-        hold = s_fly_clock && now - s_fly_clock < s_flights[s_fly_k].hold_ms; mode = hold;
+        hold = !atonce && s_fly_clock && now - s_fly_clock < s_flights[s_fly_k].hold_ms; mode = hold;
         if (mode != s_fly_mode) { s_fly_mode = mode; s_fly_state = 0; }
         if (hold && dist3d(vp, s_flights[s_fly_k].hold) < 9.0f) { *g = s_flights[s_fly_k].hold; return 3; }
         if (hold) {
@@ -445,13 +459,13 @@ static int fly_way(V3 vp, DWORD now, V3 *g)
             goto on;
         }
     }
-    if (s_fly_k >= 0 && !strcmp(s_flights[s_fly_k].map, "04a_gasgiant") && dist2d(vp, s_flights[s_fly_k].end) < 45.0f && vp.z > 52.0f) {
+    if (s_fly_k >= 0 && !strcmp(s_flights[s_fly_k].map, "04a_gasgiant") && dist2d(vp, s_flights[s_fly_k].end) < 58.0f && vp.z > 50.0f) {
         /* the allies' Phantom stands over the middle once the crew is dead: in from the side, onto the outer half, from 28 out so that it is not too steep */
         static int in; static DWORD in_t, line_t; float sg = vp.x >= 0 ? 1.0f : -1.0f;
-        V3 e = s_flights[s_fly_k].end, l = v3(8.0f * sg, e.y, e.z), st = v3(28.0f * sg, e.y, e.z + 6.5f);
-        if (in && (now - in_t > 9000 || dist2d(vp, l) > 32.0f)) in = 0;
+        V3 e = s_flights[s_fly_k].end, l = v3(8.0f * sg, e.y, e.z), st = v3((downs < 5 ? 43.0f : 28.0f) * sg, e.y, e.z + (downs < 5 ? 9.5f : 6.5f));      /* past a living crew: turned in far out, then boosting (22:36:23, 22:37:17: shot down at 17 and 19 away, slow) */
+        if (in && (now - in_t > 9000 || dist2d(vp, l) > 46.0f)) in = 0;
         if (!in && dist3d(vp, st) < 6.0f) { in = 1; in_t = now; bot_log("[BOT] flight: in from the side, from %.0f %.0f %.0f\n", vp.x, vp.y, vp.z); }
-        if (in) { s_fly_end = l; *g = l; return 2; }
+        if (in) { s_fly_end = l; *g = l; s_fly_rush = downs < 5 ? now : 0; return 2; }
         if (now - line_t > 500) { line_t = now; s_lz_from = vp; s_lz_to = st; s_lz_clear = 0; gt_run(lz_line); }
         if (s_lz_clear && dist3d(s_lz_to, st) < 0.1f) { s_fly_end = l; s_fly_state = 0; *g = st; return 1; }
     }

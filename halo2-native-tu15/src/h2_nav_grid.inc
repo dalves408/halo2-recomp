@@ -460,6 +460,10 @@ static int ng_air(V3 me, V3 vel, DWORD now, V3 *to)
     float bd = 5.0f;
     if (now - t0 >= 30) { if (now - t0 < 200 && z0 - me.z > 0.03f) down_t = now; z0 = me.z; t0 = now; }
     if (now - down_t > 100 || now - s_leap_t < 2500) return 0;
+    if (s_solo && vel.x * vel.x + vel.y * vel.y > 0.0009f) {      /* floor all along where it is flying: let it (a hop over the sill of Regret's tunnel door was steered back on to the sill every time, 2026-12-30) */
+        int k; for (k = 1; k <= 3; k++) if (ng_near(v3(me.x + vel.x * 9.0f * k, me.y + vel.y * 9.0f * k, me.z - 1.3f), 0.6f, 1.6f) < 0) break;
+        if (k > 3) return 0;
+    }
     for (x = -10; x <= 10; x++) for (y = -10; y <= 10; y++)
         for (i = g_h2_ng_h[ng_key(cx + x, cy + y)]; i >= 0; i = g_h2_ng[i].next) {
             V3 q; float d;
